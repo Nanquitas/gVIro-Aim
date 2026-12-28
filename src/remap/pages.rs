@@ -291,8 +291,8 @@ impl Pages {
     /// Writes the draft if it does something.
     fn save_draft(&mut self) {
         let Some(d) = self.draft.clone() else { return };
-        let empty = d.rule.target == Target::default();
-        if empty && (!d.rule.suppress || d.line.is_none()) {
+        // Hiding the normal action is enough to be a rule.
+        if d.rule.target == Target::default() && !d.rule.suppress {
             return;
         }
         let rule = d.rule;
@@ -340,7 +340,8 @@ impl Pages {
         }
         match (self.page(), &self.draft) {
             (Page::List, _) if self.bad_lines > 0 => {
-                (format!("{} line(s) in GyroRemap.ini not understood: see GyroAim.log", self.bad_lines), true)
+                let log = if cfg!(pengvin) { "PengVIn's log" } else { "GyroAim.log" };
+                (format!("{} line(s) in GyroRemap.ini not understood: see {log}", self.bad_lines), true)
             }
             (Page::List, _) => (format!("{} rule(s) in GyroRemap.ini", self.cfg.len()), false),
             (Page::Rule | Page::Actions(_), Some(d)) => match &d.line {
@@ -641,7 +642,12 @@ impl Pages {
         let Some(c) = &mut self.capture else { return false };
         if now.saturating_duration_since(c.started) >= CAPTURE_FOR {
             self.capture = None;
-            self.message = Some("Nothing pressed. This needs a Steam Controller or similar pad, with Steam closed".into());
+            let why = if cfg!(pengvin) {
+                "Nothing pressed"
+            } else {
+                "Nothing pressed. This needs a Steam Controller or similar pad, with Steam closed"
+            };
+            self.message = Some(why.into());
             return true;
         }
         let buttons = buttons & !SENSOR_BITS;
@@ -830,6 +836,19 @@ mod tests {
         press(&mut p, 16);
         assert!(p.status().1, "no action left: {:?}", p.status());
         assert!(file(&p).ends_with("any.touch0 = ARROWS\n"), "the file keeps the last working rule");
+    }
+
+    #[test]
+    fn a_rule_may_just_hide_a_button() {
+        let (mut p, _tmp) = pages("hide", Some(""));
+        go(&mut p, "+", Act::Go);
+        press(&mut p, 20);
+        assert_eq!((value(&p, "Hide").as_str(), file(&p).as_str()), ("On", ""));
+        go(&mut p, "Hide", Act::Go);
+        assert_eq!(file(&p), "");
+        go(&mut p, "Hide", Act::Go);
+        assert_eq!(file(&p), "any.btn20 = NONE\n");
+        assert!(!p.status().1, "{:?}", p.status());
     }
 
     #[test]

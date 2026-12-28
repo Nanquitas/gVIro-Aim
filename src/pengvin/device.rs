@@ -419,6 +419,8 @@ struct Loop {
     fingers: [Option<(u64, u32)>; 2],
     last_input: (u32, u32),
     revision: u64,
+    /// A Steam Controller has sent something.
+    steam_seen: bool,
 }
 
 impl Loop {
@@ -454,6 +456,11 @@ impl Loop {
                 );
                 self.devices.push(device);
             }
+        }
+        // Not for the puck alone: the default rule also hides a Sony touchpad's click.
+        if !self.steam_seen && self.devices.iter().any(|d| d.found.steam() && d.seen.is_some()) {
+            self.steam_seen = true;
+            remap::steam_controller_connected();
         }
         *STEAM_OUT.lock().unwrap_or_else(PoisonError::into_inner) = self
             .devices

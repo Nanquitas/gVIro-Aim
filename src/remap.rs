@@ -883,28 +883,64 @@ pub fn raw_inputs() -> (u32, u32) {
     (SDL_BUTTONS.load(Ordering::Acquire), SDL_TOUCH.load(Ordering::Acquire))
 }
 
-/// Buttons that were pressed in the settings overlay and not released since.
-static OVERLAY_HELD: AtomicU32 = AtomicU32::new(0);
+/// Keeps buttons pressed in the settings overlay from the game until they are
+/// let go (so the B that closes it isn't a B in the game).
+#[derive(Default)]
+struct OverlayHold {
+    /// Buttons that were down when the overlay closed: the game may not have asked for them yet.
+    at_close: u32,
+    /// `(controller, buttons kept back, buttons the game asked for since closing)`.
+    pads: Vec<(usize, u32, u32)>,
+}
 
-/// Whether the overlay keeps this button from the game: always while it is open,
-/// and after that until the button is let go (so the B that closes it isn't a B in the game).
-pub fn overlay_holds(button: i32, real: bool, open: bool) -> bool {
-    let Some(bit) = u32::try_from(button).ok().and_then(|b| 1u32.checked_shl(b)) else {
-        return open;
-    };
-    if open {
-        if real {
-            OVERLAY_HELD.fetch_or(bit, Ordering::AcqRel);
+impl OverlayHold {
+    fn closing(&mut self, down: u32) {
+        self.at_close = down;
+        for pad in &mut self.pads {
+            pad.2 = 0;
         }
-        return true;
     }
-    if real {
-        return OVERLAY_HELD.load(Ordering::Acquire) & bit != 0;
+
+    fn holds(&mut self, pad: usize, button: i32, real: bool, open: bool) -> bool {
+        let Some(bit) = u32::try_from(button).ok().and_then(|b| 1u32.checked_shl(b)) else {
+            return open;
+        };
+        let i = self.pads.iter().position(|p| p.0 == pad).unwrap_or_else(|| {
+            self.pads.push((pad, 0, 0));
+            self.pads.len() - 1
+        });
+        let (_, held, asked) = &mut self.pads[i];
+        if open {
+            if real {
+                *held |= bit;
+            }
+            return true;
+        }
+        if *asked & bit == 0 {
+            *asked |= bit;
+            if real {
+                *held |= self.at_close & bit;
+            }
+        }
+        if !real {
+            *held &= !bit;
+        }
+        *held & bit != 0
     }
-    if OVERLAY_HELD.load(Ordering::Acquire) & bit != 0 {
-        OVERLAY_HELD.fetch_and(!bit, Ordering::AcqRel);
-    }
-    false
+}
+
+static OVERLAY_HOLD: Mutex<OverlayHold> = Mutex::new(OverlayHold { at_close: 0, pads: Vec::new() });
+
+/// To be called right before the overlay closes.
+pub fn overlay_closing() {
+    let down = SDL_BUTTONS.load(Ordering::Acquire);
+    OVERLAY_HOLD.lock().unwrap_or_else(|e| e.into_inner()).closing(down);
+}
+
+/// Whether the overlay keeps this controller's button from the game: always while
+/// it is open, and after that until the button is let go.
+pub fn overlay_holds(pad: usize, button: i32, real: bool, open: bool) -> bool {
+    OVERLAY_HOLD.lock().unwrap_or_else(|e| e.into_inner()).holds(pad, button, real, open)
 }
 
 /// Reloads the rules when the file changed on disk since the last load.
@@ -2077,12 +2113,21 @@ nope.btn1 = A
 
     #[test]
     fn overlay_presses_stay_out_of_the_game_until_released() {
-        assert!(!overlay_holds(30, true, false));
-        assert!(overlay_holds(30, true, true));
-        assert!(overlay_holds(30, false, true));
-        assert!(overlay_holds(30, true, true));
-        assert!(overlay_holds(30, true, false), "still held when the overlay closed");
-        assert!(!overlay_holds(30, false, false));
-        assert!(!overlay_holds(30, true, false), "a new press counts");
+        let mut h = OverlayHold::default();
+        assert!(!h.holds(1, 30, true, false));
+        assert!(h.holds(1, 30, true, true));
+        assert!(h.holds(1, 30, false, true));
+        assert!(h.holds(1, 30, true, true));
+        assert!(!h.holds(2, 30, false, false), "another controller, not pressed");
+        assert!(h.holds(1, 30, true, false), "still held when the overlay closed");
+        assert!(!h.holds(1, 30, false, false));
+        assert!(!h.holds(1, 30, true, false), "a new press counts");
+        // The press closed the overlay before the game asked for the button.
+        assert!(h.holds(1, 1, false, true));
+        h.closing(1 << 1);
+        assert!(h.holds(1, 1, true, false));
+        assert!(!h.holds(1, 1, false, false));
+        assert!(!h.holds(1, 1, true, false));
+        assert!(!h.holds(1, 2, true, false), "was not down when it closed");
     }
 }

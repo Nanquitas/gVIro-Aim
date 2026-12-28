@@ -4,6 +4,7 @@
 
 use super::abi::{self, Pad};
 use super::with_host;
+use std::sync::atomic::{AtomicU32, Ordering};
 use crate::remap::{self, GameCtx};
 use crate::{gyro, input, steering};
 
@@ -107,13 +108,31 @@ fn axis(v: f32) -> i16 {
     (v.clamp(-1.0, 1.0) * f32::from(i16::MAX)).round() as i16
 }
 
+/// Buttons held in the overlay and not let go since, so that the B that closes it
+/// isn't a B in the game.
+static OVERLAY_HELD: AtomicU32 = AtomicU32::new(0);
+
+/// To be called right before the overlay closes: the game may not have seen the
+/// press that closes it yet.
+pub fn overlay_closing() {
+    if let Some(held) = read() {
+        OVERLAY_HELD.fetch_or(held.pad.buttons, Ordering::AcqRel);
+    }
+}
+
 /// Changes the pad on its way to the game. Returns the buttons to hide from it.
 pub fn on_gamepad(slot: u32, connected: bool, pad: &mut Pad) -> u32 {
     if crate::menu::is_open() {
         // The overlay is driven with the pad: keep all of it from the game.
+        if slot == SLOT {
+            OVERLAY_HELD.fetch_or(pad.buttons, Ordering::AcqRel);
+        }
         return u32::MAX;
     }
     if connected && slot == SLOT {
+        let held = OVERLAY_HELD.load(Ordering::Acquire) & pad.buttons;
+        OVERLAY_HELD.store(held, Ordering::Release);
+        pad.buttons &= !held;
         let ctx = gyro::game_ctx();
         apply_remap(pad, touchpad_clicked(), ctx);
         let steer = steering::current_value();

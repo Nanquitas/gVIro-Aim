@@ -333,6 +333,14 @@ fn frame(callbacks: &Callbacks) -> Vec<String> {
     std::mem::take(&mut *DRAWN.lock().unwrap())
 }
 
+/// The "row / rows" shown on pages that scroll.
+fn position(drawn: &[String]) -> Option<(usize, usize)> {
+    drawn.iter().find_map(|t| {
+        let (at, all) = t.split_once(" / ")?;
+        Some((at.parse().ok()?, all.parse().ok()?))
+    })
+}
+
 #[test]
 fn the_mod_works_from_loading_to_shutdown() {
     let dir = std::env::temp_dir().join(format!("gyro-aim-host-{}", std::process::id()));
@@ -471,10 +479,75 @@ fn the_mod_works_from_loading_to_shutdown() {
     wait_for("the saved setting", || {
         std::fs::read_to_string(dir.join("GyroAim.ini")).is_ok_and(|t| t.contains("enabled = false"))
     });
-    // The pad closes it again.
-    *PAD.lock().unwrap() = Pad { buttons: abi::PAD_B, ..Pad::default() };
+    // The remapping pages: a rule for LB, made by pressing it.
+    let ini = || std::fs::read_to_string(dir.join("GyroRemap.ini")).unwrap_or_default();
+    let shows = |what: &str| {
+        wait_for(what, || {
+            let drawn = frame(&callbacks);
+            assert!(drawn.iter().all(|t| t.is_ascii()), "{drawn:?}");
+            assert_eq!(OUTSIDE.load(SeqCst), 0, "{drawn:?}");
+            drawn.iter().any(|t| t.contains(what))
+        });
+    };
+    let hold = |buttons: u32| *PAD.lock().unwrap() = Pad { buttons, ..Pad::default() };
+    assert!(press(&callbacks, 0x26));
+    assert!(press(&callbacks, 0x0D));
+    shows("3 rule(s) in GyroRemap.ini");
+    assert!(unsafe { callbacks.on_key.unwrap()(0, 0x0D, true, 1, 0) }, "a held Enter is kept, but does nothing");
+    hold(abi::PAD_A);
+    shows("Press a button or grip");
+    std::thread::sleep(Duration::from_millis(30));
+    shows("Press a button or grip"); // the A that started it does not count
+    hold(0);
+    std::thread::sleep(Duration::from_millis(30));
+    hold(abi::PAD_LB);
+    shows("Not saved yet");
+    hold(0);
+    assert!(!ini().contains("btn9"));
+    assert!(press(&callbacks, 0x0D));
+    shows("LB: controller buttons");
+    assert!(press(&callbacks, 0x0D));
+    shows("Saved:  any.btn9 = NONE+A");
+    assert!(ini().contains("any.btn3 = KEY_SPACE\nany.btn9 = NONE+A\n"), "{}", ini());
+    assert!(ini().starts_with("[remap]\n"));
+    // A page longer than the window.
+    assert!(press(&callbacks, 0x1B));
+    shows("When I press");
+    assert!(press(&callbacks, 0x28));
+    assert!(press(&callbacks, 0x0D));
+    shows("LB: keyboard keys");
+    assert!(press(&callbacks, 0x26));
+    let last = position(&frame(&callbacks));
+    wait_for("the end of the list", || position(&frame(&callbacks)).is_some_and(|(at, all)| at == all && all > 40));
+    assert!(last.is_some());
+    shows("LB: keyboard keys");
+    // Back out with the pad; the B that closes the overlay stays out of the game.
+    for page in ["When I press", "Add a rule", "Live Settings"] {
+        hold(abi::PAD_B);
+        shows(page);
+        assert!(menu::is_open());
+        hold(0);
+        std::thread::sleep(Duration::from_millis(30));
+    }
+    hold(abi::PAD_B);
+    let b = Pad { buttons: abi::PAD_B, ..Pad::default() };
+    // The game asks for the pad only after the press has already closed it.
     wait_for("the overlay to close", || !menu::is_open());
-    *PAD.lock().unwrap() = Pad::default();
+    let mut pad = b;
+    assert_eq!((game_pad(&callbacks, &mut pad), pad.buttons), (0, 0), "still held");
+    hold(0);
+    std::thread::sleep(Duration::from_millis(30));
+    game_pad(&callbacks, &mut Pad::default());
+    let mut pad = b;
+    assert_eq!((game_pad(&callbacks, &mut pad), pad.buttons), (0, abi::PAD_B), "a new press counts");
+    // The new rule works in the game.
+    let lb = Pad { buttons: abi::PAD_LB, ..Pad::default() };
+    hold(abi::PAD_LB);
+    wait_for("the new rule", || {
+        let mut pad = lb;
+        game_pad(&callbacks, &mut pad) == 0 && pad.buttons == abi::PAD_A
+    });
+    hold(0);
     menu::notify("GyroAim v9.9.9 is available".into());
     assert!(frame(&callbacks).iter().any(|t| t.contains("v9.9.9")));
     assert_eq!(OUTSIDE.load(SeqCst), 0);

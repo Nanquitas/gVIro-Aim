@@ -69,7 +69,7 @@ unsafe extern "C" fn get_button_detour(pad: *mut c_void, button: i32) -> bool {
     if OWN_THREAD.with(Cell::get) {
         return real;
     }
-    if remap::overlay_holds(button, real, crate::menu::is_open()) {
+    if remap::overlay_holds(pad as usize, button, real, crate::menu::is_open()) {
         return false;
     }
     remap::sdl_button(button, real, crate::gyro::game_ctx())

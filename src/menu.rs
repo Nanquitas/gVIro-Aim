@@ -49,7 +49,7 @@ use windows_sys::w;
 use crate::config;
 use crate::panel::{self, ITEM_COUNT};
 use crate::remap::pages::{Act, Kind};
-use crate::{input, update};
+use crate::{input, remap, update};
 
 static OPEN: AtomicBool = AtomicBool::new(false);
 static MENU_HWND: AtomicIsize = AtomicIsize::new(0);
@@ -245,6 +245,9 @@ fn key_down(vk: u32) -> bool {
 }
 
 fn set_open(open: bool) {
+    if !open {
+        remap::overlay_closing();
+    }
     OPEN.store(open, Ordering::Release);
     if open {
         // The menu shows any pending notice itself.
@@ -452,6 +455,8 @@ fn update_kbd_hook(ui: &mut Ui) {
     let want = ui.mode.is_menu();
     unsafe {
         if want && ui.hook.is_null() {
+            // The hook is gone before the key that closed the menu is let go.
+            HELD_KEY.store(0, Ordering::Release);
             ui.hook = SetWindowsHookExW(WH_KEYBOARD_LL, Some(kbd_hook), GetModuleHandleW(std::ptr::null()), 0);
         } else if !want && !ui.hook.is_null() {
             UnhookWindowsHookEx(ui.hook);

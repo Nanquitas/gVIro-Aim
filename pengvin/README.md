@@ -29,7 +29,7 @@ Avoid running another gyro-to-camera or gyro-to-mouse mapping (such as Steam Inp
 ~/.local/share/PengVIn/mods/.pengvin/data/gyro-aim/
 ```
 
-The PengVIn log shows the exact path. Put `GyroRemap.ini` in the same folder (start from `GyroRemap.ini.example`). A file placed beside `gyro-aim.so` is used instead if there is one.
+The PengVIn log shows the exact path. `GyroRemap.ini` goes in the same folder: make rules in the overlay, or start from `GyroRemap.ini.example`. A file placed beside `gyro-aim.so` is used instead if there is one.
 
 All settings, their `LARP_DS_GYRO_*` environment overrides and the remap rules are described in the [main README](https://github.com/SixEyedVixen/gVIro-Aim#configuration-gyroaimini). `Shift+F4` reloads `GyroAim.ini`; edits to `GyroRemap.ini` are picked up within about two seconds.
 
@@ -47,7 +47,7 @@ Motion comes straight from the controller and buttons come from PengVIn's pad 1.
 
 - **Vehicles:** gyro also turns on, in any seat, whenever the game itself says you are aiming a weapon from the vehicle. `driving = off` keeps it off for the driver. The other `activation` and `driving` modes work as on Windows.
 - **Tilt steering** goes through PengVIn's own pad, so it needs no XInput, and it works with every controller in the table. On a Steam Controller, tap both trackpads together to recentre.
-- **Remapping** works with every controller, including Sony ones.
+- **Remapping** works with every controller, including Sony ones. **Button Remapping** at the bottom of the overlay adds and edits rules in the game. It names inputs after the Steam Controller: "Left pad" there is also the touchpad of a Sony controller.
 - **Trackpad as a mouse** (`MOUSE`, `LMB`, `RMB`, `MMB`) needs write access to `/dev/uinput`, see below. Keyboard targets do not.
 - **The overlay** is drawn by PengVIn and takes keyboard and controller, not the mouse. It opens once your character is in the game, not in the main menu.
 - **The log** is part of PengVIn's log. There is no `GyroAim.log`.

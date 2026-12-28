@@ -96,7 +96,7 @@ Environment variables `LARP_DS_GYRO_*` override values from `GyroAim.ini` when s
 
 ## Remapping (`GyroRemap.ini`)
 
-Experimental. Works with SDL3 gyro pads such as the 2026 Steam Controller while Steam Input is not running. DualShock 4 and DualSense are not supported here.
+Experimental. Works with SDL3 gyro pads such as the 2026 Steam Controller while Steam Input is not running. DualShock 4 and DualSense are not supported here by `GyroAim.dll`; on PengVIn they are.
 
 ### In the game
 
