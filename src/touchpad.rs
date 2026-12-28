@@ -48,7 +48,7 @@ impl TouchPackets {
             .is_some_and(|f| f.points.iter().any(Option::is_some))
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, pengvin))]
     pub fn one(frame: TouchFrame) -> Self {
         Self { frames: vec![frame] }
     }

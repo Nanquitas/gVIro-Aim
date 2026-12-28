@@ -30,6 +30,7 @@ const STALE: Duration = Duration::from_millis(250);
 pub enum Source {
     Hid,
     Sdl,
+    PengVIn,
 }
 
 /// `(source, pad id, buttons, last report)`.
@@ -69,10 +70,17 @@ pub fn poll() -> u32 {
     reported | xinput_buttons()
 }
 
+#[cfg(not(pengvin))]
 fn xinput_buttons() -> u32 {
     (0..4)
-        .filter_map(crate::steering::xinput_raw_buttons)
+        .filter_map(crate::xinput::xinput_raw_buttons)
         .fold(0, |acc, b| acc | from_xinput(b))
+}
+
+/// PengVIn hands the pad to `pengvin::pad`, which publishes it like any other source.
+#[cfg(pengvin)]
+fn xinput_buttons() -> u32 {
+    0
 }
 
 /// Maps `XINPUT_GAMEPAD` button bits.

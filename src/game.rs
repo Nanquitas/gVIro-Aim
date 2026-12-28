@@ -55,6 +55,13 @@ const VEH_TAG_WHEELCHAIR: u32 = 0xb9c8_d333;
 
 static TITLE_BASE: AtomicUsize = AtomicUsize::new(0);
 
+/// The game itself says the player is in a vehicle (asked through natives, PengVIn only).
+static NATIVE_VEHICLE: AtomicBool = AtomicBool::new(false);
+
+pub fn set_native_vehicle(in_vehicle: bool) {
+    NATIVE_VEHICLE.store(in_vehicle, Ordering::Release);
+}
+
 pub fn set_title_base(base: usize) {
     TITLE_BASE.store(base, Ordering::Release);
     gyro::set_weapon_detection_ready(base != 0);
@@ -77,14 +84,21 @@ fn ptr_ok_u16(addr: u64) -> bool {
 /// Checks whether the title's mapped image reports a foreground game window
 /// and none of the pause, frontend, modal, or radial-wheel overlays are active.
 pub fn camera_active() -> bool {
+    in_foreground() && !world_blocked()
+}
+
+#[cfg(not(pengvin))]
+fn in_foreground() -> bool {
     use windows_sys::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowThreadProcessId};
     let mut pid = 0u32;
     // SAFETY: queries foreground window into a local u32.
     unsafe { GetWindowThreadProcessId(GetForegroundWindow(), &mut pid) };
-    if pid != std::process::id() {
-        return false;
-    }
-    !world_blocked()
+    pid == std::process::id()
+}
+
+#[cfg(pengvin)]
+fn in_foreground() -> bool {
+    crate::pengvin::window_focused()
 }
 
 /// Reads a `T` from game memory without ever faulting: memory the game frees or
@@ -93,26 +107,27 @@ pub fn camera_active() -> bool {
 /// racing the game).
 #[inline]
 fn peek<T: Copy>(addr: u64) -> Option<T> {
-    use windows_sys::Win32::System::Diagnostics::Debug::ReadProcessMemory;
-    use windows_sys::Win32::System::Threading::GetCurrentProcess;
     if !(0x1_0000..0x0000_7fff_ffff_0000).contains(&addr) {
         return None;
     }
     let mut out = std::mem::MaybeUninit::<T>::uninit();
+    // SAFETY: `out` has room for a `T`, and is fully written when the copy succeeds.
+    unsafe { copy_from_game(addr, out.as_mut_ptr().cast(), size_of::<T>()).then(|| out.assume_init()) }
+}
+
+/// Copies `len` bytes of game memory to `out`, or returns `false`; never faults.
+#[cfg(not(pengvin))]
+unsafe fn copy_from_game(addr: u64, out: *mut u8, len: usize) -> bool {
+    use windows_sys::Win32::System::Diagnostics::Debug::ReadProcessMemory;
+    use windows_sys::Win32::System::Threading::GetCurrentProcess;
     let mut read = 0usize;
     // SAFETY: ReadProcessMemory copies into `out` or fails; it never faults.
-    let ok = unsafe {
-        ReadProcessMemory(
-            GetCurrentProcess(),
-            addr as *const std::ffi::c_void,
-            out.as_mut_ptr().cast(),
-            size_of::<T>(),
-            &mut read,
-        )
-    };
-    // SAFETY: fully written when the call succeeded with the whole size.
-    (ok != 0 && read == size_of::<T>()).then(|| unsafe { out.assume_init() })
+    let ok = unsafe { ReadProcessMemory(GetCurrentProcess(), addr as *const std::ffi::c_void, out.cast(), len, &mut read) };
+    ok != 0 && read == len
 }
+
+#[cfg(pengvin)]
+use crate::pengvin::copy_from_game;
 
 #[inline]
 fn peek_ptr(addr: u64) -> Option<u64> {
@@ -173,7 +188,8 @@ pub fn refresh_context() -> (bool, bool) {
     // whole context in one store.
     let wheel = weapon_wheel_open_in(base);
     let blocked = blocked_in(base, wheel);
-    let seat = in_driving_seat_in(base).unwrap_or(false);
+    let seat = in_driving_seat_in(base).unwrap_or(false)
+        || (NATIVE_VEHICLE.load(Ordering::Acquire) && !vehicle_found_in(base));
     let driving = seat && !blocked;
     let radio = !blocked && radio_open_in(base);
     gyro::set_world_paused(blocked);
@@ -446,6 +462,18 @@ fn in_driving_seat_in(base: usize) -> Option<bool> {
     Some(is_driver_of(base, veh, player)? && !is_wheelchair_veh(base, veh).unwrap_or(false))
 }
 
+/// Whether the vehicle the player is in could be found in memory. When the game
+/// says there is one but its seats can't be read, the player counts as the
+/// driver, so that braking with L2 is never mistaken for aiming.
+fn vehicle_found_in(base: usize) -> bool {
+    let find = || {
+        let player = peek_ptr((base + LOCAL_PLAYER) as u64)?;
+        let veh = vehicle_ped_is_in(base, player, peek::<u32>(player + 0x9c)?)?;
+        is_driver_of(base, veh, player)
+    };
+    find().is_some()
+}
+
 fn holding_weapon_in(base: usize) -> Option<bool> {
     let player = peek_ptr((base + LOCAL_PLAYER) as u64)?;
     if peek::<u8>(player + 0x30)? != ENTITY_TYPE_PED {
@@ -469,7 +497,7 @@ fn holding_weapon_in(base: usize) -> Option<bool> {
     Some(!unarmed_flag)
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(pengvin)))]
 mod tests {
     use super::*;
     use windows_sys::Win32::System::Memory::{MEM_COMMIT, MEM_RELEASE, MEM_RESERVE, PAGE_READWRITE, VirtualAlloc, VirtualFree};

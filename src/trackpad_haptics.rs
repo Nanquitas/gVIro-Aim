@@ -13,6 +13,7 @@
 //! a second handle next to the one SDL's gamepad driver already holds. A
 //! worker thread owns the handles so a slow write never stalls the input loop.
 
+#[cfg(not(pengvin))]
 use std::ffi::{c_char, c_void};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
@@ -21,7 +22,9 @@ use std::time::{Duration, Instant};
 
 pub const VALVE_VID: u16 = 0x28de;
 /// Steam Controller (2026) over USB cable and over the wireless puck.
+#[cfg(not(pengvin))]
 const PID_USB: u16 = 0x1302;
+#[cfg(not(pengvin))]
 const PID_PUCK: u16 = 0x1304;
 
 const REPORT_ID: u8 = 0x82;
@@ -80,6 +83,7 @@ pub fn send(side: u8, click: bool, strength: f32) -> bool {
         .is_some_and(|tx| tx.send(Msg { bytes, click }).is_ok())
 }
 
+#[cfg(not(pengvin))]
 #[repr(C)]
 struct HidDeviceInfo {
     path: *mut c_char,
@@ -99,6 +103,7 @@ struct HidDeviceInfo {
     next: *mut HidDeviceInfo,
 }
 
+#[cfg(not(pengvin))]
 struct HidApi {
     init: unsafe extern "C" fn() -> i32,
     enumerate: unsafe extern "C" fn(u16, u16) -> *mut HidDeviceInfo,
@@ -108,6 +113,7 @@ struct HidApi {
     close: unsafe extern "C" fn(*mut c_void),
 }
 
+#[cfg(not(pengvin))]
 fn load_api() -> Option<HidApi> {
     use windows_sys::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
     unsafe {
@@ -131,6 +137,7 @@ fn load_api() -> Option<HidApi> {
     }
 }
 
+#[cfg(not(pengvin))]
 struct Handle {
     dev: *mut c_void,
     interface: i32,
@@ -140,6 +147,7 @@ struct Handle {
 /// Opens every interface of the controller that could take the report. The
 /// puck's pad slots are interfaces 2..=5 (0 and 1 are keyboard / mouse); the
 /// USB cable uses interface 0. Slots with no controller simply ignore writes.
+#[cfg(not(pengvin))]
 fn open_all(api: &HidApi) -> Vec<Handle> {
     let mut out = Vec::new();
     unsafe {
@@ -166,12 +174,30 @@ fn open_all(api: &HidApi) -> Vec<Handle> {
     out
 }
 
+#[cfg(not(pengvin))]
 fn close_all(api: &HidApi, handles: &mut Vec<Handle>) {
     for h in handles.drain(..) {
         unsafe { (api.close)(h.dev) };
     }
 }
 
+#[cfg(pengvin)]
+fn worker(rx: Receiver<Msg>) {
+    // The report goes to the hidraw node the input thread already has open.
+    let mut last_tick: Option<Instant> = None;
+    while let Ok(msg) = rx.recv() {
+        if !msg.click {
+            if last_tick.is_some_and(|t| t.elapsed() < Duration::from_millis(15)) {
+                continue;
+            }
+            last_tick = Some(Instant::now());
+        }
+        let _ = REOPEN.swap(false, Ordering::AcqRel);
+        WORKING.store(crate::pengvin::device::write_steam(&msg.bytes), Ordering::Release);
+    }
+}
+
+#[cfg(not(pengvin))]
 fn worker(rx: Receiver<Msg>) {
     let Some(api) = load_api() else {
         tracing::warn!("GyroAim trackpad haptics unavailable: SDL3 hidapi exports not found; using rumble");

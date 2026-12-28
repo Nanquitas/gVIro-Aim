@@ -19,8 +19,11 @@ Verified against source for build `1.0.2.1` (`b99f876b...`, PE timestamp `1_794_
 | **VODKA** | Supported | Drop into `mods\`. Disable built-in `LARP_DS_GYRO=1` if your build includes it so turns don't double up. |
 | **Larp More Better** (`v0.6.3`) | Supported | Drop into `<larp-root>\mods`, `<exe-dir>\mods`, or `%LOCALAPPDATA%\larp\mods`. Loads after the title image is ready and chains cleanly with `mousehook`. |
 | **Tequila** (`main`) | Supported | Drop into `mods\` beside the exe (or `LARP_MODS_DIR`). Chains cleanly with `mouselook`. |
+| **PengVIn** (native Linux) | New, not yet tried in game | Uses its own package, `GyroAim-PengVIn-<version>-linux-x86_64.zip`, not `GyroAim.dll`. Same settings, overlay and remapping. See [pengvin/README.md](pengvin/README.md). |
 
-- **No hotkey conflicts:** `F4` and `RB + D-pad down` (`R1 + D-pad down`) are free on all three layers.
+Settings and remap rules below apply to every layer. The rest describes the Windows `GyroAim.dll`; for installing, controllers and differences on PengVIn see its own README.
+
+- **No hotkey conflicts:** `F4` and `RB + D-pad down` (`R1 + D-pad down`) are free on all three `GyroAim.dll` layers.
 - **Known caveats:** Tilt steering injects via `XInputGetState` (`xinput1_4.dll` / `xinput9_1_0.dll` / `xinput1_3.dll`), so it requires XInput (Xbox / DS4Windows / Steam Input). While the overlay is open, keyboard keys (`WH_KEYBOARD_LL`) and XInput controller buttons are held back from the game; native PlayStation HID and SDL3 buttons may still pass through.
 
 ## Features
@@ -126,6 +129,8 @@ cargo build --release
 ```
 
 The built DLL is written to `target\release\GyroAim.dll`.
+
+The PengVIn version is built on Linux: see [pengvin/README.md](pengvin/README.md#build-and-test).
 
 ## License
 

@@ -1,0 +1,8 @@
+name = "GyroAim"
+version = "@VERSION@"
+author = "SixEyedVixen"
+description = "Gyro aiming, tilt steering and controller remapping with a live settings overlay (F4). For GTA VI build 1.0.2.1."
+library = "gyro-aim.so"
+enabled = false
+network = true
+abi = "1.6"

@@ -204,7 +204,7 @@ pub struct Target {
 
 /// Keyboard keys a rule can press: `(ini name, scancode, extended)`. Keys are sent
 /// as hardware scancodes (like a real keyboard), so games that read raw input see them.
-const KEYS: &[(&str, u16, bool)] = &[
+pub(crate) const KEYS: &[(&str, u16, bool)] = &[
     ("A", 30, false), ("B", 48, false), ("C", 46, false), ("D", 32, false), ("E", 18, false), ("F", 33, false),
     ("G", 34, false), ("H", 35, false), ("I", 23, false), ("J", 36, false), ("K", 37, false), ("L", 38, false),
     ("M", 50, false), ("N", 49, false), ("O", 24, false), ("P", 25, false), ("Q", 16, false), ("R", 19, false),
@@ -1355,7 +1355,7 @@ fn send_keys(want: u128) {
     }
 }
 
-#[cfg(windows)]
+#[cfg(not(pengvin))]
 fn send_key(scan: u16, extended: bool, down: bool) {
     use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
         INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP, KEYEVENTF_SCANCODE, SendInput,
@@ -1376,8 +1376,8 @@ fn send_key(scan: u16, extended: bool, down: bool) {
     }
 }
 
-#[cfg(not(windows))]
-fn send_key(_scan: u16, _extended: bool, _down: bool) {}
+#[cfg(pengvin)]
+use crate::pengvin::output::{game_in_front, send_key, send_mouse_button, send_mouse_move};
 
 static MOUSE_BTNS: AtomicU32 = AtomicU32::new(0);
 
@@ -1395,7 +1395,7 @@ fn send_mouse_buttons(want: u8) {
     }
 }
 
-#[cfg(windows)]
+#[cfg(not(pengvin))]
 fn send_mouse_button(which: u8, down: bool) {
     use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
         INPUT, INPUT_0, INPUT_MOUSE, MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP, MOUSEEVENTF_MIDDLEDOWN, MOUSEEVENTF_MIDDLEUP,
@@ -1418,10 +1418,7 @@ fn send_mouse_button(which: u8, down: bool) {
     }
 }
 
-#[cfg(not(windows))]
-fn send_mouse_button(_which: u8, _down: bool) {}
-
-#[cfg(windows)]
+#[cfg(not(pengvin))]
 fn game_in_front() -> bool {
     use windows_sys::Win32::System::Threading::GetCurrentProcessId;
     use windows_sys::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowThreadProcessId};
@@ -1436,7 +1433,7 @@ fn game_in_front() -> bool {
     }
 }
 
-#[cfg(windows)]
+#[cfg(not(pengvin))]
 fn send_mouse_move(dx: i32, dy: i32) {
     use windows_sys::Win32::UI::Input::KeyboardAndMouse::{INPUT, INPUT_0, INPUT_MOUSE, MOUSEEVENTF_MOVE, MOUSEINPUT, SendInput};
     let input = INPUT {
@@ -1449,14 +1446,6 @@ fn send_mouse_move(dx: i32, dy: i32) {
         SendInput(1, &input, std::mem::size_of::<INPUT>() as i32);
     }
 }
-
-#[cfg(not(windows))]
-fn game_in_front() -> bool {
-    false
-}
-
-#[cfg(not(windows))]
-fn send_mouse_move(_dx: i32, _dy: i32) {}
 
 /// `haptic_mode`: 0 trackpad (rumble if unavailable), 1 rumble, 2 both.
 pub fn haptic_mode() -> u8 {

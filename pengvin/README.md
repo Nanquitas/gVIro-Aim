@@ -1,0 +1,112 @@
+# GyroAim for PengVIn
+
+Native Linux x86-64 version of gVIro Aim for the PengVIn layer, for GTA VI build **1.0.2.1**. PengVIn loads `.so` mods, so the Windows `GyroAim.dll` does not work there. This is the same Rust code built for Linux, with the same settings, overlay and remapping.
+
+> **Test status:** this version has passed automated tests only and has **not been tried in the game yet**. On-foot aiming with a DualSense was confirmed in game with the earlier C++ version (0.1.2). Reports are welcome, see [Reporting a problem](#reporting-a-problem).
+
+## Install
+
+Needs PengVIn 0.3.1 or newer (mod interface 1.6).
+
+1. Download `GyroAim-PengVIn-<version>-linux-x86_64.zip` from the [latest release](https://github.com/SixEyedVixen/gVIro-Aim/releases/latest), or [build it](#build-and-test).
+2. Close the game and copy the `gyro-aim` folder into PengVIn's mods folder. The default is:
+
+   ```sh
+   mkdir -p "$HOME/.local/share/PengVIn/mods"
+   cp -r gyro-aim "$HOME/.local/share/PengVIn/mods/"
+   ```
+
+3. In PengVIn Launcher → Mods, enable **GyroAim** and start the game.
+4. Once you are in the game, press **`F4`** or **RB + D-pad down** (R1 + D-pad down) for the settings overlay.
+
+Avoid running another gyro-to-camera or gyro-to-mouse mapping (such as Steam Input's) at the same time, or turns are applied twice.
+
+## Settings files
+
+`GyroAim.ini` is created on first start in the mod's data folder, which updates leave alone:
+
+```text
+~/.local/share/PengVIn/mods/.pengvin/data/gyro-aim/
+```
+
+The PengVIn log shows the exact path. Put `GyroRemap.ini` in the same folder (start from `GyroRemap.ini.example`). A file placed beside `gyro-aim.so` is used instead if there is one.
+
+All settings, their `LARP_DS_GYRO_*` environment overrides and the remap rules are described in the [main README](https://github.com/SixEyedVixen/gVIro-Aim#configuration-gyroaimini). `Shift+F4` reloads `GyroAim.ini`; edits to `GyroRemap.ini` are picked up within about two seconds.
+
+## Controllers
+
+| Controller | Gyro aiming and tilt steering | Touchpad |
+|---|---|---|
+| DualSense, DualSense Edge, DualShock 4 | Yes | Touch gating, two-finger recentre, `touch0`, `btn20` click |
+| Switch Pro, Steam Deck and others with a kernel motion sensor device | Yes | No |
+| Steam Controller (2026) | Experimental | Both trackpads (`touch0`, `touch1`), clicks (`btn20`, `btn21`), grips (`btn16`–`btn19`), haptics |
+
+Motion comes straight from the controller and buttons come from PengVIn's pad 1. With several controllers connected, the one that looks like pad 1 is used.
+
+## What differs from Windows
+
+- **Vehicles:** gyro also turns on, in any seat, whenever the game itself says you are aiming a weapon from the vehicle. `driving = off` keeps it off for the driver. The other `activation` and `driving` modes work as on Windows.
+- **Tilt steering** goes through PengVIn's own pad, so it needs no XInput, and it works with every controller in the table. On a Steam Controller, tap both trackpads together to recentre.
+- **Remapping** works with every controller, including Sony ones.
+- **Trackpad as a mouse** (`MOUSE`, `LMB`, `RMB`, `MMB`) needs write access to `/dev/uinput`, see below. Keyboard targets do not.
+- **The overlay** is drawn by PengVIn and takes keyboard and controller, not the mouse. It opens once your character is in the game, not in the main menu.
+- **The log** is part of PengVIn's log. There is no `GyroAim.log`.
+- PengVIn sends a touchpad click to the game as View, and uses Create itself. `any.btn20 = NONE` stops the click.
+
+## Troubleshooting
+
+All lines start with `GyroAim`.
+
+| Log or symptom | What to check |
+| --- | --- |
+| No `GyroAim ... ready` | Whether the mod is enabled, and loader errors. `is not starting` says why; any game build but 1.0.2.1 is refused. |
+| `ready` but no `started` | It starts when your character is in the game. |
+| No `connected controller` | The controller has no motion device, or see permissions below. |
+| `could not open everything` | Permissions, see below. |
+| No `look_pull hook fired` | Other mods that change the camera. |
+| `first camera update` but the view does not turn | The game's camera settings, and sensitivity in the overlay. |
+| `could not write to the camera` | The mod turns itself off until the next start. Please report it. |
+| `can't use /dev/uinput` | Mouse rules need it, see below. |
+
+### Permissions
+
+If the log names a device it could not open, install the rules from the package:
+
+```sh
+sudo cp 70-gyro-aim.rules /etc/udev/rules.d/
+sudo udevadm control --reload-rules && sudo udevadm trigger
+```
+
+Then reconnect the controller. The rule for `/dev/uinput` is commented out in that file, because it lets every program you run create virtual input devices. Do not run the game as root.
+
+To see which motion devices the kernel offers:
+
+```sh
+grep -i -A 7 -E 'motion sensors|imu' /proc/bus/input/devices
+```
+
+### Reporting a problem
+
+Include the controller, USB or Bluetooth, whether Steam Input is on, what you tried, and the log lines containing `GyroAim`.
+
+## Build and test
+
+Needs x86-64 Linux with stable [Rust](https://rustup.rs) 1.88 or newer and a C linker. From the repository's folder:
+
+```sh
+bash pengvin/package.sh
+```
+
+The package is written to `pengvin/build/gyro-aim/`. To run the tests as well (needs a C compiler, binutils and Python 3):
+
+```sh
+bash pengvin/tests/check.sh
+```
+
+They check the interface against PengVIn's header, run the mod against a mock PengVIn and game, and load the built library. No game or controller is needed. `PENGVIN_ROOT="$HOME/PengVIn"` checks against the header of a local PengVIn checkout instead of the bundled one.
+
+The same mock tests also run on Windows, with `cargo test --features pengvin`.
+
+## License
+
+GPL-3.0-or-later, like the rest of this repository (see [LICENSE](https://github.com/SixEyedVixen/gVIro-Aim/blob/main/LICENSE)). `vendor/pengvin_mod.h` is from PengVIn and is under the MIT license in its header.
