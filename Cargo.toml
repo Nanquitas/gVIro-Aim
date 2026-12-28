@@ -1,19 +1,25 @@
 [package]
 name = "vodka-gyro-aim"
-version = "0.3.0"
+version = "0.4.0"
 edition = "2024"
 license = "GPL-3.0-or-later"
-description = "Standalone pure-Rust 6-DOF gyro aiming mod for VODKA (DualShock 4, DualSense, SDL3 motion pads)"
+description = "Standalone pure-Rust 6-DOF gyro aiming mod for VODKA (Windows) and PengVIn (Linux)"
 publish = false
 
 [lib]
 name = "GyroAim"
 crate-type = ["cdylib", "rlib"]
 
+[features]
+# Build the PengVIn (Linux) code on another system, to run its tests there.
+pengvin = []
+
 [dependencies]
-minhook = "0.9"
 tracing = { version = "0.1", features = ["release_max_level_info"] }
 tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt", "std"] }
+
+[target.'cfg(windows)'.dependencies]
+minhook = "0.9"
 windows-sys = { version = "0.61", features = [
     "Win32_Devices_DeviceAndDriverInstallation",
     "Win32_Devices_HumanInterfaceDevice",

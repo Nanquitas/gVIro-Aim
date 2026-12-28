@@ -1,25 +1,28 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! Once-per-session check for a newer GyroAim release on GitHub (WinHTTP, no
-//! extra crates). Only asks the public releases API for the latest tag; sends
-//! nothing but a `GyroAim/<version>` user agent.
+//! Once-per-session check for a newer GyroAim release on GitHub (WinHTTP on
+//! Windows, PengVIn's HTTPS helper on Linux; no extra crates). Only asks the
+//! public releases API for the latest tag; sends nothing but a
+//! `GyroAim/<version>` user agent.
 
 use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
 
+#[cfg(not(pengvin))]
 use windows_sys::Win32::Networking::WinHttp::{
     INTERNET_DEFAULT_HTTPS_PORT, WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, WINHTTP_FLAG_SECURE,
     WINHTTP_QUERY_FLAG_NUMBER, WINHTTP_QUERY_STATUS_CODE, WinHttpCloseHandle, WinHttpConnect,
     WinHttpOpen, WinHttpOpenRequest, WinHttpQueryHeaders, WinHttpReadData, WinHttpReceiveResponse,
     WinHttpSendRequest, WinHttpSetTimeouts,
 };
-use windows_sys::Win32::UI::Shell::ShellExecuteW;
-use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+#[cfg(not(pengvin))]
 use windows_sys::w;
 
 use crate::config;
 
 pub const CURRENT: &str = env!("CARGO_PKG_VERSION");
 const REPO: &str = "SixEyedVixen/gVIro-Aim";
+const API_HOST: &str = "api.github.com";
+const API_HEADERS: &str = "Accept: application/vnd.github+json\r\n";
 const START_DELAY: Duration = Duration::from_secs(8);
 
 static LATEST: Mutex<Option<String>> = Mutex::new(None);
@@ -38,7 +41,17 @@ pub fn open_release_page() {
     let Some(tag) = available() else {
         return;
     };
-    let url: Vec<u16> = release_url(&tag).encode_utf16().chain(Some(0)).collect();
+    open_url(&release_url(&tag));
+}
+
+#[cfg(pengvin)]
+use crate::pengvin::net::{fetch, open_url};
+
+#[cfg(not(pengvin))]
+fn open_url(url: &str) {
+    use windows_sys::Win32::UI::Shell::ShellExecuteW;
+    use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+    let url = wide(url);
     unsafe {
         ShellExecuteW(
             std::ptr::null_mut(),
@@ -109,8 +122,15 @@ pub fn parse_tag_name(json: &str) -> Option<String> {
     ok.then(|| tag.to_string())
 }
 
+fn fetch_latest_tag() -> Result<String, String> {
+    let body = fetch(API_HOST, &format!("/repos/{REPO}/releases/latest"), API_HEADERS)?;
+    parse_tag_name(&body).ok_or_else(|| "no tag_name in response".into())
+}
+
+#[cfg(not(pengvin))]
 struct Handle(*mut std::ffi::c_void);
 
+#[cfg(not(pengvin))]
 impl Drop for Handle {
     fn drop(&mut self) {
         if !self.0.is_null() {
@@ -119,11 +139,14 @@ impl Drop for Handle {
     }
 }
 
+#[cfg(not(pengvin))]
 fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(Some(0)).collect()
 }
 
-fn fetch_latest_tag() -> Result<String, String> {
+/// GETs `https://<host><path>` and returns the body of a 200 answer.
+#[cfg(not(pengvin))]
+fn fetch(host: &str, path: &str, headers: &str) -> Result<String, String> {
     unsafe {
         let agent = wide(&format!("GyroAim/{CURRENT}"));
         let session = Handle(WinHttpOpen(
@@ -137,11 +160,11 @@ fn fetch_latest_tag() -> Result<String, String> {
             return Err("WinHttpOpen failed".into());
         }
         WinHttpSetTimeouts(session.0, 5_000, 5_000, 5_000, 10_000);
-        let connect = Handle(WinHttpConnect(session.0, w!("api.github.com"), INTERNET_DEFAULT_HTTPS_PORT, 0));
+        let connect = Handle(WinHttpConnect(session.0, wide(host).as_ptr(), INTERNET_DEFAULT_HTTPS_PORT, 0));
         if connect.0.is_null() {
             return Err("WinHttpConnect failed".into());
         }
-        let path = wide(&format!("/repos/{REPO}/releases/latest"));
+        let path = wide(path);
         let request = Handle(WinHttpOpenRequest(
             connect.0,
             w!("GET"),
@@ -154,7 +177,7 @@ fn fetch_latest_tag() -> Result<String, String> {
         if request.0.is_null() {
             return Err("WinHttpOpenRequest failed".into());
         }
-        let headers = wide("Accept: application/vnd.github+json\r\n");
+        let headers = wide(headers);
         if WinHttpSendRequest(request.0, headers.as_ptr(), u32::MAX, std::ptr::null(), 0, 0, 0) == 0
             || WinHttpReceiveResponse(request.0, std::ptr::null_mut()) == 0
         {
@@ -185,7 +208,7 @@ fn fetch_latest_tag() -> Result<String, String> {
             }
             body.extend_from_slice(&chunk[..read as usize]);
         }
-        parse_tag_name(&String::from_utf8_lossy(&body)).ok_or_else(|| "no tag_name in response".into())
+        Ok(String::from_utf8_lossy(&body).into_owned())
     }
 }
 

@@ -1,0 +1,24 @@
+# Lets the logged-in user read the controllers GyroAim uses. Only needed when
+# its log says it could not open one of them (most often on systems without
+# Steam's own controller rules).
+#
+#   sudo cp 70-gyro-aim.rules /etc/udev/rules.d/
+#   sudo udevadm control --reload-rules && sudo udevadm trigger
+# Then reconnect the controller.
+
+# Motion sensors and touchpads the kernel provides (Sony, Nintendo, Valve)
+SUBSYSTEM=="input", KERNEL=="event*", ATTRS{id/vendor}=="054c", TAG+="uaccess"
+SUBSYSTEM=="input", KERNEL=="event*", ATTRS{id/vendor}=="057e", TAG+="uaccess"
+SUBSYSTEM=="input", KERNEL=="event*", ATTRS{id/vendor}=="28de", TAG+="uaccess"
+
+# Raw reports: DualShock 4, DualSense, Steam Controller (2026)
+SUBSYSTEM=="hidraw", KERNELS=="*:054C:05C4.*", TAG+="uaccess"
+SUBSYSTEM=="hidraw", KERNELS=="*:054C:09CC.*", TAG+="uaccess"
+SUBSYSTEM=="hidraw", KERNELS=="*:054C:0BA0.*", TAG+="uaccess"
+SUBSYSTEM=="hidraw", KERNELS=="*:054C:0CE6.*", TAG+="uaccess"
+SUBSYSTEM=="hidraw", KERNELS=="*:054C:0DF2.*", TAG+="uaccess"
+SUBSYSTEM=="hidraw", KERNELS=="*:28DE:130[2-5].*", TAG+="uaccess"
+
+# Virtual mouse for MOUSE / LMB / RMB / MMB rules in GyroRemap.ini. This lets
+# every program you run create virtual input devices, so it is off by default.
+# KERNEL=="uinput", SUBSYSTEM=="misc", OPTIONS+="static_node=uinput", TAG+="uaccess"

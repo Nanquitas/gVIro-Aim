@@ -10,13 +10,16 @@
 //! a fullscreen game is not minimised), and is hidden whenever the game is not
 //! the foreground window. While it is open, its navigation keys are held back
 //! from the game by a low-level keyboard hook and controller input is held back
-//! through the `XInputGetState` hook (see `steering.rs`).
+//! through the `XInputGetState` hook (see `xinput.rs`).
+//!
+//! The last row opens the remapping pages (`remap/pages.rs`), which edit
+//! `GyroRemap.ini`; this file only draws their rows and passes the input on.
 //!
 //! The same window also shows a short notice when a GyroAim update is out.
 
 use std::cell::RefCell;
 use std::ffi::c_void;
-use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU32, Ordering};
 use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -43,16 +46,16 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 };
 use windows_sys::w;
 
-use crate::config::{self, Settings};
-use crate::{input, update};
+use crate::config;
+use crate::panel::{self, ITEM_COUNT};
+use crate::remap::pages::{Act, Kind};
+use crate::{input, remap, update};
 
 static OPEN: AtomicBool = AtomicBool::new(false);
-static SELECTED: AtomicUsize = AtomicUsize::new(0);
 static MENU_HWND: AtomicIsize = AtomicIsize::new(0);
 /// Notice waiting to be shown (e.g. "update available").
 static NOTICE: Mutex<Option<String>> = Mutex::new(None);
 
-const ITEM_COUNT: usize = 17;
 const TICK_MS: u32 = 16;
 const NOTICE_FOR: Duration = Duration::from_secs(9);
 const STATUS_REFRESH: Duration = Duration::from_millis(500);
@@ -71,6 +74,9 @@ const STATUS_H: i32 = 26;
 const ROW_H: i32 = 27;
 const FOOTER_H: i32 = 50;
 const VALUE_W: i32 = 170;
+/// The remapping pages have longer names and values.
+const REMAP_WIN_W: i32 = 640;
+const REMAP_VALUE_W: i32 = 270;
 const PAD_X: i32 = 18;
 const NOTICE_W: i32 = 600;
 const NOTICE_H: i32 = 64;
@@ -85,6 +91,7 @@ const RGB_TEXT: COLORREF = 0x00F0EAE4; // #E4EAF0
 const RGB_DIM: COLORREF = 0x00ACA096; // #96A0AC
 const RGB_ACCENT: COLORREF = 0x00FFBE7A; // #7ABEFF
 const RGB_GOOD: COLORREF = 0x0078DC8C; // #8CDC78
+const RGB_WARN: COLORREF = 0x0060BEFF; // #FFBE60
 
 pub fn is_open() -> bool {
     OPEN.load(Ordering::Acquire)
@@ -118,7 +125,19 @@ pub fn start() {
 enum Mode {
     Hidden,
     Menu,
+    Remap,
     Notice,
+}
+
+impl Mode {
+    fn is_menu(self) -> bool {
+        matches!(self, Mode::Menu | Mode::Remap)
+    }
+
+    /// `(window width, value column width)`.
+    fn widths(self) -> (i32, i32) {
+        if self == Mode::Remap { (REMAP_WIN_W, REMAP_VALUE_W) } else { (WIN_W, VALUE_W) }
+    }
 }
 
 struct Ui {
@@ -226,12 +245,16 @@ fn key_down(vk: u32) -> bool {
 }
 
 fn set_open(open: bool) {
+    if !open {
+        remap::overlay_closing();
+    }
     OPEN.store(open, Ordering::Release);
     if open {
         // The menu shows any pending notice itself.
         with_ui(|ui| ui.notice = None);
         NOTICE.lock().unwrap_or_else(PoisonError::into_inner).take();
     }
+    panel::close_pages();
     tracing::debug!(open, "GyroAim settings menu toggled");
 }
 
@@ -280,7 +303,14 @@ fn tick() {
         (pressed, repeated, quiet)
     })
     .unwrap_or_default();
-    if combo && pressed & input::MENU_COMBO != 0 {
+    if panel::capturing() {
+        // The next press picks an input, so it must not steer the menu.
+        let ended = panel::poll_capture(game.is_some(), now);
+        with_ui(|ui| ui.pad_quiet = true);
+        if ended {
+            repaint();
+        }
+    } else if combo && pressed & input::MENU_COMBO != 0 {
         set_open(!is_open());
     } else if is_open() && !quiet && buttons & input::RB == 0 {
         let nav = pressed | repeated;
@@ -291,15 +321,18 @@ fn tick() {
             move_selection(1);
         }
         if nav & input::LEFT != 0 {
-            adjust_selected(-1);
+            act(Act::Left);
         }
-        if nav & (input::RIGHT | input::A) != 0 {
-            adjust_selected(1);
+        if nav & input::RIGHT != 0 {
+            act(Act::Right);
+        }
+        if pressed & input::A != 0 {
+            act(Act::Go);
         }
         if pressed & input::B != 0 {
-            set_open(false);
+            back();
         }
-        if pressed & input::Y != 0 {
+        if pressed & input::Y != 0 && !panel::in_pages() {
             update::open_release_page();
         }
     }
@@ -312,7 +345,7 @@ fn tick() {
     let mode = if game.is_none() {
         Mode::Hidden
     } else if is_open() {
-        Mode::Menu
+        if panel::in_pages() { Mode::Remap } else { Mode::Menu }
     } else {
         with_ui(|ui| match &mut ui.notice {
             Some((_, shown)) => {
@@ -331,7 +364,7 @@ fn tick() {
     apply_mode(mode, game);
 
     // Keep the hook / pad status line live.
-    let status_due = mode == Mode::Menu
+    let status_due = mode.is_menu()
         && with_ui(|ui| {
             let due = now.saturating_duration_since(ui.last_status) >= STATUS_REFRESH;
             if due {
@@ -341,6 +374,7 @@ fn tick() {
         })
         .unwrap_or(false);
     if status_due {
+        panel::refresh_pages();
         repaint();
     }
 }
@@ -373,7 +407,7 @@ fn apply_mode(mode: Mode, game: Option<HWND>) {
                 (w, h, client.left + (client.right - client.left - w) / 2, client.top + s(NOTICE_TOP))
             }
             _ => {
-                let w = s(WIN_W);
+                let w = s(mode.widths().0);
                 let h = s(HEADER_H + STATUS_H + ITEM_COUNT as i32 * ROW_H + FOOTER_H);
                 (
                     w,
@@ -418,9 +452,11 @@ fn game_client_rect(game: HWND) -> Option<RECT> {
 
 /// Keeps the low-level keyboard hook installed exactly while the menu shows.
 fn update_kbd_hook(ui: &mut Ui) {
-    let want = ui.mode == Mode::Menu;
+    let want = ui.mode.is_menu();
     unsafe {
         if want && ui.hook.is_null() {
+            // The hook is gone before the key that closed the menu is let go.
+            HELD_KEY.store(0, Ordering::Release);
             ui.hook = SetWindowsHookExW(WH_KEYBOARD_LL, Some(kbd_hook), GetModuleHandleW(std::ptr::null()), 0);
         } else if !want && !ui.hook.is_null() {
             UnhookWindowsHookEx(ui.hook);
@@ -431,6 +467,9 @@ fn update_kbd_hook(ui: &mut Ui) {
 
 const NAV_KEYS: [u16; 9] = [VK_UP, VK_DOWN, VK_LEFT, VK_RIGHT, VK_RETURN, VK_SPACE, VK_ESCAPE, b'R' as u16, b'U' as u16];
 
+/// The navigation key held down right now, to tell a press from its auto-repeat.
+static HELD_KEY: AtomicU32 = AtomicU32::new(0);
+
 unsafe extern "system" fn kbd_hook(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     unsafe {
         if code == HC_ACTION as i32 && is_open() && lparam != 0 {
@@ -439,7 +478,13 @@ unsafe extern "system" fn kbd_hook(code: i32, wparam: WPARAM, lparam: LPARAM) ->
             let ours = MENU_HWND.load(Ordering::Acquire) as HWND;
             if NAV_KEYS.contains(&vk) && game_foreground(ours).is_some() {
                 if matches!(wparam as u32, WM_KEYDOWN | WM_SYSKEYDOWN) {
-                    post(WM_APP_KEY, usize::from(vk));
+                    let repeat = HELD_KEY.swap(info.vkCode, Ordering::AcqRel) == info.vkCode;
+                    // Holding an arrow repeats; holding Enter must not press through several pages.
+                    if !repeat || matches!(vk, VK_UP | VK_DOWN | VK_LEFT | VK_RIGHT) {
+                        post(WM_APP_KEY, usize::from(vk));
+                    }
+                } else {
+                    HELD_KEY.store(0, Ordering::Release);
                 }
                 return 1; // keep it from the game
             }
@@ -449,14 +494,22 @@ unsafe extern "system" fn kbd_hook(code: i32, wparam: WPARAM, lparam: LPARAM) ->
 }
 
 fn on_key(vk: u16) {
+    if panel::capturing() && vk != VK_ESCAPE {
+        return;
+    }
     match vk {
-        VK_ESCAPE => set_open(false),
+        VK_ESCAPE => back(),
         VK_UP => move_selection(-1),
         VK_DOWN => move_selection(1),
-        VK_LEFT => adjust_selected(-1),
-        VK_RIGHT | VK_RETURN | VK_SPACE => adjust_selected(1),
+        VK_LEFT => act(Act::Left),
+        VK_RIGHT => act(Act::Right),
+        VK_RETURN | VK_SPACE => act(Act::Go),
         v if v == u16::from(b'R') => {
-            let _ = config::reload_from_disk();
+            if panel::in_pages() {
+                panel::refresh_pages();
+            } else {
+                let _ = config::reload_from_disk();
+            }
             repaint();
         }
         v if v == u16::from(b'U') => update::open_release_page(),
@@ -465,15 +518,21 @@ fn on_key(vk: u16) {
 }
 
 fn move_selection(delta: i32) {
-    let sel = SELECTED.load(Ordering::Acquire) as i32;
-    SELECTED.store((sel + delta).rem_euclid(ITEM_COUNT as i32) as usize, Ordering::Release);
+    panel::move_selection(delta);
     repaint();
 }
 
-fn adjust_selected(dir: i32) {
-    let mut next = config::current();
-    adjust_item(&mut next, SELECTED.load(Ordering::Acquire), dir);
-    config::update_and_save(next);
+/// Changes or opens the selected row.
+fn act(act: Act) {
+    panel::act(act);
+    repaint();
+}
+
+/// B / Esc: one page back, or closes the menu.
+fn back() {
+    if !panel::back() {
+        set_open(false);
+    }
     repaint();
 }
 
@@ -481,61 +540,6 @@ fn repaint() {
     let hwnd = MENU_HWND.load(Ordering::Acquire);
     if hwnd != 0 {
         unsafe { InvalidateRect(hwnd as HWND, std::ptr::null(), 0) };
-    }
-}
-
-pub fn item_row(settings: &Settings, index: usize) -> (&'static str, String) {
-    let on_off = |b: bool| if b { "On".to_string() } else { "Off".to_string() };
-    match index {
-        0 => ("Gyro Aiming", on_off(settings.enabled)),
-        1 => ("Horizontal Sens", format!("{}%", (settings.gain_x * 100.0).round() as i32)),
-        2 => ("Vertical Sens", format!("{}%", (settings.gain_y.abs() * 100.0).round() as i32)),
-        3 => ("Invert Vertical", on_off(settings.gain_y < 0.0)),
-        4 => ("Activation", settings.activation.label().to_string()),
-        5 => ("Driving Gyro", settings.driving.label().to_string()),
-        6 => ("Gyro Space", settings.space.label().to_string()),
-        7 => ("Smoothing", format!("{:.0} ms", settings.smoothing_ms)),
-        8 => ("Stabilization", format!("{:.1} deg/s", settings.tightening_dps)),
-        9 => ("Deadzone", format!("{:.1} deg/s", settings.deadzone_dps)),
-        10 => ("Acceleration", format!("{:.2}x", settings.accel_max)),
-        11 => ("Auto Calibrate", on_off(settings.auto_calibrate)),
-        12 => ("Touchpad Gate", on_off(settings.touch_gate)),
-        13 => ("Gyro Steering", on_off(settings.steering)),
-        14 => ("Steering Sens", format!("{:.2}x", settings.steering_sensitivity)),
-        15 => ("Steering Deadzone", format!("{:.1} deg", settings.steering_deadzone_deg)),
-        16 => ("Check for Updates", on_off(settings.check_updates)),
-        _ => ("", String::new()),
-    }
-}
-
-pub fn adjust_item(settings: &mut Settings, index: usize, dir: i32) {
-    let step_f = |v: f32, delta: f32, min: f32, max: f32| (v + delta * dir as f32).clamp(min, max);
-    match index {
-        0 => settings.enabled = !settings.enabled,
-        1 => {
-            let pct = ((settings.gain_x * 100.0).round() as i32 + dir * 5).clamp(1, 300);
-            settings.gain_x = pct as f32 / 100.0;
-        }
-        2 => {
-            let sign = if settings.gain_y < 0.0 { -1.0 } else { 1.0 };
-            let pct = ((settings.gain_y.abs() * 100.0).round() as i32 + dir * 5).clamp(1, 300);
-            settings.gain_y = sign * pct as f32 / 100.0;
-        }
-        3 => settings.gain_y = -settings.gain_y,
-        4 => settings.activation = settings.activation.cycle(dir),
-        5 => settings.driving = settings.driving.cycle(dir),
-        6 => settings.space = settings.space.cycle(dir),
-        7 => settings.smoothing_ms = step_f(settings.smoothing_ms, 2.0, 0.0, 50.0),
-        8 => settings.tightening_dps = step_f(settings.tightening_dps, 0.5, 0.0, 20.0),
-        9 => settings.deadzone_dps = step_f(settings.deadzone_dps, 0.1, 0.0, 5.0),
-        10 => settings.accel_max = step_f(settings.accel_max, 0.1, 1.0, 4.0),
-        11 => settings.auto_calibrate = !settings.auto_calibrate,
-        12 => settings.touch_gate = !settings.touch_gate,
-        13 => settings.steering = !settings.steering,
-        14 => settings.steering_sensitivity = step_f(settings.steering_sensitivity, 0.1, 0.2, 5.0),
-        15 => settings.steering_deadzone_deg = step_f(settings.steering_deadzone_deg, 0.5, 0.0, 15.0),
-        16 => settings.check_updates = !settings.check_updates,
-        _ => {}
     }
 }
 
@@ -562,6 +566,9 @@ impl Painter {
     }
 
     unsafe fn text(&self, s: &str, mut rc: RECT, color: COLORREF, align: u32) {
+        if s.is_empty() {
+            return; // DrawTextW faults on an empty Vec's pointer
+        }
         unsafe {
             SetTextColor(self.hdc, color);
             let wide = to_wide(s);
@@ -580,6 +587,10 @@ impl Painter {
     }
 }
 
+fn view() -> panel::View {
+    panel::view(|| format!("Hook: {}   ·   Pad: {}", crate::hook::status_label(), crate::hid::connected_summary()))
+}
+
 unsafe fn paint_menu(p: &Painter, rc: RECT) {
     unsafe {
         let settings = config::current();
@@ -590,13 +601,20 @@ unsafe fn paint_menu(p: &Painter, rc: RECT) {
 
         p.fill(rc, RGB_BG);
 
+        let view = view();
+
         // Header: title, version / update badge.
         p.fill(RECT { bottom: s(HEADER_H), ..rc }, RGB_HEADER);
         let header = RECT { left: s(PAD_X), top: 0, right: rc.right - s(PAD_X), bottom: s(HEADER_H) };
         let old = SelectObject(p.hdc, title_font);
-        p.text("GyroAim  Live Settings", header, RGB_ACCENT, DT_LEFT);
+        p.text(&view.title, header, RGB_ACCENT, DT_LEFT);
         SelectObject(p.hdc, small);
         match update::available() {
+            _ if view.remap => {
+                if view.rows.len() > ITEM_COUNT {
+                    p.text(&format!("{} / {}", view.sel + 1, view.rows.len()), header, RGB_DIM, DT_RIGHT);
+                }
+            }
             Some(tag) => p.text(&format!("Update {tag} out  ·  U / Y"), header, RGB_GOOD, DT_RIGHT),
             None => p.text(&format!("v{}", update::CURRENT), header, RGB_DIM, DT_RIGHT),
         }
@@ -605,35 +623,39 @@ unsafe fn paint_menu(p: &Painter, rc: RECT) {
         let status = RECT { top: s(HEADER_H), bottom: s(HEADER_H + STATUS_H), ..rc };
         p.fill(status, RGB_ROW_ALT);
         p.text(
-            &format!("Hook: {}   ·   Pad: {}", crate::hook::status_label(), crate::hid::connected_summary()),
+            &view.status,
             RECT { left: s(PAD_X), right: rc.right - s(PAD_X), ..status },
-            RGB_DIM,
+            if view.warn { RGB_WARN } else { RGB_DIM },
             DT_LEFT,
         );
 
-        // Settings rows.
+        // Rows.
         SelectObject(p.hdc, body);
         let list_top = s(HEADER_H + STATUS_H);
-        let sel = SELECTED.load(Ordering::Acquire);
-        for i in 0..ITEM_COUNT {
-            let top = list_top + p.s(i as i32 * ROW_H);
-            let bottom = list_top + p.s((i as i32 + 1) * ROW_H);
+        let value_w = if view.remap { REMAP_VALUE_W } else { VALUE_W };
+        for (line, (i, item)) in view.rows.iter().enumerate().skip(view.top).take(ITEM_COUNT).enumerate() {
+            let top = list_top + p.s(line as i32 * ROW_H);
+            let bottom = list_top + p.s((line as i32 + 1) * ROW_H);
             let row = RECT { left: 0, top, right: rc.right, bottom };
-            if i == sel {
+            let selected = i == view.sel;
+            if selected {
                 p.fill(row, RGB_SEL);
                 p.fill(RECT { right: s(4), ..row }, RGB_ACCENT);
             } else if i % 2 == 1 {
                 p.fill(row, RGB_ROW_ALT);
             }
-            let (label, value) = item_row(&settings, i);
-            p.text(
-                label,
-                RECT { left: s(PAD_X), right: rc.right - s(VALUE_W), ..row },
-                if i == sel { RGB_ACCENT } else { RGB_TEXT },
-                DT_LEFT,
-            );
-            let value = if i == sel { format!("‹  {value}  ›") } else { value };
-            p.text(&value, RECT { left: rc.right - s(VALUE_W), right: rc.right - s(PAD_X), ..row }, RGB_TEXT, DT_RIGHT);
+            let color = match (item.kind, selected) {
+                (Kind::Danger, _) => RGB_WARN,
+                (_, true) => RGB_ACCENT,
+                _ => RGB_TEXT,
+            };
+            p.text(&item.label, RECT { left: s(PAD_X), right: rc.right - s(value_w), ..row }, color, DT_LEFT);
+            let value = match item.kind {
+                Kind::Link => format!("{}  ›", item.value),
+                Kind::Value if selected => format!("‹  {}  ›", item.value),
+                _ => item.value.clone(),
+            };
+            p.text(&value, RECT { left: rc.right - s(value_w), right: rc.right - s(PAD_X), ..row }, RGB_TEXT, DT_RIGHT);
         }
 
         // Footer: keyboard and controller hints.
@@ -648,8 +670,19 @@ unsafe fn paint_menu(p: &Painter, rc: RECT) {
             top: footer_top + n * half,
             bottom: footer_top + (n + 1) * half,
         };
-        p.text(&format!("Keys   ↑↓ select   ←→ change   R reload   Esc / {key} close"), line(0), RGB_DIM, DT_LEFT);
-        p.text("Pad    D-pad select / change   A change   B close   RB + ↓ toggle", line(1), RGB_DIM, DT_LEFT);
+        let (keys, pad) = if view.remap {
+            (
+                format!("Keys   ↑↓ select   ←→ change / clear   Enter open   Esc back   {key} close"),
+                "Pad    D-pad select / change   A open / change   B back   RB + ↓ close",
+            )
+        } else {
+            (
+                format!("Keys   ↑↓ select   ←→ change   Enter open   R reload   Esc / {key} close"),
+                "Pad    D-pad select / change   A change / open   B close   RB + ↓ toggle",
+            )
+        };
+        p.text(&keys, line(0), RGB_DIM, DT_LEFT);
+        p.text(pad, line(1), RGB_DIM, DT_LEFT);
 
         SelectObject(p.hdc, old);
         DeleteObject(body);
@@ -698,7 +731,7 @@ unsafe fn paint(hwnd: HWND) {
             with_ui(|ui| (ui.mode, ui.scale, ui.notice.as_ref().map(|n| n.0.clone()))).unwrap_or((Mode::Hidden, 1.0, None));
         let p = Painter { hdc, scale };
         match mode {
-            Mode::Menu => paint_menu(&p, rc),
+            Mode::Menu | Mode::Remap => paint_menu(&p, rc),
             Mode::Notice => paint_notice(&p, rc, notice.as_deref().unwrap_or_default()),
             Mode::Hidden => p.fill(rc, RGB_BG),
         }
@@ -718,7 +751,7 @@ fn on_click(x: i32, y: i32) {
     let Some((scale, mode)) = with_ui(|ui| (ui.scale, ui.mode)) else {
         return;
     };
-    if mode != Mode::Menu {
+    if !mode.is_menu() || panel::capturing() {
         return;
     }
     let s = |v: i32| (v as f32 * scale).round() as i32;
@@ -727,12 +760,18 @@ fn on_click(x: i32, y: i32) {
     if y < list_top || y >= list_bottom {
         return;
     }
-    let idx = (((y - list_top) as f32 / (ROW_H as f32 * scale)) as usize).min(ITEM_COUNT - 1);
-    let prev = SELECTED.swap(idx, Ordering::AcqRel);
-    let width = s(WIN_W);
-    if prev == idx || x >= width - s(VALUE_W) {
+    let view = view();
+    let idx = view.top + (((y - list_top) as f32 / (ROW_H as f32 * scale)) as usize).min(ITEM_COUNT - 1);
+    let Some(kind) = view.rows.get(idx).map(|r| r.kind) else {
+        return;
+    };
+    panel::select(idx);
+    let (width, value_w) = mode.widths();
+    if kind != Kind::Value {
+        act(Act::Go);
+    } else if view.sel == idx || x >= s(width) - s(value_w) {
         // Left half of the value column steps down, right half steps up.
-        adjust_selected(if x < width - s(VALUE_W) / 2 { -1 } else { 1 });
+        act(if x < s(width) - s(value_w) / 2 { Act::Left } else { Act::Right });
     }
     repaint();
 }
@@ -768,37 +807,14 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
         WM_MOUSEWHEEL => {
             let delta = ((wparam >> 16) & 0xffff) as i16;
             if is_open() {
-                adjust_selected(if delta > 0 { 1 } else { -1 });
+                if !panel::in_pages() {
+                    act(if delta > 0 { Act::Right } else { Act::Left });
+                } else if !panel::capturing() {
+                    move_selection(if delta > 0 { -1 } else { 1 });
+                }
             }
             0
         }
         _ => unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) },
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn menu_adjusts_and_formats_all_items() {
-        let mut s = Settings::default();
-        for i in 0..ITEM_COUNT {
-            let (label, value) = item_row(&s, i);
-            assert!(!label.is_empty());
-            assert!(!value.is_empty());
-        }
-        adjust_item(&mut s, 0, 1);
-        assert!(!s.enabled);
-        adjust_item(&mut s, 1, 2);
-        assert!((s.gain_x - 1.10).abs() < 1e-5);
-        adjust_item(&mut s, 4, 1);
-        assert_eq!(s.activation, config::ActivationMode::WeaponHeld);
-        adjust_item(&mut s, 12, 1);
-        assert!(s.touch_gate);
-        adjust_item(&mut s, 13, 1);
-        assert!(s.steering);
-        adjust_item(&mut s, 16, 1);
-        assert!(!s.check_updates);
     }
 }

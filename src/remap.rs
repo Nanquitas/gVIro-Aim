@@ -29,10 +29,13 @@
 //! target additionally hides the source button from the title (see below). A rule without `shift+` applies only while the shift
 //! button is NOT held, so the shift button works like a Steam Input mode shift.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
-use std::sync::{LazyLock, Mutex, RwLock};
+use std::sync::{LazyLock, Mutex, OnceLock, RwLock};
 use std::time::{Duration, Instant, SystemTime};
+
+mod edit;
+pub mod pages;
 
 pub const XI_UP: u16 = 0x0001;
 pub const XI_DOWN: u16 = 0x0002;
@@ -204,7 +207,7 @@ pub struct Target {
 
 /// Keyboard keys a rule can press: `(ini name, scancode, extended)`. Keys are sent
 /// as hardware scancodes (like a real keyboard), so games that read raw input see them.
-const KEYS: &[(&str, u16, bool)] = &[
+pub(crate) const KEYS: &[(&str, u16, bool)] = &[
     ("A", 30, false), ("B", 48, false), ("C", 46, false), ("D", 32, false), ("E", 18, false), ("F", 33, false),
     ("G", 34, false), ("H", 35, false), ("I", 23, false), ("J", 36, false), ("K", 37, false), ("L", 38, false),
     ("M", 50, false), ("N", 49, false), ("O", 24, false), ("P", 25, false), ("Q", 16, false), ("R", 19, false),
@@ -798,6 +801,8 @@ pub fn evaluate_xy(
 }
 
 static CONFIG: LazyLock<RwLock<RemapConfig>> = LazyLock::new(RwLock::default);
+/// The rules file, once it has been loaded.
+static RULES_PATH: OnceLock<PathBuf> = OnceLock::new();
 static LOADED_MTIME: LazyLock<RwLock<Option<SystemTime>>> = LazyLock::new(RwLock::default);
 
 /// The rules file as text; a missing file is empty ("no remapping"). Bytes that
@@ -813,6 +818,7 @@ fn read_rules(path: &Path) -> std::io::Result<String> {
 /// Loads (or reloads) the rules. When the file exists but can't be read (say, an
 /// editor has it locked) the current rules stay and the next check tries again.
 pub fn load(path: &Path) {
+    RULES_PATH.get_or_init(|| path.to_path_buf());
     let mtime = std::fs::metadata(path).and_then(|m| m.modified()).ok();
     let text = match read_rules(path) {
         Ok(text) => text,
@@ -835,6 +841,106 @@ pub fn load(path: &Path) {
     *CLICKS.lock().unwrap_or_else(|e| e.into_inner()) = ClickState::new();
     *HAPTICS.lock().unwrap_or_else(|e| e.into_inner()) = HapticState::new();
     *LOADED_MTIME.write().unwrap_or_else(|e| e.into_inner()) = mtime;
+}
+
+/// Called when a Steam Controller connects: gives a new install its default rules.
+/// An existing `GyroRemap.ini` is never touched, even an empty one.
+pub fn steam_controller_connected() {
+    if let Some(path) = RULES_PATH.get()
+        && create_first_rules(path)
+    {
+        tracing::info!(path = %path.display(), "GyroAim created GyroRemap.ini with the Steam Controller defaults");
+        load(path);
+    }
+}
+
+fn create_first_rules(path: &Path) -> bool {
+    use std::io::Write;
+    match std::fs::OpenOptions::new().write(true).create_new(true).open(path) {
+        Ok(mut f) => match f.write_all(edit::first_rules().as_bytes()) {
+            Ok(()) => true,
+            Err(err) => {
+                tracing::warn!(%err, "GyroAim could not write the default remap rules");
+                false
+            }
+        },
+        Err(err) => {
+            if err.kind() != std::io::ErrorKind::AlreadyExists {
+                tracing::warn!(%err, "GyroAim could not create GyroRemap.ini");
+            }
+            false
+        }
+    }
+}
+
+/// Number of loaded rules.
+pub fn rule_count() -> usize {
+    CONFIG.read().unwrap_or_else(|e| e.into_inner()).len()
+}
+
+/// Buttons and touched trackpads held right now, before any remapping.
+pub fn raw_inputs() -> (u32, u32) {
+    (SDL_BUTTONS.load(Ordering::Acquire), SDL_TOUCH.load(Ordering::Acquire))
+}
+
+/// Keeps buttons pressed in the settings overlay from the game until they are
+/// let go (so the B that closes it isn't a B in the game).
+#[derive(Default)]
+struct OverlayHold {
+    /// Buttons that were down when the overlay closed: the game may not have asked for them yet.
+    at_close: u32,
+    /// `(controller, buttons kept back, buttons the game asked for since closing)`.
+    pads: Vec<(usize, u32, u32)>,
+}
+
+impl OverlayHold {
+    fn closing(&mut self, down: u32) {
+        self.at_close = down;
+        for pad in &mut self.pads {
+            pad.2 = 0;
+        }
+    }
+
+    fn holds(&mut self, pad: usize, button: i32, real: bool, open: bool) -> bool {
+        let Some(bit) = u32::try_from(button).ok().and_then(|b| 1u32.checked_shl(b)) else {
+            return open;
+        };
+        let i = self.pads.iter().position(|p| p.0 == pad).unwrap_or_else(|| {
+            self.pads.push((pad, 0, 0));
+            self.pads.len() - 1
+        });
+        let (_, held, asked) = &mut self.pads[i];
+        if open {
+            if real {
+                *held |= bit;
+            }
+            return true;
+        }
+        if *asked & bit == 0 {
+            *asked |= bit;
+            if real {
+                *held |= self.at_close & bit;
+            }
+        }
+        if !real {
+            *held &= !bit;
+        }
+        *held & bit != 0
+    }
+}
+
+static OVERLAY_HOLD: Mutex<OverlayHold> = Mutex::new(OverlayHold { at_close: 0, pads: Vec::new() });
+
+/// To be called right before the overlay closes.
+pub fn overlay_closing() {
+    let down = SDL_BUTTONS.load(Ordering::Acquire);
+    OVERLAY_HOLD.lock().unwrap_or_else(|e| e.into_inner()).closing(down);
+}
+
+/// Whether the overlay keeps this controller's button from the game: always while
+/// it is open, and after that until the button is let go.
+pub fn overlay_holds(pad: usize, button: i32, real: bool, open: bool) -> bool {
+    OVERLAY_HOLD.lock().unwrap_or_else(|e| e.into_inner()).holds(pad, button, real, open)
 }
 
 /// Reloads the rules when the file changed on disk since the last load.
@@ -1355,7 +1461,7 @@ fn send_keys(want: u128) {
     }
 }
 
-#[cfg(windows)]
+#[cfg(not(pengvin))]
 fn send_key(scan: u16, extended: bool, down: bool) {
     use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
         INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP, KEYEVENTF_SCANCODE, SendInput,
@@ -1376,8 +1482,8 @@ fn send_key(scan: u16, extended: bool, down: bool) {
     }
 }
 
-#[cfg(not(windows))]
-fn send_key(_scan: u16, _extended: bool, _down: bool) {}
+#[cfg(pengvin)]
+use crate::pengvin::output::{game_in_front, send_key, send_mouse_button, send_mouse_move};
 
 static MOUSE_BTNS: AtomicU32 = AtomicU32::new(0);
 
@@ -1395,7 +1501,7 @@ fn send_mouse_buttons(want: u8) {
     }
 }
 
-#[cfg(windows)]
+#[cfg(not(pengvin))]
 fn send_mouse_button(which: u8, down: bool) {
     use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
         INPUT, INPUT_0, INPUT_MOUSE, MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP, MOUSEEVENTF_MIDDLEDOWN, MOUSEEVENTF_MIDDLEUP,
@@ -1418,10 +1524,7 @@ fn send_mouse_button(which: u8, down: bool) {
     }
 }
 
-#[cfg(not(windows))]
-fn send_mouse_button(_which: u8, _down: bool) {}
-
-#[cfg(windows)]
+#[cfg(not(pengvin))]
 fn game_in_front() -> bool {
     use windows_sys::Win32::System::Threading::GetCurrentProcessId;
     use windows_sys::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowThreadProcessId};
@@ -1436,7 +1539,7 @@ fn game_in_front() -> bool {
     }
 }
 
-#[cfg(windows)]
+#[cfg(not(pengvin))]
 fn send_mouse_move(dx: i32, dy: i32) {
     use windows_sys::Win32::UI::Input::KeyboardAndMouse::{INPUT, INPUT_0, INPUT_MOUSE, MOUSEEVENTF_MOVE, MOUSEINPUT, SendInput};
     let input = INPUT {
@@ -1449,14 +1552,6 @@ fn send_mouse_move(dx: i32, dy: i32) {
         SendInput(1, &input, std::mem::size_of::<INPUT>() as i32);
     }
 }
-
-#[cfg(not(windows))]
-fn game_in_front() -> bool {
-    false
-}
-
-#[cfg(not(windows))]
-fn send_mouse_move(_dx: i32, _dy: i32) {}
 
 /// `haptic_mode`: 0 trackpad (rumble if unavailable), 1 rumble, 2 both.
 pub fn haptic_mode() -> u8 {
@@ -1940,6 +2035,11 @@ nope.btn1 = A
         std::fs::create_dir_all(&dir).unwrap();
         let file = dir.join("GyroRemap.ini");
         assert_eq!(read_rules(&file).unwrap(), "");
+        assert!(create_first_rules(&file), "a new install gets the defaults");
+        assert_eq!(parse(&read_rules(&file).unwrap()).0.len(), 1);
+        std::fs::write(&file, "").unwrap();
+        assert!(!create_first_rules(&file), "an existing file is left alone, even when empty");
+        assert_eq!(read_rules(&file).unwrap(), "");
         std::fs::write(&file, b"\xef\xbb\xbfany.btn16 = A # caf\xe9\r\n").unwrap();
         let (cfg, warns) = parse(&read_rules(&file).unwrap());
         assert_eq!((cfg.len(), warns.len()), (1, 0));
@@ -2009,5 +2109,25 @@ nope.btn1 = A
         let mut st = ClickState::new();
         assert_eq!(click_step(&mut st, &off, 1, pads, pads, &xy, at(0)), (1, false));
         assert_eq!(click_step(&mut st, &off, 0, pads, pads, &xy, at(1)), (0, false));
+    }
+
+    #[test]
+    fn overlay_presses_stay_out_of_the_game_until_released() {
+        let mut h = OverlayHold::default();
+        assert!(!h.holds(1, 30, true, false));
+        assert!(h.holds(1, 30, true, true));
+        assert!(h.holds(1, 30, false, true));
+        assert!(h.holds(1, 30, true, true));
+        assert!(!h.holds(2, 30, false, false), "another controller, not pressed");
+        assert!(h.holds(1, 30, true, false), "still held when the overlay closed");
+        assert!(!h.holds(1, 30, false, false));
+        assert!(!h.holds(1, 30, true, false), "a new press counts");
+        // The press closed the overlay before the game asked for the button.
+        assert!(h.holds(1, 1, false, true));
+        h.closing(1 << 1);
+        assert!(h.holds(1, 1, true, false));
+        assert!(!h.holds(1, 1, false, false));
+        assert!(!h.holds(1, 1, true, false));
+        assert!(!h.holds(1, 2, true, false), "was not down when it closed");
     }
 }

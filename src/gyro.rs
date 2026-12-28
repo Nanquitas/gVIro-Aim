@@ -62,6 +62,7 @@ static DRIVING_SEAT: AtomicBool = AtomicBool::new(false);
 static WEAPON_HELD: AtomicBool = AtomicBool::new(false);
 static WEAPON_DETECTION_READY: AtomicBool = AtomicBool::new(false);
 static WORLD_PAUSED: AtomicBool = AtomicBool::new(false);
+static VEHICLE_AIM: AtomicBool = AtomicBool::new(false);
 /// The remap layer's game context, packed so readers never see a half-updated mix.
 /// Stays "unknown" until `game.rs` has read the game for the first time.
 static GAME_CTX: AtomicU8 = AtomicU8::new(GameCtx::UNKNOWN.to_bits());
@@ -80,6 +81,11 @@ pub fn set_weapon_detection_ready(ready: bool) {
 
 pub fn set_world_paused(paused: bool) {
     WORLD_PAUSED.store(paused, Ordering::Release);
+}
+
+/// The game itself reports weapon aiming from a vehicle (PengVIn only, through natives).
+pub fn set_vehicle_aim(aiming: bool) {
+    VEHICLE_AIM.store(aiming, Ordering::Release);
 }
 
 /// Publishes everything the remap layer needs to know about the game, in one store.
@@ -110,10 +116,12 @@ pub struct SampleContext {
     pub paused: bool,
     pub touched: bool,
     pub steering_live: bool,
+    /// The player is aiming a weapon from a vehicle, in any seat.
+    pub vehicle_aim: bool,
 }
 
 impl SampleContext {
-    fn from_globals(touched: bool) -> Self {
+    pub(crate) fn from_globals(touched: bool) -> Self {
         Self {
             in_driving_seat: DRIVING_SEAT.load(Ordering::Acquire),
             weapon_held: WEAPON_HELD.load(Ordering::Acquire),
@@ -121,6 +129,7 @@ impl SampleContext {
             paused: WORLD_PAUSED.load(Ordering::Acquire),
             touched,
             steering_live: crate::steering::is_live(),
+            vehicle_aim: VEHICLE_AIM.load(Ordering::Acquire),
         }
     }
 }
@@ -465,6 +474,11 @@ impl Tracker {
         self.settings = settings;
     }
 
+    /// `gyro_dps` without the resting drift measured so far (for tilt steering).
+    pub fn without_drift(&self, gyro_dps: [f32; 3]) -> [f32; 3] {
+        [0, 1, 2].map(|i| gyro_dps[i] - self.stillness.bias[i])
+    }
+
     pub fn sample_sony(
         &mut self,
         pad: Sony,
@@ -698,6 +712,9 @@ impl Tracker {
         if ctx.in_driving_seat && ctx.steering_live {
             self.driving_toggle_on = false;
             return false;
+        }
+        if ctx.vehicle_aim && !(ctx.in_driving_seat && self.settings.driving == DrivingMode::Off) {
+            return true;
         }
 
         if matches!(self.settings.activation, ActivationMode::WeaponHeld | ActivationMode::L2OrWeapon)

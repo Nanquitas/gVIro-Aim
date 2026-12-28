@@ -15,7 +15,34 @@ permissions:
   contents: write
 
 jobs:
+  pengvin:
+    # The oldest Ubuntu GitHub offers, so the mod also loads on systems with an older glibc.
+    runs-on: ubuntu-22.04
+    env:
+      TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref }}
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - name: Build and test the PengVIn mod
+        run: bash pengvin/tests/check.sh
+
+      - name: Package PengVIn zip
+        run: |
+          cd pengvin/build
+          zip -r "$GITHUB_WORKSPACE/GyroAim-PengVIn-$TAG-linux-x86_64.zip" gyro-aim
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: pengvin-package
+          path: GyroAim-PengVIn-*.zip
+          if-no-files-found: error
+
   release:
+    needs: pengvin
     runs-on: windows-latest
     env:
       TAG: ${{ github.event_name == 'workflow_dispatch' && inputs.tag || github.ref_name }}
@@ -46,6 +73,10 @@ jobs:
       - name: Build release DLL
         run: cargo build --release --locked
 
+      - uses: actions/download-artifact@v4
+        with:
+          name: pengvin-package
+
       - name: Package release zip and checksums
         shell: pwsh
         run: |
@@ -56,11 +87,14 @@ jobs:
           $zip = "GyroAim-$env:TAG-win64.zip"
           Compress-Archive -Path "$stage\*" -DestinationPath $zip -Force
 
+          $linuxZip = "GyroAim-PengVIn-$env:TAG-linux-x86_64.zip"
           $dllHash = (Get-FileHash -Algorithm SHA256 'target\release\GyroAim.dll').Hash.ToLower()
           $zipHash = (Get-FileHash -Algorithm SHA256 $zip).Hash.ToLower()
-          @("$zipHash  $zip", "$dllHash  GyroAim.dll") | Set-Content -Path 'SHA256SUMS.txt' -Encoding ascii
+          $linuxHash = (Get-FileHash -Algorithm SHA256 $linuxZip).Hash.ToLower()
+          @("$zipHash  $zip", "$dllHash  GyroAim.dll", "$linuxHash  $linuxZip") | Set-Content -Path 'SHA256SUMS.txt' -Encoding ascii
 
           "ZIP_NAME=$zip" | Out-File -FilePath $env:GITHUB_ENV -Append
+          "LINUX_ZIP_NAME=$linuxZip" | Out-File -FilePath $env:GITHUB_ENV -Append
 
       # Hand-written notes live in .github/release-notes/<tag>.md; the
       # auto-generated changelog is appended below them.
@@ -84,4 +118,5 @@ jobs:
           generate_release_notes: true
           files: |
             ${{ env.ZIP_NAME }}
+            ${{ env.LINUX_ZIP_NAME }}
             SHA256SUMS.txt
