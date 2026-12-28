@@ -22,10 +22,13 @@ use std::time::{Duration, Instant};
 
 pub const VALVE_VID: u16 = 0x28de;
 /// Steam Controller (2026) over USB cable and over the wireless puck.
-#[cfg(not(pengvin))]
 const PID_USB: u16 = 0x1302;
-#[cfg(not(pengvin))]
 const PID_PUCK: u16 = 0x1304;
+
+/// Whether this is the 2026 Steam Controller.
+pub fn is_steam_controller(vendor: u16, product: u16) -> bool {
+    vendor == VALVE_VID && matches!(product, PID_USB | PID_PUCK)
+}
 
 const REPORT_ID: u8 = 0x82;
 const CMD_TICK: u8 = 1;
