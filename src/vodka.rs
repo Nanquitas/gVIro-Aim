@@ -93,7 +93,7 @@ fn init(module_raw: usize) {
     let mut xinput_hooked = xinput::install_xinput_hook();
     let mut last_xinput_try = std::time::Instant::now();
     let mut last_remap_check = std::time::Instant::now();
-    let mut last_ctx: Option<(bool, bool, bool, bool)> = None;
+    let mut last_ctx: Option<(bool, bool, bool, bool, bool)> = None;
     let mut last_probe = std::time::Instant::now();
     let mut last_stats = std::time::Instant::now();
 
@@ -114,9 +114,10 @@ fn init(module_raw: usize) {
             let gc = gyro::game_ctx();
             (gc.radio, gc.wheel)
         };
-        if last_ctx != Some((driving, blocked, radio, wheel)) {
-            last_ctx = Some((driving, blocked, radio, wheel));
-            tracing::info!(driving, blocked, radio, wheel, "GyroAim context changed");
+        let sniper = gyro::sniper_held();
+        if last_ctx != Some((driving, blocked, radio, wheel, sniper)) {
+            last_ctx = Some((driving, blocked, radio, wheel, sniper));
+            tracing::info!(driving, blocked, radio, wheel, sniper, "GyroAim context changed");
         }
         if last_probe.elapsed() >= Duration::from_millis(250) {
             last_probe = std::time::Instant::now();

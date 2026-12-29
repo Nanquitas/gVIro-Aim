@@ -317,7 +317,8 @@ fn watch_game() {
         gyro::set_vehicle_aim(aiming);
         let (driving, blocked) = game::refresh_context();
         let ctx = gyro::game_ctx();
-        let seen = (driving, blocked, ctx.radio, ctx.wheel, aiming);
+        let sniper = gyro::sniper_held();
+        let seen = (driving, blocked, ctx.radio, ctx.wheel, aiming, sniper);
         if last_seen.replace(seen) != Some(seen) {
             tracing::info!(
                 driving,
@@ -325,6 +326,7 @@ fn watch_game() {
                 radio = ctx.radio,
                 wheel = ctx.wheel,
                 vehicle_aim = aiming,
+                sniper,
                 "GyroAim context changed"
             );
         }

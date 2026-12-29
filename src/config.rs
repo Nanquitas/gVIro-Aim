@@ -169,6 +169,10 @@ pub struct Settings {
     pub enabled: bool,
     pub gain_x: f32,
     pub gain_y: f32,
+    /// Gains while aiming a sniper rifle. Always positive: the signs of `gain_x` and
+    /// `gain_y` (`invert_x`, `invert_y`) apply to them too, see [`Settings::gains`].
+    pub sniper_gain_x: f32,
+    pub sniper_gain_y: f32,
     pub smoothing_ms: f32,
     pub tightening_dps: f32,
     pub deadzone_dps: f32,
@@ -283,6 +287,8 @@ impl Default for Settings {
             enabled: true,
             gain_x: 1.0,
             gain_y: 1.0,
+            sniper_gain_x: 1.0,
+            sniper_gain_y: 1.0,
             smoothing_ms: DEFAULT_SMOOTHING_MS,
             tightening_dps: DEFAULT_TIGHTENING_DPS,
             deadzone_dps: DEFAULT_DEADZONE_DPS,
@@ -339,7 +345,8 @@ impl Settings {
             )*};
         }
         keep_file_value!(
-            enabled, gain_x, gain_y, smoothing_ms, tightening_dps, deadzone_dps, accel_max,
+            enabled, gain_x, gain_y, sniper_gain_x, sniper_gain_y, smoothing_ms, tightening_dps,
+            deadzone_dps, accel_max,
             accel_min_dps, accel_max_dps, activation, space, driving, auto_calibrate, touch_gate,
             steering, steering_sensitivity, steering_deadzone_deg, steering_lock_deg, menu_vk,
             check_updates,
@@ -381,8 +388,11 @@ impl Settings {
             ("enabled", self.enabled.to_string()),
             ("menu_key", format_vk(self.menu_vk)),
             ("check_updates", self.check_updates.to_string()),
-            ("sensitivity_x", ((self.gain_x * 100.0).round() as i32).to_string()),
+            ("sensitivity_x", ((self.gain_x.abs() * 100.0).round() as i32).to_string()),
             ("sensitivity_y", ((self.gain_y.abs() * 100.0).round() as i32).to_string()),
+            ("sniper_sensitivity_x", ((self.sniper_gain_x * 100.0).round() as i32).to_string()),
+            ("sniper_sensitivity_y", ((self.sniper_gain_y * 100.0).round() as i32).to_string()),
+            ("invert_x", (self.gain_x < 0.0).to_string()),
             ("invert_y", (self.gain_y < 0.0).to_string()),
             ("activation", self.activation.as_str().to_string()),
             ("driving", self.driving.as_str().to_string()),
@@ -421,18 +431,22 @@ impl Settings {
                 .unwrap_or(default)
                 .clamp(min, max)
         };
-        let get_gain = |ini_key: &str, env_key: &str| -> f32 {
+        let get_gain = |ini_key: &str, env_key: &str, default: f32| -> f32 {
             get(ini_key, env_key)
                 .and_then(|v| v.trim().parse::<i32>().ok())
-                .unwrap_or(100)
-                .clamp(1, 300) as f32
-                / 100.0
+                .map_or(default, |pct| pct.clamp(1, 300) as f32 / 100.0)
         };
 
         let enabled = get_bool("enabled", "LARP_DS_GYRO", true);
+        let invert_x = get_bool("invert_x", "LARP_DS_GYRO_INVERT_X", false);
         let invert_y = get_bool("invert_y", "LARP_DS_GYRO_INVERT_Y", false);
-        let gain_x = get_gain("sensitivity_x", "LARP_DS_GYRO_X");
-        let gain_y = get_gain("sensitivity_y", "LARP_DS_GYRO_Y") * if invert_y { -1.0 } else { 1.0 };
+        let gain_x = get_gain("sensitivity_x", "LARP_DS_GYRO_X", 1.0);
+        let gain_y = get_gain("sensitivity_y", "LARP_DS_GYRO_Y", 1.0);
+        // Files from before these settings keep aiming snipers as they did.
+        let sniper_gain_x = get_gain("sniper_sensitivity_x", "LARP_DS_GYRO_SNIPER_X", gain_x);
+        let sniper_gain_y = get_gain("sniper_sensitivity_y", "LARP_DS_GYRO_SNIPER_Y", gain_y);
+        let gain_x = if invert_x { -gain_x } else { gain_x };
+        let gain_y = if invert_y { -gain_y } else { gain_y };
         let smoothing_ms = parse_smoothing_ms(get("smoothing_ms", "LARP_DS_GYRO_SMOOTHING").as_deref());
         let tightening_dps = get_f32("tightening_dps", "LARP_DS_GYRO_TIGHTENING", DEFAULT_TIGHTENING_DPS, 0.0, 20.0);
         let deadzone_dps = get_f32("deadzone_dps", "LARP_DS_GYRO_DEADZONE", DEFAULT_DEADZONE_DPS, 0.0, 5.0);
@@ -463,6 +477,8 @@ impl Settings {
             enabled,
             gain_x,
             gain_y,
+            sniper_gain_x,
+            sniper_gain_y,
             smoothing_ms,
             tightening_dps,
             deadzone_dps,
@@ -480,6 +496,16 @@ impl Settings {
             steering_lock_deg,
             menu_vk,
             check_updates,
+        }
+    }
+
+    /// Horizontal and vertical gain, negative where inverted.
+    #[inline]
+    pub fn gains(self, sniper: bool) -> [f32; 2] {
+        if sniper {
+            [self.sniper_gain_x.copysign(self.gain_x), self.sniper_gain_y.copysign(self.gain_y)]
+        } else {
+            [self.gain_x, self.gain_y]
         }
     }
 
@@ -576,6 +602,40 @@ mod tests {
         assert_eq!(s.deadzone_dps, 0.8);
         assert_eq!(s.accel_max, 2.0);
         assert!(!s.auto_calibrate);
+    }
+
+    #[test]
+    fn sniper_sensitivity_is_separate_and_follows_the_normal_one_until_set() {
+        // A file from an older version: snipers keep aiming as before.
+        let old = "sensitivity_x = 150\nsensitivity_y = 80\ninvert_y = true\n";
+        let s = Settings::parse_with_env(old, |_| None);
+        assert_eq!(s.gains(true), [1.5, -0.8]);
+        assert_eq!(s.gains(true), s.gains(false));
+        // Changing the normal one in the menu then leaves the sniper one alone.
+        let saved = Settings { gain_x: 2.0, ..s }.render_ini(old, |_| None);
+        let s = Settings::parse_with_env(&saved, |_| None);
+        assert_eq!((s.gain_x, s.sniper_gain_x), (2.0, 1.5));
+
+        let own = "sensitivity_x = 150\nsniper_sensitivity_x = 40\nsniper_sensitivity_y = 999\ninvert_y = true\n";
+        let s = Settings::parse_with_env(own, |_| None);
+        assert_eq!(s.gains(false), [1.5, -1.0]);
+        assert_eq!(s.gains(true), [0.4, -3.0]);
+        let s = Settings::parse_with_env(own, |k| (k == "LARP_DS_GYRO_SNIPER_X").then(|| "25".into()));
+        assert_eq!(s.sniper_gain_x, 0.25);
+    }
+
+    #[test]
+    fn each_axis_inverts_on_its_own_for_snipers_too() {
+        let ini = "sensitivity_x = 150\nsniper_sensitivity_x = 40\ninvert_x = true\n";
+        let s = Settings::parse_with_env(ini, |_| None);
+        assert_eq!(s.gains(false), [-1.5, 1.0]);
+        assert_eq!(s.gains(true), [-0.4, 1.0]);
+        // Saving keeps the percentages positive and the inversion separate.
+        let saved = s.render_ini(ini, |_| None);
+        assert!(saved.contains("sensitivity_x = 150\n") && saved.contains("invert_x = true\n"));
+        assert_eq!(Settings::parse_with_env(&saved, |_| None), s);
+        let s = Settings::parse_with_env(ini, |k| (k == "LARP_DS_GYRO_INVERT_X").then(|| "off".into()));
+        assert_eq!(s.gains(false), [1.5, 1.0]);
     }
 
     #[test]

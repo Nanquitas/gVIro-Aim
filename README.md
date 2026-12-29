@@ -37,6 +37,7 @@ Settings and remap rules below apply to every layer. The rest describes the Wind
   - Factory IMU calibration parsing (including DS4 BT/dongle swapped axis order)
   - Automatic rest-bias calibration while inactive (never learns slow pans as bias)
   - Frame-rate and report-rate independent angular integration (hardware 3 MHz PS5 / 187.5 kHz DS4 timestamps)
+  - Separate sensitivity while aiming a sniper rifle, and horizontal / vertical inversion
   - Configurable smoothing window, small-movement tightening, speed deadzone, and fast-turn acceleration
 - **Context-aware activation (read-only ECS checks, build `1.0.2.1`):**
   - On foot & passenger seats (including wheelchairs): `l2_hold` (default), `weapon`, `l2_or_weapon`, or `always`
@@ -77,7 +78,10 @@ Environment variables `LARP_DS_GYRO_*` override values from `GyroAim.ini` when s
 | `check_updates` | `LARP_DS_GYRO_UPDATES` | `true` | Check GitHub once per session for a newer GyroAim release |
 | `sensitivity_x` | `LARP_DS_GYRO_X` | `100` | Horizontal sensitivity (`1`–`300`%) |
 | `sensitivity_y` | `LARP_DS_GYRO_Y` | `100` | Vertical sensitivity (`1`–`300`%) |
-| `invert_y` | `LARP_DS_GYRO_INVERT_Y` | `false` | Invert vertical gyro axis |
+| `sniper_sensitivity_x` | `LARP_DS_GYRO_SNIPER_X` | `100` | Horizontal sensitivity while aiming a sniper rifle with L2 / LT (`1`–`300`%). If the line is missing, `sensitivity_x` is used |
+| `sniper_sensitivity_y` | `LARP_DS_GYRO_SNIPER_Y` | `100` | The same for vertical. If the line is missing, `sensitivity_y` is used |
+| `invert_x` | `LARP_DS_GYRO_INVERT_X` | `false` | Invert horizontal gyro axis (also for sniper rifles) |
+| `invert_y` | `LARP_DS_GYRO_INVERT_Y` | `false` | Invert vertical gyro axis (also for sniper rifles) |
 | `activation` | `LARP_DS_GYRO_ACTIVATION` | `l2_hold` | On-foot/passenger activation: `l2_hold`, `weapon`, `l2_or_weapon`, `always` |
 | `driving` | `LARP_DS_GYRO_DRIVING` | `r3_toggle` | Driver/pilot activation: `r3_toggle`, `l2_hold`, `off` |
 | `space` | `LARP_DS_GYRO_SPACE` | `player` | Projection space: `player`, `world`, `local` |

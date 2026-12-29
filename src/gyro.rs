@@ -60,6 +60,7 @@ const AUTO_CAL_MAX_BIAS_DPS: f32 = 15.0;
 
 static DRIVING_SEAT: AtomicBool = AtomicBool::new(false);
 static WEAPON_HELD: AtomicBool = AtomicBool::new(false);
+static SNIPER_HELD: AtomicBool = AtomicBool::new(false);
 static WEAPON_DETECTION_READY: AtomicBool = AtomicBool::new(false);
 static WORLD_PAUSED: AtomicBool = AtomicBool::new(false);
 static VEHICLE_AIM: AtomicBool = AtomicBool::new(false);
@@ -73,6 +74,15 @@ pub fn set_driving_seat(driving: bool) {
 
 pub fn set_weapon_held(held: bool) {
     WEAPON_HELD.store(held, Ordering::Release);
+}
+
+pub fn set_sniper_held(held: bool) {
+    SNIPER_HELD.store(held, Ordering::Release);
+}
+
+/// Whether the player holds a sniper rifle (as last refreshed).
+pub fn sniper_held() -> bool {
+    SNIPER_HELD.load(Ordering::Acquire)
 }
 
 pub fn set_weapon_detection_ready(ready: bool) {
@@ -112,6 +122,7 @@ pub fn world_paused() -> bool {
 pub struct SampleContext {
     pub in_driving_seat: bool,
     pub weapon_held: bool,
+    pub sniper_held: bool,
     pub weapon_detection_ready: bool,
     pub paused: bool,
     pub touched: bool,
@@ -125,6 +136,7 @@ impl SampleContext {
         Self {
             in_driving_seat: DRIVING_SEAT.load(Ordering::Acquire),
             weapon_held: WEAPON_HELD.load(Ordering::Acquire),
+            sniper_held: sniper_held(),
             weapon_detection_ready: WEAPON_DETECTION_READY.load(Ordering::Acquire),
             paused: WORLD_PAUSED.load(Ordering::Acquire),
             touched,
@@ -791,6 +803,9 @@ impl Tracker {
             return None;
         }
 
+        // Only while aiming: with `weapon` or `always` activation, walking around
+        // with a sniper rifle keeps the normal sensitivity.
+        let sniper = ctx.sniper_held && (ctx.vehicle_aim || self.l2_held(l2, now));
         let active_dt = self
             .last_active
             .map(|t| now.saturating_duration_since(t))
@@ -831,9 +846,10 @@ impl Tracker {
         let scale = active_dt.unwrap_or_default().as_secs_f32()
             * (std::f32::consts::PI / 180.0)
             * accel;
+        let [gain_x, gain_y] = self.settings.gains(sniper);
         Some(Motion {
             at: now,
-            radians: [x * self.settings.gain_x * scale, y * self.settings.gain_y * scale],
+            radians: [x * gain_x * scale, y * gain_y * scale],
         })
     }
 }
@@ -923,6 +939,30 @@ mod tests {
             }
             assert!((degrees - 8.0).abs() < 0.0001);
         }
+    }
+
+    #[test]
+    fn sniper_sensitivity_applies_only_while_aiming_a_sniper() {
+        let settings = Settings {
+            gain_x: 2.0,
+            sniper_gain_x: 0.5,
+            activation: ActivationMode::AlwaysOn,
+            ..raw_settings()
+        };
+        let turn = |sniper_held: bool, l2: f32| {
+            let mut pad = Tracker::new(ImuCalibration::default(), settings);
+            let ctx = SampleContext { weapon_held: true, sniper_held, ..Default::default() };
+            let t0 = Instant::now();
+            let t1 = t0 + Duration::from_millis(4);
+            pad.sample_sony_with_context(Sony::DualShock4, &ds4_usb(0, -160, 0, 0), false, l2, false, ctx, t0);
+            let mut m = pad
+                .sample_sony_with_context(Sony::DualShock4, &ds4_usb(0, -160, 0, 750), false, l2, false, ctx, t1)
+                .unwrap();
+            m.drain(t1)[0].to_degrees()
+        };
+        assert!((turn(true, 1.0) - 0.02).abs() < 1e-5);
+        assert!((turn(false, 1.0) - 0.08).abs() < 1e-5);
+        assert!((turn(true, 0.0) - 0.08).abs() < 1e-5);
     }
 
     #[test]

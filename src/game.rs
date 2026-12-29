@@ -39,6 +39,15 @@ const PED_COMP_VEHICLE: usize = 0x47;
 const PED_COMP_WEAPON_EQUIP: usize = 0x19;
 const PED_IN_VEHICLE_BIT: u32 = 0x20;
 const WEAPON_UNARMED: u32 = 0xa271_9263;
+/// Every weapon of the game's sniper group in build 1.0.2.1 (hashes from
+/// Kerosene's weapon catalog, <https://github.com/ACDevkit/Kerosene>).
+const SNIPER_RIFLES: [u32; 5] = [
+    0xf6f0_83a9, // Fairview FF-50
+    0x2f82_4957, // Fairview FF-SR
+    0x13a8_dc79, // Fortune & Son Laird 350
+    0x3db0_3763, // Shrewsbury SM-69
+    0xc4e9_d4ed, // Shrewsbury SMS-01
+];
 const PED_POOL: usize = 0x0abb_6918;
 const ENTITY_POOL_PED: usize = 0x0abb_e7d8;
 const GLOBAL_COMP_REGISTRY: usize = 0x0abb_f3b0;
@@ -194,7 +203,9 @@ pub fn refresh_context() -> (bool, bool) {
     let radio = !blocked && radio_open_in(base);
     gyro::set_world_paused(blocked);
     gyro::set_driving_seat(driving);
-    gyro::set_weapon_held(!blocked && holding_weapon_in(base).unwrap_or(false));
+    let weapon = if blocked { None } else { held_weapon_in(base) };
+    gyro::set_weapon_held(weapon.is_some());
+    gyro::set_sniper_held(weapon.is_some_and(is_sniper));
     gyro::set_game_ctx(GameCtx::from_state(seat, driving, blocked, radio, wheel));
     (driving, blocked)
 }
@@ -474,27 +485,32 @@ fn vehicle_found_in(base: usize) -> bool {
     find().is_some()
 }
 
-fn holding_weapon_in(base: usize) -> Option<bool> {
+fn is_sniper(weapon: u32) -> bool {
+    SNIPER_RIFLES.contains(&weapon)
+}
+
+/// Hash of the weapon in the player's hands; `None` when unarmed or unreadable.
+fn held_weapon_in(base: usize) -> Option<u32> {
     let player = peek_ptr((base + LOCAL_PLAYER) as u64)?;
     if peek::<u8>(player + 0x30)? != ENTITY_TYPE_PED {
-        return Some(false);
+        return None;
     }
     let ped_handle = peek::<u32>(player + 0x9c)?;
     let (comp, elem_size) = ped_comp_with_size(base, ped_handle, PED_COMP_WEAPON_EQUIP)?;
     if elem_size < 0x98 {
-        return Some(false);
+        return None;
     }
     let slot = peek_ptr(comp + 0x90)?;
     let obj = peek_ptr(slot + 0x20)?;
     let item = peek_ptr(obj + 0x28)?;
     let hash = peek::<u32>(item + 0x20)?;
     if hash == 0 || hash == WEAPON_UNARMED {
-        return Some(false);
+        return None;
     }
     let unarmed_flag = peek_ptr(item + 0x10)
         .and_then(|cwi| peek::<u8>(cwi + 0x351))
         .is_some_and(|b| b & 0x80 != 0);
-    Some(!unarmed_flag)
+    (!unarmed_flag).then_some(hash)
 }
 
 #[cfg(all(test, not(pengvin)))]

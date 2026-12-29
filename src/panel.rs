@@ -12,9 +12,9 @@ use crate::remap;
 use crate::remap::pages::{Act, Kind, Pages, Row};
 
 /// Settings rows, and also how many rows of a longer page fit.
-pub const ITEM_COUNT: usize = 18;
+pub const ITEM_COUNT: usize = 21;
 /// The row that opens the remapping pages.
-const REMAP_ITEM: usize = 17;
+const REMAP_ITEM: usize = 20;
 
 /// The selected settings row.
 static SELECTED: AtomicUsize = AtomicUsize::new(0);
@@ -145,22 +145,25 @@ pub fn item_row(settings: &Settings, index: usize) -> (&'static str, String) {
     let on_off = |b: bool| if b { "On".to_string() } else { "Off".to_string() };
     match index {
         0 => ("Gyro Aiming", on_off(settings.enabled)),
-        1 => ("Horizontal Sens", format!("{}%", (settings.gain_x * 100.0).round() as i32)),
+        1 => ("Horizontal Sens", format!("{}%", (settings.gain_x.abs() * 100.0).round() as i32)),
         2 => ("Vertical Sens", format!("{}%", (settings.gain_y.abs() * 100.0).round() as i32)),
-        3 => ("Invert Vertical", on_off(settings.gain_y < 0.0)),
-        4 => ("Activation", settings.activation.label().to_string()),
-        5 => ("Driving Gyro", settings.driving.label().to_string()),
-        6 => ("Gyro Space", settings.space.label().to_string()),
-        7 => ("Smoothing", format!("{:.0} ms", settings.smoothing_ms)),
-        8 => ("Stabilization", format!("{:.1} deg/s", settings.tightening_dps)),
-        9 => ("Deadzone", format!("{:.1} deg/s", settings.deadzone_dps)),
-        10 => ("Acceleration", format!("{:.2}x", settings.accel_max)),
-        11 => ("Auto Calibrate", on_off(settings.auto_calibrate)),
-        12 => ("Touchpad Gate", on_off(settings.touch_gate)),
-        13 => ("Gyro Steering", on_off(settings.steering)),
-        14 => ("Steering Sens", format!("{:.2}x", settings.steering_sensitivity)),
-        15 => ("Steering Deadzone", format!("{:.1} deg", settings.steering_deadzone_deg)),
-        16 => ("Check for Updates", on_off(settings.check_updates)),
+        3 => ("Sniper Horizontal", format!("{}%", (settings.sniper_gain_x * 100.0).round() as i32)),
+        4 => ("Sniper Vertical", format!("{}%", (settings.sniper_gain_y * 100.0).round() as i32)),
+        5 => ("Invert Horizontal", on_off(settings.gain_x < 0.0)),
+        6 => ("Invert Vertical", on_off(settings.gain_y < 0.0)),
+        7 => ("Activation", settings.activation.label().to_string()),
+        8 => ("Driving Gyro", settings.driving.label().to_string()),
+        9 => ("Gyro Space", settings.space.label().to_string()),
+        10 => ("Smoothing", format!("{:.0} ms", settings.smoothing_ms)),
+        11 => ("Stabilization", format!("{:.1} deg/s", settings.tightening_dps)),
+        12 => ("Deadzone", format!("{:.1} deg/s", settings.deadzone_dps)),
+        13 => ("Acceleration", format!("{:.2}x", settings.accel_max)),
+        14 => ("Auto Calibrate", on_off(settings.auto_calibrate)),
+        15 => ("Touchpad Gate", on_off(settings.touch_gate)),
+        16 => ("Gyro Steering", on_off(settings.steering)),
+        17 => ("Steering Sens", format!("{:.2}x", settings.steering_sensitivity)),
+        18 => ("Steering Deadzone", format!("{:.1} deg", settings.steering_deadzone_deg)),
+        19 => ("Check for Updates", on_off(settings.check_updates)),
         REMAP_ITEM => ("Button Remapping", match remap::rule_count() {
             0 => "Off".to_string(),
             1 => "1 rule".to_string(),
@@ -172,31 +175,31 @@ pub fn item_row(settings: &Settings, index: usize) -> (&'static str, String) {
 
 pub fn adjust_item(settings: &mut Settings, index: usize, dir: i32) {
     let step_f = |v: f32, delta: f32, min: f32, max: f32| (v + delta * dir as f32).clamp(min, max);
+    let step_gain = |gain: f32| {
+        let pct = ((gain.abs() * 100.0).round() as i32 + dir * 5).clamp(1, 300);
+        (pct as f32 / 100.0).copysign(gain)
+    };
     match index {
         0 => settings.enabled = !settings.enabled,
-        1 => {
-            let pct = ((settings.gain_x * 100.0).round() as i32 + dir * 5).clamp(1, 300);
-            settings.gain_x = pct as f32 / 100.0;
-        }
-        2 => {
-            let sign = if settings.gain_y < 0.0 { -1.0 } else { 1.0 };
-            let pct = ((settings.gain_y.abs() * 100.0).round() as i32 + dir * 5).clamp(1, 300);
-            settings.gain_y = sign * pct as f32 / 100.0;
-        }
-        3 => settings.gain_y = -settings.gain_y,
-        4 => settings.activation = settings.activation.cycle(dir),
-        5 => settings.driving = settings.driving.cycle(dir),
-        6 => settings.space = settings.space.cycle(dir),
-        7 => settings.smoothing_ms = step_f(settings.smoothing_ms, 2.0, 0.0, 50.0),
-        8 => settings.tightening_dps = step_f(settings.tightening_dps, 0.5, 0.0, 20.0),
-        9 => settings.deadzone_dps = step_f(settings.deadzone_dps, 0.1, 0.0, 5.0),
-        10 => settings.accel_max = step_f(settings.accel_max, 0.1, 1.0, 4.0),
-        11 => settings.auto_calibrate = !settings.auto_calibrate,
-        12 => settings.touch_gate = !settings.touch_gate,
-        13 => settings.steering = !settings.steering,
-        14 => settings.steering_sensitivity = step_f(settings.steering_sensitivity, 0.1, 0.2, 5.0),
-        15 => settings.steering_deadzone_deg = step_f(settings.steering_deadzone_deg, 0.5, 0.0, 15.0),
-        16 => settings.check_updates = !settings.check_updates,
+        1 => settings.gain_x = step_gain(settings.gain_x),
+        2 => settings.gain_y = step_gain(settings.gain_y),
+        3 => settings.sniper_gain_x = step_gain(settings.sniper_gain_x),
+        4 => settings.sniper_gain_y = step_gain(settings.sniper_gain_y),
+        5 => settings.gain_x = -settings.gain_x,
+        6 => settings.gain_y = -settings.gain_y,
+        7 => settings.activation = settings.activation.cycle(dir),
+        8 => settings.driving = settings.driving.cycle(dir),
+        9 => settings.space = settings.space.cycle(dir),
+        10 => settings.smoothing_ms = step_f(settings.smoothing_ms, 2.0, 0.0, 50.0),
+        11 => settings.tightening_dps = step_f(settings.tightening_dps, 0.5, 0.0, 20.0),
+        12 => settings.deadzone_dps = step_f(settings.deadzone_dps, 0.1, 0.0, 5.0),
+        13 => settings.accel_max = step_f(settings.accel_max, 0.1, 1.0, 4.0),
+        14 => settings.auto_calibrate = !settings.auto_calibrate,
+        15 => settings.touch_gate = !settings.touch_gate,
+        16 => settings.steering = !settings.steering,
+        17 => settings.steering_sensitivity = step_f(settings.steering_sensitivity, 0.1, 0.2, 5.0),
+        18 => settings.steering_deadzone_deg = step_f(settings.steering_deadzone_deg, 0.5, 0.0, 15.0),
+        19 => settings.check_updates = !settings.check_updates,
         _ => {}
     }
 }
@@ -217,13 +220,25 @@ mod tests {
         assert!(!s.enabled);
         adjust_item(&mut s, 1, 2);
         assert!((s.gain_x - 1.10).abs() < 1e-5);
-        adjust_item(&mut s, 4, 1);
+        adjust_item(&mut s, 6, 1);
+        adjust_item(&mut s, 3, -1);
+        adjust_item(&mut s, 4, -2);
+        assert_eq!(s.gains(true), [0.95, -0.9]);
+        assert_eq!(s.gains(false), [1.1, -1.0]);
+        // Inverting keeps the shown sensitivity, which still steps the right way.
+        adjust_item(&mut s, 5, 1);
+        adjust_item(&mut s, 1, 1);
+        assert_eq!(s.gains(false), [-1.15, -1.0]);
+        assert_eq!(s.gains(true), [-0.95, -0.9]);
+        assert_eq!(item_row(&s, 1).1, "115%");
+        assert_eq!(item_row(&s, 5).1, "On");
+        adjust_item(&mut s, 7, 1);
         assert_eq!(s.activation, crate::config::ActivationMode::WeaponHeld);
-        adjust_item(&mut s, 12, 1);
+        adjust_item(&mut s, 15, 1);
         assert!(s.touch_gate);
-        adjust_item(&mut s, 13, 1);
-        assert!(s.steering);
         adjust_item(&mut s, 16, 1);
+        assert!(s.steering);
+        adjust_item(&mut s, 19, 1);
         assert!(!s.check_updates);
     }
 
