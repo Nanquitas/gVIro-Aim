@@ -85,15 +85,32 @@ fn draw_up() {
     *SHOWN.lock().unwrap_or_else(PoisonError::into_inner) = Some(Arc::new(view));
 }
 
+/// Toggles the overlay, called by PengVIn Hotkeys when actions are registered.
+pub fn toggle() {
+    set_open(!is_open());
+}
+
+/// Reloads `GyroAim.ini`, preserving any active `LARP_DS_GYRO_*` overrides.
+pub fn reload() {
+    let s = config::reload_from_disk();
+    tracing::info!(enabled = s.enabled, activation = ?s.activation, driving = ?s.driving, space = ?s.space, "GyroAim reloaded settings from GyroAim.ini");
+}
+
 /// A key press. `true` keeps it from the game.
 pub fn on_key(vk: u8, repeats: u16, modifiers: u8) -> bool {
-    let key = if config::current().menu_vk == Some(u32::from(vk)) {
+    let key = if config::current().menu_vk == Some(u32::from(vk)) && modifiers & MOD_SHIFT != 0 {
         if repeats > 0 {
             return true;
         }
-        if modifiers & MOD_SHIFT != 0 { Key::Reload } else { Key::Toggle }
+        Key::Reload
+    } else if config::current().menu_vk == Some(u32::from(vk)) && !crate::pengvin::actions_registered() {
+        if repeats > 0 {
+            return true;
+        }
+        Key::Toggle
     } else if is_open()
-        && matches!(vk, VK_RETURN | VK_ESCAPE | VK_SPACE | VK_LEFT | VK_UP | VK_RIGHT | VK_DOWN | b'R' | b'U')
+        && (matches!(vk, VK_RETURN | VK_ESCAPE | VK_SPACE | VK_LEFT | VK_UP | VK_RIGHT | VK_DOWN | b'R')
+            || (cfg!(feature = "pengvin-update-check") && vk == b'U'))
     {
         // Holding an arrow repeats; holding Enter must not press through several pages.
         if repeats > 0 && !matches!(vk, VK_LEFT | VK_UP | VK_RIGHT | VK_DOWN) {
@@ -136,7 +153,7 @@ pub fn step(now: Instant) {
         // The next press picks an input, so it must not steer the overlay.
         changed |= panel::poll_capture(window_focused(), now);
         pad.quiet = true;
-    } else if combo && pressed & input::MENU_COMBO != 0 {
+    } else if combo && pressed & input::MENU_COMBO != 0 && !crate::pengvin::actions_registered() {
         set_open(!is_open());
     } else if is_open() && !quiet && buttons & input::RB == 0 {
         let nav = pressed | repeated;
@@ -149,6 +166,7 @@ pub fn step(now: Instant) {
         if pressed & input::A != 0 {
             on_nav(VK_RETURN);
         }
+        #[cfg(feature = "pengvin-update-check")]
         if pressed & input::Y != 0 && !panel::in_pages() {
             update::open_release_page();
         }
@@ -165,11 +183,6 @@ pub fn step(now: Instant) {
         pad.drawn = Some(now);
         draw_up();
     }
-}
-
-fn reload() {
-    let s = config::reload_from_disk();
-    tracing::info!(enabled = s.enabled, activation = ?s.activation, driving = ?s.driving, space = ?s.space, "GyroAim reloaded settings from GyroAim.ini");
 }
 
 fn on_nav(vk: u8) {
@@ -189,6 +202,7 @@ fn on_nav(vk: u8) {
         VK_RETURN | VK_SPACE => panel::act(Act::Go),
         b'R' if panel::in_pages() => panel::refresh_pages(),
         b'R' => reload(),
+        #[cfg(feature = "pengvin-update-check")]
         b'U' => update::open_release_page(),
         _ => {}
     }
@@ -400,7 +414,10 @@ fn draw_notice(p: &Painter, text: &str) {
     p.fill(0.0, 0.0, 5.0, NOTICE_H, GOOD);
     p.text(text, PAD_X, (6.0, 26.0), p.text_scale(16.0), inner, GOOD, LEFT);
     let key = config::format_vk(config::current().menu_vk);
+    #[cfg(feature = "pengvin-update-check")]
     let hint = format!("Open GyroAim with {key} or RB + D-pad down, then press U / Y for the download page");
+    #[cfg(not(feature = "pengvin-update-check"))]
+    let hint = format!("Update GyroAim through the launcher's Mod Browser ({key} opens the menu)");
     p.text(&hint, PAD_X, (32.0, 26.0), p.text_scale(13.0), inner, DIM, LEFT);
     p.outline(NOTICE_W, NOTICE_H, BORDER);
 }

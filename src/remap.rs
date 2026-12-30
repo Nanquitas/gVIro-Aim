@@ -31,7 +31,7 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
-use std::sync::{LazyLock, Mutex, OnceLock, RwLock};
+use std::sync::{LazyLock, Mutex, RwLock};
 use std::time::{Duration, Instant, SystemTime};
 
 mod edit;
@@ -801,8 +801,8 @@ pub fn evaluate_xy(
 }
 
 static CONFIG: LazyLock<RwLock<RemapConfig>> = LazyLock::new(RwLock::default);
-/// The rules file, once it has been loaded.
-static RULES_PATH: OnceLock<PathBuf> = OnceLock::new();
+/// The rules file currently loaded.
+pub(crate) static RULES_PATH: LazyLock<RwLock<Option<PathBuf>>> = LazyLock::new(RwLock::default);
 static LOADED_MTIME: LazyLock<RwLock<Option<SystemTime>>> = LazyLock::new(RwLock::default);
 
 /// The rules file as text; a missing file is empty ("no remapping"). Bytes that
@@ -818,7 +818,7 @@ fn read_rules(path: &Path) -> std::io::Result<String> {
 /// Loads (or reloads) the rules. When the file exists but can't be read (say, an
 /// editor has it locked) the current rules stay and the next check tries again.
 pub fn load(path: &Path) {
-    RULES_PATH.get_or_init(|| path.to_path_buf());
+    *RULES_PATH.write().unwrap_or_else(|e| e.into_inner()) = Some(path.to_path_buf());
     let mtime = std::fs::metadata(path).and_then(|m| m.modified()).ok();
     let text = match read_rules(path) {
         Ok(text) => text,
@@ -846,11 +846,12 @@ pub fn load(path: &Path) {
 /// Called when a Steam Controller connects: gives a new install its default rules.
 /// An existing `GyroRemap.ini` is never touched, even an empty one.
 pub fn steam_controller_connected() {
-    if let Some(path) = RULES_PATH.get()
-        && create_first_rules(path)
+    let path = RULES_PATH.read().unwrap_or_else(|e| e.into_inner()).clone();
+    if let Some(path) = path
+        && create_first_rules(&path)
     {
         tracing::info!(path = %path.display(), "GyroAim created GyroRemap.ini with the Steam Controller defaults");
-        load(path);
+        load(&path);
     }
 }
 

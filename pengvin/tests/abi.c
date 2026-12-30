@@ -47,6 +47,16 @@ SAME(sizeof(pengvin_mod_callbacks_t), 64);
 SAME(offsetof(pengvin_mod_callbacks_t, tick), 16);
 SAME(offsetof(pengvin_mod_callbacks_t, on_gamepad), 48);
 SAME(offsetof(pengvin_mod_callbacks_t, shutdown), 56);
+SAME(sizeof(pengvin_actions_api_t), 16);
+SAME(offsetof(pengvin_action_desc_t, id), 8);
+SAME(offsetof(pengvin_action_desc_t, default_key), 56);
+SAME(offsetof(pengvin_action_desc_t, consume), 58);
+SAME(offsetof(pengvin_action_desc_t, default_pad), 60);
+SAME(offsetof(pengvin_action_desc_t, callback), 64);
+SAME(sizeof(pengvin_action_desc_t), 80);
+SAME(sizeof(pengvin_config_api_t), 112);
+SAME(offsetof(pengvin_config_api_t, get_bool), 48);
+SAME(offsetof(pengvin_config_api_t, set_choice), 104);
 
 SAME(PENGVIN_MOD_ABI_VERSION, 1);
 SAME(PENGVIN_LOG_ERROR, 0);

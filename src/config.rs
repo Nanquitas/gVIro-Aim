@@ -213,23 +213,67 @@ pub fn set_live(settings: Settings) {
     SETTINGS_REV.fetch_add(1, Ordering::Release);
 }
 
+#[cfg(pengvin)]
+fn mutate_live(f: impl FnOnce(&mut Settings)) {
+    let mut guard = LIVE_SETTINGS.write().unwrap_or_else(|e| e.into_inner());
+    f(&mut guard);
+    SETTINGS_REV.fetch_add(1, Ordering::Release);
+}
+
 pub fn update_and_save(settings: Settings) {
     set_live(settings);
-    if let Some(path) = INI_PATH.read().unwrap_or_else(|e| e.into_inner()).clone()
-        && let Err(err) = settings.save(&path)
-    {
-        tracing::warn!(%err, path = %path.display(), "GyroAim failed to save INI");
+    if let Some(path) = INI_PATH.read().unwrap_or_else(|e| e.into_inner()).clone() {
+        let existing = std::fs::read_to_string(&path).unwrap_or_else(|_| DEFAULT_INI.to_string());
+        #[cfg(pengvin)]
+        {
+            let file = Settings::parse_with_env(&existing, |_| None);
+            sync_changed_to_host(settings, file);
+        }
+        if let Err(err) = save_text(&path, &settings.render_ini(&existing, |k| std::env::var(k).ok())) {
+            tracing::warn!(%err, path = %path.display(), "GyroAim failed to save INI");
+        }
     }
 }
 
 pub fn reload_from_disk() -> Settings {
     let path = INI_PATH.read().unwrap_or_else(|e| e.into_inner()).clone();
     let next = match path {
-        Some(p) => Settings::load(&p),
+        Some(p) => {
+            let s = Settings::load(&p);
+            #[cfg(pengvin)]
+            {
+                let text = std::fs::read_to_string(&p).unwrap_or_default();
+                sync_to_host(Settings::parse_with_env(&text, |_| None));
+            }
+            s
+        }
         None => current(),
     };
     set_live(next);
     next
+}
+
+/// Writes `text` to `path` by replacing a temporary file, so a failed write
+/// never truncates the user's existing configuration.
+fn save_text(path: &Path, text: &str) -> std::io::Result<()> {
+    if let Some(parent) = path.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        std::fs::create_dir_all(parent)?;
+    }
+    let name = path
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "config.ini".into());
+    let tmp = path.with_file_name(format!(".{name}.tmp-{}", std::process::id()));
+    let result = (|| -> std::io::Result<()> {
+        std::fs::write(&tmp, text)?;
+        std::fs::rename(&tmp, path)
+    })();
+    if result.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    result
 }
 
 pub fn parse_vk(raw: &str) -> Option<u32> {
@@ -314,7 +358,7 @@ impl Settings {
     pub fn load(ini_path: &Path) -> Self {
         *INI_PATH.write().unwrap_or_else(|e| e.into_inner()) = Some(ini_path.to_path_buf());
         if !ini_path.exists() {
-            let _ = std::fs::write(ini_path, DEFAULT_INI);
+            let _ = save_text(ini_path, DEFAULT_INI);
         }
         let text = std::fs::read_to_string(ini_path).unwrap_or_default();
         let loaded = Self::parse_with_env(&text, |k| std::env::var(k).ok());
@@ -325,7 +369,7 @@ impl Settings {
     /// Saves to `GyroAim.ini`, editing the existing file in place.
     pub fn save(&self, ini_path: &Path) -> std::io::Result<()> {
         let existing = std::fs::read_to_string(ini_path).unwrap_or_else(|_| DEFAULT_INI.to_string());
-        std::fs::write(ini_path, self.render_ini(&existing, |k| std::env::var(k).ok()))
+        save_text(ini_path, &self.render_ini(&existing, |k| std::env::var(k).ok()))
     }
 
     /// Writes these settings into `existing` INI text. Values are replaced in
@@ -521,6 +565,790 @@ impl Settings {
         let t = ((speed_dps - self.accel_min_dps) / span).clamp(0.0, 1.0);
         1.0 + t * (self.accel_max - 1.0)
     }
+}
+
+#[cfg(pengvin)]
+mod host_config {
+    use std::panic::{AssertUnwindSafe, catch_unwind};
+    use std::sync::{LazyLock, RwLock};
+
+    use crate::pengvin::abi::{self, Config, ConfigId, Utf8};
+
+    use super::{ActivationMode, DrivingMode, GyroSpace, Settings, mutate_live, update_and_save};
+
+    const ACTIVATION_OPTIONS: [Utf8; 4] = [
+        Utf8::new("Hold L2"),
+        Utf8::new("Weapon Held"),
+        Utf8::new("L2 or Weapon"),
+        Utf8::new("Always On"),
+    ];
+    const DRIVING_OPTIONS: [Utf8; 3] = [
+        Utf8::new("R3 Toggle"),
+        Utf8::new("L2 Hold"),
+        Utf8::new("Off"),
+    ];
+    const SPACE_OPTIONS: [Utf8; 3] = [
+        Utf8::new("Player Space"),
+        Utf8::new("World Space"),
+        Utf8::new("Local Pad"),
+    ];
+
+    #[derive(Clone, Copy, Default)]
+    pub struct ConfigIds {
+        pub enabled: Option<ConfigId>,
+        pub sensitivity_x: Option<ConfigId>,
+        pub sensitivity_y: Option<ConfigId>,
+        pub sniper_sensitivity_x: Option<ConfigId>,
+        pub sniper_sensitivity_y: Option<ConfigId>,
+        pub invert_x: Option<ConfigId>,
+        pub invert_y: Option<ConfigId>,
+        pub activation: Option<ConfigId>,
+        pub driving: Option<ConfigId>,
+        pub space: Option<ConfigId>,
+        pub smoothing_ms: Option<ConfigId>,
+        pub tightening_dps: Option<ConfigId>,
+        pub deadzone_dps: Option<ConfigId>,
+        pub accel: Option<ConfigId>,
+        pub accel_min_dps: Option<ConfigId>,
+        pub accel_max_dps: Option<ConfigId>,
+        pub auto_calibrate: Option<ConfigId>,
+        pub touch_gate: Option<ConfigId>,
+        pub steering: Option<ConfigId>,
+        pub steering_sensitivity: Option<ConfigId>,
+        pub steering_deadzone_deg: Option<ConfigId>,
+        pub steering_lock_deg: Option<ConfigId>,
+    }
+
+    static BINDING: LazyLock<RwLock<Option<(Config, ConfigIds)>>> = LazyLock::new(RwLock::default);
+
+    pub fn clear_binding() {
+        *BINDING.write().unwrap_or_else(|e| e.into_inner()) = None;
+    }
+
+    fn binding() -> Option<(Config, ConfigIds)> {
+        *BINDING.read().unwrap_or_else(|e| e.into_inner())
+    }
+
+    impl ActivationMode {
+        pub const fn from_index(idx: u32) -> Self {
+            match idx {
+                1 => Self::WeaponHeld,
+                2 => Self::L2OrWeapon,
+                3 => Self::AlwaysOn,
+                _ => Self::L2Hold,
+            }
+        }
+        pub const fn index(self) -> u32 {
+            match self {
+                Self::L2Hold => 0,
+                Self::WeaponHeld => 1,
+                Self::L2OrWeapon => 2,
+                Self::AlwaysOn => 3,
+            }
+        }
+    }
+
+    impl DrivingMode {
+        pub const fn from_index(idx: u32) -> Self {
+            match idx {
+                1 => Self::L2Hold,
+                2 => Self::Off,
+                _ => Self::R3Toggle,
+            }
+        }
+        pub const fn index(self) -> u32 {
+            match self {
+                Self::R3Toggle => 0,
+                Self::L2Hold => 1,
+                Self::Off => 2,
+            }
+        }
+    }
+
+    impl GyroSpace {
+        pub const fn from_index(idx: u32) -> Self {
+            match idx {
+                1 => Self::World,
+                2 => Self::Local,
+                _ => Self::Player,
+            }
+        }
+        pub const fn index(self) -> u32 {
+            match self {
+                Self::Player => 0,
+                Self::World => 1,
+                Self::Local => 2,
+            }
+        }
+    }
+
+    impl Settings {
+        fn sens_x_pct(self) -> i32 {
+            (self.gain_x.abs() * 100.0).round().clamp(1.0, 300.0) as i32
+        }
+        fn sens_y_pct(self) -> i32 {
+            (self.gain_y.abs() * 100.0).round().clamp(1.0, 300.0) as i32
+        }
+        fn sniper_sens_x_pct(self) -> i32 {
+            (self.sniper_gain_x * 100.0).round().clamp(1.0, 300.0) as i32
+        }
+        fn sniper_sens_y_pct(self) -> i32 {
+            (self.sniper_gain_y * 100.0).round().clamp(1.0, 300.0) as i32
+        }
+        fn invert_x(self) -> bool {
+            self.gain_x < 0.0
+        }
+        fn invert_y(self) -> bool {
+            self.gain_y < 0.0
+        }
+        fn set_sens_x_pct(&mut self, pct: i32) {
+            let sign = if self.gain_x < 0.0 { -1.0 } else { 1.0 };
+            self.gain_x = (pct.clamp(1, 300) as f32 / 100.0) * sign;
+        }
+        fn set_sens_y_pct(&mut self, pct: i32) {
+            let sign = if self.gain_y < 0.0 { -1.0 } else { 1.0 };
+            self.gain_y = (pct.clamp(1, 300) as f32 / 100.0) * sign;
+        }
+        fn set_sniper_sens_x_pct(&mut self, pct: i32) {
+            self.sniper_gain_x = pct.clamp(1, 300) as f32 / 100.0;
+        }
+        fn set_sniper_sens_y_pct(&mut self, pct: i32) {
+            self.sniper_gain_y = pct.clamp(1, 300) as f32 / 100.0;
+        }
+        fn set_invert_x(&mut self, invert: bool) {
+            let mag = self.gain_x.abs().clamp(0.01, 3.0);
+            self.gain_x = if invert { -mag } else { mag };
+        }
+        fn set_invert_y(&mut self, invert: bool) {
+            let mag = self.gain_y.abs().clamp(0.01, 3.0);
+            self.gain_y = if invert { -mag } else { mag };
+        }
+    }
+
+    fn guard(f: impl FnOnce()) {
+        let _ = catch_unwind(AssertUnwindSafe(f));
+    }
+
+    unsafe extern "C" fn on_enabled(_: usize, _: ConfigId, v: bool) {
+        guard(|| mutate_and_persist(|s| s.enabled = v));
+    }
+    unsafe extern "C" fn on_sens_x(_: usize, _: ConfigId, v: i64) {
+        guard(|| mutate_and_persist(|s| s.set_sens_x_pct(v.clamp(1, 300) as i32)));
+    }
+    unsafe extern "C" fn on_sens_y(_: usize, _: ConfigId, v: i64) {
+        guard(|| mutate_and_persist(|s| s.set_sens_y_pct(v.clamp(1, 300) as i32)));
+    }
+    unsafe extern "C" fn on_sniper_sens_x(_: usize, _: ConfigId, v: i64) {
+        guard(|| mutate_and_persist(|s| s.set_sniper_sens_x_pct(v.clamp(1, 300) as i32)));
+    }
+    unsafe extern "C" fn on_sniper_sens_y(_: usize, _: ConfigId, v: i64) {
+        guard(|| mutate_and_persist(|s| s.set_sniper_sens_y_pct(v.clamp(1, 300) as i32)));
+    }
+    unsafe extern "C" fn on_invert_x(_: usize, _: ConfigId, v: bool) {
+        guard(|| mutate_and_persist(|s| s.set_invert_x(v)));
+    }
+    unsafe extern "C" fn on_invert_y(_: usize, _: ConfigId, v: bool) {
+        guard(|| mutate_and_persist(|s| s.set_invert_y(v)));
+    }
+    unsafe extern "C" fn on_activation(_: usize, _: ConfigId, v: u32) {
+        guard(|| mutate_and_persist(|s| s.activation = ActivationMode::from_index(v)));
+    }
+    unsafe extern "C" fn on_driving(_: usize, _: ConfigId, v: u32) {
+        guard(|| mutate_and_persist(|s| s.driving = DrivingMode::from_index(v)));
+    }
+    unsafe extern "C" fn on_space(_: usize, _: ConfigId, v: u32) {
+        guard(|| mutate_and_persist(|s| s.space = GyroSpace::from_index(v)));
+    }
+    unsafe extern "C" fn on_smoothing(_: usize, _: ConfigId, v: f64) {
+        guard(|| mutate_and_persist(|s| s.smoothing_ms = (v as f32).clamp(0.0, 50.0)));
+    }
+    unsafe extern "C" fn on_tightening(_: usize, _: ConfigId, v: f64) {
+        guard(|| mutate_and_persist(|s| s.tightening_dps = (v as f32).clamp(0.0, 20.0)));
+    }
+    unsafe extern "C" fn on_deadzone(_: usize, _: ConfigId, v: f64) {
+        guard(|| mutate_and_persist(|s| s.deadzone_dps = (v as f32).clamp(0.0, 5.0)));
+    }
+    unsafe extern "C" fn on_accel(_: usize, _: ConfigId, v: f64) {
+        guard(|| mutate_and_persist(|s| s.accel_max = (v as f32).clamp(1.0, 4.0)));
+    }
+    unsafe extern "C" fn on_accel_min(_: usize, _: ConfigId, v: f64) {
+        guard(|| mutate_and_persist(|s| s.accel_min_dps = (v as f32).clamp(0.0, 100.0)));
+    }
+    unsafe extern "C" fn on_accel_max(_: usize, _: ConfigId, v: f64) {
+        guard(|| mutate_and_persist(|s| s.accel_max_dps = (v as f32).clamp(0.0, 300.0)));
+    }
+    unsafe extern "C" fn on_auto_calibrate(_: usize, _: ConfigId, v: bool) {
+        guard(|| mutate_and_persist(|s| s.auto_calibrate = v));
+    }
+    unsafe extern "C" fn on_touch_gate(_: usize, _: ConfigId, v: bool) {
+        guard(|| mutate_and_persist(|s| s.touch_gate = v));
+    }
+    unsafe extern "C" fn on_steering(_: usize, _: ConfigId, v: bool) {
+        guard(|| mutate_and_persist(|s| s.steering = v));
+    }
+    unsafe extern "C" fn on_steering_sens(_: usize, _: ConfigId, v: f64) {
+        guard(|| mutate_and_persist(|s| s.steering_sensitivity = (v as f32).clamp(0.2, 5.0)));
+    }
+    unsafe extern "C" fn on_steering_dz(_: usize, _: ConfigId, v: f64) {
+        guard(|| mutate_and_persist(|s| s.steering_deadzone_deg = (v as f32).clamp(0.0, 15.0)));
+    }
+    unsafe extern "C" fn on_steering_lock(_: usize, _: ConfigId, v: f64) {
+        guard(|| mutate_and_persist(|s| s.steering_lock_deg = (v as f32).clamp(10.0, 90.0)));
+    }
+    unsafe extern "C" fn on_recenter_button(_: usize, _: ConfigId) {
+        guard(crate::steering::request_recenter);
+    }
+    unsafe extern "C" fn on_reset_button(_: usize, _: ConfigId) {
+        guard(|| update_and_save(Settings::default()));
+    }
+
+    fn mutate_and_persist(f: impl FnOnce(&mut Settings)) {
+        mutate_live(f);
+        let s = super::current();
+        if let Some(path) = super::ini_path_clone() {
+            let _ = s.save(&path);
+        }
+    }
+
+    /// Registers GyroAim settings with PengVIn's `ConfigApi` so they appear in
+    /// Pause -> Settings -> PengVIn -> Mods -> GyroAim and stay in sync with
+    /// `GyroAim.ini`. Returns the settings to use live.
+    pub fn register(host: &abi::Host) -> Settings {
+        let Some(cfg) = host.config else {
+            return super::current();
+        };
+        let d = Settings::default();
+        let ids = ConfigIds {
+            enabled: cfg.register_bool(
+                "enabled",
+                "Enable GyroAim",
+                "Enable or disable 6-DOF gyro aiming.",
+                d.enabled,
+                Some(on_enabled),
+                0,
+            ),
+            sensitivity_x: cfg.register_int(
+                "sensitivity_x",
+                "Horizontal Sensitivity (%)",
+                "Horizontal gyro sensitivity multiplier in percent (1-300).",
+                i64::from(d.sens_x_pct()),
+                1,
+                300,
+                5,
+                Some(on_sens_x),
+                0,
+            ),
+            sensitivity_y: cfg.register_int(
+                "sensitivity_y",
+                "Vertical Sensitivity (%)",
+                "Vertical gyro sensitivity multiplier in percent (1-300).",
+                i64::from(d.sens_y_pct()),
+                1,
+                300,
+                5,
+                Some(on_sens_y),
+                0,
+            ),
+            sniper_sensitivity_x: cfg.register_int(
+                "sniper_sensitivity_x",
+                "Sniper Horizontal Sensitivity (%)",
+                "Horizontal gyro sensitivity while aiming a sniper rifle (1-300).",
+                i64::from(d.sniper_sens_x_pct()),
+                1,
+                300,
+                5,
+                Some(on_sniper_sens_x),
+                0,
+            ),
+            sniper_sensitivity_y: cfg.register_int(
+                "sniper_sensitivity_y",
+                "Sniper Vertical Sensitivity (%)",
+                "Vertical gyro sensitivity while aiming a sniper rifle (1-300).",
+                i64::from(d.sniper_sens_y_pct()),
+                1,
+                300,
+                5,
+                Some(on_sniper_sens_y),
+                0,
+            ),
+            invert_x: cfg.register_bool(
+                "invert_x",
+                "Invert Horizontal Axis",
+                "Invert horizontal gyro yaw movement.",
+                d.invert_x(),
+                Some(on_invert_x),
+                0,
+            ),
+            invert_y: cfg.register_bool(
+                "invert_y",
+                "Invert Vertical Axis",
+                "Invert vertical gyro pitch movement.",
+                d.invert_y(),
+                Some(on_invert_y),
+                0,
+            ),
+            activation: cfg.register_choice(
+                "activation",
+                "On-Foot Activation",
+                "When gyro aiming activates on foot and in passenger seats.",
+                &ACTIVATION_OPTIONS,
+                d.activation.index(),
+                Some(on_activation),
+                0,
+            ),
+            driving: cfg.register_choice(
+                "driving",
+                "Driving Mode",
+                "When gyro aiming activates in a driver or pilot seat.",
+                &DRIVING_OPTIONS,
+                d.driving.index(),
+                Some(on_driving),
+                0,
+            ),
+            space: cfg.register_choice(
+                "space",
+                "Gyro Space",
+                "Coordinate projection space for gyro yaw and pitch.",
+                &SPACE_OPTIONS,
+                d.space.index(),
+                Some(on_space),
+                0,
+            ),
+            smoothing_ms: cfg.register_float(
+                "smoothing_ms",
+                "Smoothing (ms)",
+                "Low-pass smoothing window in milliseconds (0 disables smoothing).",
+                f64::from(d.smoothing_ms),
+                0.0,
+                50.0,
+                1.0,
+                Some(on_smoothing),
+                0,
+            ),
+            tightening_dps: cfg.register_float(
+                "tightening_dps",
+                "Tightening (deg/s)",
+                "Small-movement stabilization threshold in degrees per second.",
+                f64::from(d.tightening_dps),
+                0.0,
+                20.0,
+                0.5,
+                Some(on_tightening),
+                0,
+            ),
+            deadzone_dps: cfg.register_float(
+                "deadzone_dps",
+                "Deadzone (deg/s)",
+                "Speed deadzone in degrees per second.",
+                f64::from(d.deadzone_dps),
+                0.0,
+                5.0,
+                0.1,
+                Some(on_deadzone),
+                0,
+            ),
+            accel: cfg.register_float(
+                "accel",
+                "Acceleration Multiplier",
+                "Fast-turn acceleration multiplier (1.0 is linear).",
+                f64::from(d.accel_max),
+                1.0,
+                4.0,
+                0.1,
+                Some(on_accel),
+                0,
+            ),
+            accel_min_dps: cfg.register_float(
+                "accel_min_dps",
+                "Accel Min Speed (deg/s)",
+                "Angular speed where acceleration starts ramping.",
+                f64::from(d.accel_min_dps),
+                0.0,
+                100.0,
+                1.0,
+                Some(on_accel_min),
+                0,
+            ),
+            accel_max_dps: cfg.register_float(
+                "accel_max_dps",
+                "Accel Max Speed (deg/s)",
+                "Angular speed where acceleration reaches its maximum.",
+                f64::from(d.accel_max_dps),
+                0.0,
+                300.0,
+                5.0,
+                Some(on_accel_max),
+                0,
+            ),
+            auto_calibrate: cfg.register_bool(
+                "auto_calibrate",
+                "Auto-Calibrate Rest Bias",
+                "Automatically learn tiny rest gyro drift while inactive.",
+                d.auto_calibrate,
+                Some(on_auto_calibrate),
+                0,
+            ),
+            touch_gate: cfg.register_bool(
+                "touch_gate",
+                "Touchpad Ratcheting",
+                "Only aim while a finger touches the DualSense or DualShock 4 touchpad.",
+                d.touch_gate,
+                Some(on_touch_gate),
+                0,
+            ),
+            steering: cfg.register_bool(
+                "steering",
+                "Tilt Steering While Driving",
+                "Tilt the controller left/right to steer while driving (pauses gyro aiming while driving).",
+                d.steering,
+                Some(on_steering),
+                0,
+            ),
+            steering_sensitivity: cfg.register_float(
+                "steering_sensitivity",
+                "Steering Sensitivity",
+                "Tilt steering sensitivity multiplier.",
+                f64::from(d.steering_sensitivity),
+                0.2,
+                5.0,
+                0.1,
+                Some(on_steering_sens),
+                0,
+            ),
+            steering_deadzone_deg: cfg.register_float(
+                "steering_deadzone_deg",
+                "Steering Deadzone (deg)",
+                "Center tilt deadzone in degrees for steering.",
+                f64::from(d.steering_deadzone_deg),
+                0.0,
+                15.0,
+                0.5,
+                Some(on_steering_dz),
+                0,
+            ),
+            steering_lock_deg: cfg.register_float(
+                "steering_lock_deg",
+                "Steering Lock Angle (deg)",
+                "Tilt angle in degrees for full steering lock.",
+                f64::from(d.steering_lock_deg),
+                10.0,
+                90.0,
+                5.0,
+                Some(on_steering_lock),
+                0,
+            ),
+        };
+        let _ = cfg.register_button(
+            "recenter_steering",
+            "Recenter Tilt Steering",
+            "Set the current controller angle as straight ahead for tilt steering.",
+            Some(on_recenter_button),
+            0,
+        );
+        let _ = cfg.register_button(
+            "reset_defaults",
+            "Reset Settings to Defaults",
+            "Restore all GyroAim settings to their default values.",
+            Some(on_reset_button),
+            0,
+        );
+        *BINDING.write().unwrap_or_else(|e| e.into_inner()) = Some((cfg, ids));
+
+        // PengVIn restores saved values without firing callbacks. Any non-default
+        // value means a persisted PengVIn config exists and takes precedence over
+        // a fresh default `GyroAim.ini`; otherwise seed the host config from the INI.
+        if host_has_saved_settings(cfg, ids, d) {
+            let mut s = read_host(cfg, ids, d);
+            let ini = super::current();
+            s.menu_vk = ini.menu_vk;
+            s.check_updates = ini.check_updates;
+            apply_env_overrides(&mut s);
+            if let Some(path) = super::ini_path_clone() {
+                let _ = s.save(&path);
+            }
+            super::set_live(s);
+            s
+        } else {
+            let mut s = super::current();
+            apply_env_overrides(&mut s);
+            if let Some(path) = super::ini_path_clone() {
+                let text = std::fs::read_to_string(&path).unwrap_or_default();
+                sync_to_host(Settings::parse_with_env(&text, |_| None));
+            }
+            super::set_live(s);
+            s
+        }
+    }
+
+    fn host_has_saved_settings(cfg: Config, ids: ConfigIds, d: Settings) -> bool {
+        ids.enabled.is_some_and(|id| cfg.get_bool(id) != d.enabled)
+            || ids.sensitivity_x.is_some_and(|id| cfg.get_int(id) != i64::from(d.sens_x_pct()))
+            || ids.sensitivity_y.is_some_and(|id| cfg.get_int(id) != i64::from(d.sens_y_pct()))
+            || ids
+                .sniper_sensitivity_x
+                .is_some_and(|id| cfg.get_int(id) != i64::from(d.sniper_sens_x_pct()))
+            || ids
+                .sniper_sensitivity_y
+                .is_some_and(|id| cfg.get_int(id) != i64::from(d.sniper_sens_y_pct()))
+            || ids.invert_x.is_some_and(|id| cfg.get_bool(id) != d.invert_x())
+            || ids.invert_y.is_some_and(|id| cfg.get_bool(id) != d.invert_y())
+            || ids.activation.is_some_and(|id| cfg.get_choice(id) != d.activation.index())
+            || ids.driving.is_some_and(|id| cfg.get_choice(id) != d.driving.index())
+            || ids.space.is_some_and(|id| cfg.get_choice(id) != d.space.index())
+            || ids.smoothing_ms.is_some_and(|id| cfg.get_float(id) != f64::from(d.smoothing_ms))
+            || ids.tightening_dps.is_some_and(|id| cfg.get_float(id) != f64::from(d.tightening_dps))
+            || ids.deadzone_dps.is_some_and(|id| cfg.get_float(id) != f64::from(d.deadzone_dps))
+            || ids.accel.is_some_and(|id| cfg.get_float(id) != f64::from(d.accel_max))
+            || ids.accel_min_dps.is_some_and(|id| cfg.get_float(id) != f64::from(d.accel_min_dps))
+            || ids.accel_max_dps.is_some_and(|id| cfg.get_float(id) != f64::from(d.accel_max_dps))
+            || ids.auto_calibrate.is_some_and(|id| cfg.get_bool(id) != d.auto_calibrate)
+            || ids.touch_gate.is_some_and(|id| cfg.get_bool(id) != d.touch_gate)
+            || ids.steering.is_some_and(|id| cfg.get_bool(id) != d.steering)
+            || ids
+                .steering_sensitivity
+                .is_some_and(|id| cfg.get_float(id) != f64::from(d.steering_sensitivity))
+            || ids
+                .steering_deadzone_deg
+                .is_some_and(|id| cfg.get_float(id) != f64::from(d.steering_deadzone_deg))
+            || ids
+                .steering_lock_deg
+                .is_some_and(|id| cfg.get_float(id) != f64::from(d.steering_lock_deg))
+    }
+
+    fn read_host(cfg: Config, ids: ConfigIds, d: Settings) -> Settings {
+        let mut s = d;
+        if let Some(id) = ids.enabled {
+            s.enabled = cfg.get_bool(id);
+        }
+        if let Some(id) = ids.sensitivity_x {
+            s.set_sens_x_pct(cfg.get_int(id).clamp(1, 300) as i32);
+        }
+        if let Some(id) = ids.sensitivity_y {
+            s.set_sens_y_pct(cfg.get_int(id).clamp(1, 300) as i32);
+        }
+        if let Some(id) = ids.sniper_sensitivity_x {
+            s.set_sniper_sens_x_pct(cfg.get_int(id).clamp(1, 300) as i32);
+        }
+        if let Some(id) = ids.sniper_sensitivity_y {
+            s.set_sniper_sens_y_pct(cfg.get_int(id).clamp(1, 300) as i32);
+        }
+        if let Some(id) = ids.invert_x {
+            s.set_invert_x(cfg.get_bool(id));
+        }
+        if let Some(id) = ids.invert_y {
+            s.set_invert_y(cfg.get_bool(id));
+        }
+        if let Some(id) = ids.activation {
+            s.activation = ActivationMode::from_index(cfg.get_choice(id));
+        }
+        if let Some(id) = ids.driving {
+            s.driving = DrivingMode::from_index(cfg.get_choice(id));
+        }
+        if let Some(id) = ids.space {
+            s.space = GyroSpace::from_index(cfg.get_choice(id));
+        }
+        let f32_field = |id: Option<ConfigId>, fallback: f32, min: f32, max: f32| {
+            id.map(|id| cfg.get_float(id) as f32)
+                .filter(|v| v.is_finite())
+                .unwrap_or(fallback)
+                .clamp(min, max)
+        };
+        s.smoothing_ms = f32_field(ids.smoothing_ms, d.smoothing_ms, 0.0, 50.0);
+        s.tightening_dps = f32_field(ids.tightening_dps, d.tightening_dps, 0.0, 20.0);
+        s.deadzone_dps = f32_field(ids.deadzone_dps, d.deadzone_dps, 0.0, 5.0);
+        s.accel_max = f32_field(ids.accel, d.accel_max, 1.0, 4.0);
+        s.accel_min_dps = f32_field(ids.accel_min_dps, d.accel_min_dps, 0.0, 100.0);
+        s.accel_max_dps = f32_field(ids.accel_max_dps, d.accel_max_dps, 0.0, 300.0);
+        if let Some(id) = ids.auto_calibrate {
+            s.auto_calibrate = cfg.get_bool(id);
+        }
+        if let Some(id) = ids.touch_gate {
+            s.touch_gate = cfg.get_bool(id);
+        }
+        if let Some(id) = ids.steering {
+            s.steering = cfg.get_bool(id);
+        }
+        s.steering_sensitivity = f32_field(ids.steering_sensitivity, d.steering_sensitivity, 0.2, 5.0);
+        s.steering_deadzone_deg = f32_field(ids.steering_deadzone_deg, d.steering_deadzone_deg, 0.0, 15.0);
+        s.steering_lock_deg = f32_field(ids.steering_lock_deg, d.steering_lock_deg, 10.0, 90.0);
+        s
+    }
+
+    fn apply_env_overrides(s: &mut Settings) {
+        let env = Settings::parse_with_env("", |k| std::env::var(k).ok());
+        let d = Settings::default();
+        macro_rules! apply {
+            ($($field:ident),* $(,)?) => {$(
+                if env.$field != d.$field {
+                    s.$field = env.$field;
+                }
+            )*};
+        }
+        apply!(
+            enabled,
+            gain_x,
+            gain_y,
+            sniper_gain_x,
+            sniper_gain_y,
+            smoothing_ms,
+            tightening_dps,
+            deadzone_dps,
+            accel_max,
+            accel_min_dps,
+            accel_max_dps,
+            activation,
+            space,
+            driving,
+            auto_calibrate,
+            touch_gate,
+            steering,
+            steering_sensitivity,
+            steering_deadzone_deg,
+            steering_lock_deg,
+            menu_vk,
+            check_updates,
+        );
+    }
+
+    /// Pushes every registered setting to the host (used when seeding a new
+    /// PengVIn config from `GyroAim.ini` and on Reset to Defaults).
+    pub fn sync_to_host(s: Settings) {
+        let Some((cfg, ids)) = binding() else {
+            return;
+        };
+        if let Some(id) = ids.enabled {
+            cfg.set_bool(id, s.enabled);
+        }
+        if let Some(id) = ids.sensitivity_x {
+            cfg.set_int(id, i64::from(s.sens_x_pct()));
+        }
+        if let Some(id) = ids.sensitivity_y {
+            cfg.set_int(id, i64::from(s.sens_y_pct()));
+        }
+        if let Some(id) = ids.sniper_sensitivity_x {
+            cfg.set_int(id, i64::from(s.sniper_sens_x_pct()));
+        }
+        if let Some(id) = ids.sniper_sensitivity_y {
+            cfg.set_int(id, i64::from(s.sniper_sens_y_pct()));
+        }
+        if let Some(id) = ids.invert_x {
+            cfg.set_bool(id, s.invert_x());
+        }
+        if let Some(id) = ids.invert_y {
+            cfg.set_bool(id, s.invert_y());
+        }
+        if let Some(id) = ids.activation {
+            cfg.set_choice(id, s.activation.index());
+        }
+        if let Some(id) = ids.driving {
+            cfg.set_choice(id, s.driving.index());
+        }
+        if let Some(id) = ids.space {
+            cfg.set_choice(id, s.space.index());
+        }
+        if let Some(id) = ids.smoothing_ms {
+            cfg.set_float(id, f64::from(s.smoothing_ms));
+        }
+        if let Some(id) = ids.tightening_dps {
+            cfg.set_float(id, f64::from(s.tightening_dps));
+        }
+        if let Some(id) = ids.deadzone_dps {
+            cfg.set_float(id, f64::from(s.deadzone_dps));
+        }
+        if let Some(id) = ids.accel {
+            cfg.set_float(id, f64::from(s.accel_max));
+        }
+        if let Some(id) = ids.accel_min_dps {
+            cfg.set_float(id, f64::from(s.accel_min_dps));
+        }
+        if let Some(id) = ids.accel_max_dps {
+            cfg.set_float(id, f64::from(s.accel_max_dps));
+        }
+        if let Some(id) = ids.auto_calibrate {
+            cfg.set_bool(id, s.auto_calibrate);
+        }
+        if let Some(id) = ids.touch_gate {
+            cfg.set_bool(id, s.touch_gate);
+        }
+        if let Some(id) = ids.steering {
+            cfg.set_bool(id, s.steering);
+        }
+        if let Some(id) = ids.steering_sensitivity {
+            cfg.set_float(id, f64::from(s.steering_sensitivity));
+        }
+        if let Some(id) = ids.steering_deadzone_deg {
+            cfg.set_float(id, f64::from(s.steering_deadzone_deg));
+        }
+        if let Some(id) = ids.steering_lock_deg {
+            cfg.set_float(id, f64::from(s.steering_lock_deg));
+        }
+    }
+
+    /// Pushes only settings that changed relative to the INI file, so a
+    /// `LARP_DS_GYRO_*` override on an untouched setting is never baked in.
+    pub fn sync_changed_to_host(new: Settings, old: Settings) {
+        let Some((cfg, ids)) = binding() else {
+            return;
+        };
+        macro_rules! changed {
+            ($($id:ident => ($cmp:expr, $set:ident, $val:expr)),* $(,)?) => {$(
+                if $cmp
+                    && let Some(id) = ids.$id
+                {
+                    cfg.$set(id, $val);
+                }
+            )*};
+        }
+        changed!(
+            enabled => (new.enabled != old.enabled, set_bool, new.enabled),
+            sensitivity_x => (new.sens_x_pct() != old.sens_x_pct(), set_int, i64::from(new.sens_x_pct())),
+            sensitivity_y => (new.sens_y_pct() != old.sens_y_pct(), set_int, i64::from(new.sens_y_pct())),
+            sniper_sensitivity_x => (new.sniper_sens_x_pct() != old.sniper_sens_x_pct(), set_int, i64::from(new.sniper_sens_x_pct())),
+            sniper_sensitivity_y => (new.sniper_sens_y_pct() != old.sniper_sens_y_pct(), set_int, i64::from(new.sniper_sens_y_pct())),
+            invert_x => (new.invert_x() != old.invert_x(), set_bool, new.invert_x()),
+            invert_y => (new.invert_y() != old.invert_y(), set_bool, new.invert_y()),
+            activation => (new.activation != old.activation, set_choice, new.activation.index()),
+            driving => (new.driving != old.driving, set_choice, new.driving.index()),
+            space => (new.space != old.space, set_choice, new.space.index()),
+            smoothing_ms => (new.smoothing_ms != old.smoothing_ms, set_float, f64::from(new.smoothing_ms)),
+            tightening_dps => (new.tightening_dps != old.tightening_dps, set_float, f64::from(new.tightening_dps)),
+            deadzone_dps => (new.deadzone_dps != old.deadzone_dps, set_float, f64::from(new.deadzone_dps)),
+            accel => (new.accel_max != old.accel_max, set_float, f64::from(new.accel_max)),
+            accel_min_dps => (new.accel_min_dps != old.accel_min_dps, set_float, f64::from(new.accel_min_dps)),
+            accel_max_dps => (new.accel_max_dps != old.accel_max_dps, set_float, f64::from(new.accel_max_dps)),
+            auto_calibrate => (new.auto_calibrate != old.auto_calibrate, set_bool, new.auto_calibrate),
+            touch_gate => (new.touch_gate != old.touch_gate, set_bool, new.touch_gate),
+            steering => (new.steering != old.steering, set_bool, new.steering),
+            steering_sensitivity => (new.steering_sensitivity != old.steering_sensitivity, set_float, f64::from(new.steering_sensitivity)),
+            steering_deadzone_deg => (new.steering_deadzone_deg != old.steering_deadzone_deg, set_float, f64::from(new.steering_deadzone_deg)),
+            steering_lock_deg => (new.steering_lock_deg != old.steering_lock_deg, set_float, f64::from(new.steering_lock_deg)),
+        );
+    }
+}
+
+#[cfg(pengvin)]
+pub fn register_pengvin(host: &crate::pengvin::abi::Host) -> Settings {
+    host_config::register(host)
+}
+
+#[cfg(pengvin)]
+fn sync_to_host(s: Settings) {
+    host_config::sync_to_host(s);
+}
+
+#[cfg(pengvin)]
+fn sync_changed_to_host(new: Settings, old: Settings) {
+    host_config::sync_changed_to_host(new, old);
+}
+
+#[cfg(pengvin)]
+pub fn clear_host_binding() {
+    host_config::clear_binding();
+}
+
+#[cfg(pengvin)]
+pub(crate) fn ini_path_clone() -> Option<PathBuf> {
+    INI_PATH.read().unwrap_or_else(|e| e.into_inner()).clone()
 }
 
 fn parse_ini(text: &str) -> HashMap<String, String> {

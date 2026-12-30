@@ -1,0 +1,3 @@
+# Matches PengVIn's toolchain so source builds work on systems without a default rustup toolchain.
+[toolchain]
+channel = "1.100.1"

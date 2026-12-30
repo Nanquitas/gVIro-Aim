@@ -15,6 +15,7 @@ pub const LOG_WARN: u8 = 1;
 pub const LOG_INFO: u8 = 2;
 pub const LOG_DEBUG: u8 = 3;
 
+pub const BLOCK_KEYBOARD: u32 = 1 << 0;
 pub const BLOCK_ALL_PAD: u32 = 1 << 2;
 
 pub const PAD_MENU: u32 = 1 << 0;
@@ -29,6 +30,7 @@ pub const PAD_LEFT: u32 = 1 << 8;
 pub const PAD_RIGHT: u32 = 1 << 9;
 pub const PAD_LB: u32 = 1 << 10;
 pub const PAD_RB: u32 = 1 << 11;
+pub const PAD_RIGHT_SHOULDER: u32 = PAD_RB;
 pub const PAD_LS: u32 = 1 << 12;
 pub const PAD_RS: u32 = 1 << 13;
 
@@ -46,7 +48,7 @@ pub struct Utf8 {
 }
 
 impl Utf8 {
-    pub fn new(s: &str) -> Self {
+    pub const fn new(s: &str) -> Self {
         Self { data: s.as_ptr(), len: s.len() }
     }
 
@@ -230,6 +232,326 @@ pub struct Callbacks {
     pub shutdown: Option<unsafe extern "C" fn(usize)>,
 }
 
+pub type ActionId = u32;
+pub type ConfigId = u32;
+
+/// Keyboard chord for a PengVIn Hotkeys action (`vk == 0` means unbound).
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct KeyChord {
+    pub vk: u8,
+    pub modifiers: u8,
+}
+
+impl KeyChord {
+    pub const UNBOUND: Self = Self { vk: 0, modifiers: 0 };
+
+    pub const fn key(vk: u8) -> Self {
+        Self { vk, modifiers: 0 }
+    }
+}
+
+/// Gamepad button chord for a PengVIn Hotkeys action (`buttons == 0` means unbound).
+#[repr(C)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct PadChord {
+    pub buttons: u32,
+}
+
+impl PadChord {
+    pub const UNBOUND: Self = Self { buttons: 0 };
+
+    pub const fn new(buttons: u32) -> Self {
+        Self { buttons }
+    }
+}
+
+pub type ActionFn = unsafe extern "C" fn(usize, ActionId);
+pub type ConfigBoolFn = unsafe extern "C" fn(usize, ConfigId, bool);
+pub type ConfigIntFn = unsafe extern "C" fn(usize, ConfigId, i64);
+pub type ConfigFloatFn = unsafe extern "C" fn(usize, ConfigId, f64);
+pub type ConfigChoiceFn = unsafe extern "C" fn(usize, ConfigId, u32);
+pub type ConfigButtonFn = unsafe extern "C" fn(usize, ConfigId);
+
+/// Action descriptor passed to `Actions::register` during `pengvin_mod_entry`.
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct ActionDesc {
+    pub size: u32,
+    pub id: Utf8,
+    pub label: Utf8,
+    pub description: Utf8,
+    pub default_key: KeyChord,
+    pub consume: bool,
+    pub default_pad: PadChord,
+    pub callback: Option<ActionFn>,
+    pub user: usize,
+}
+
+impl Default for ActionDesc {
+    fn default() -> Self {
+        Self {
+            size: size_of::<Self>() as u32,
+            id: Utf8::new(""),
+            label: Utf8::new(""),
+            description: Utf8::new(""),
+            default_key: KeyChord::UNBOUND,
+            consume: true,
+            default_pad: PadChord::UNBOUND,
+            callback: None,
+            user: 0,
+        }
+    }
+}
+
+/// ABI v1.0. Host-managed rebindable hotkeys.
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct Actions {
+    pub ctx: usize,
+    pub register: unsafe extern "C" fn(usize, *const ActionDesc) -> ActionId,
+}
+
+impl Actions {
+    pub fn register(&self, desc: &ActionDesc) -> Option<ActionId> {
+        // SAFETY: `desc` and its borrowed strings outlive the registration call.
+        let id = unsafe { (self.register)(self.ctx, desc) };
+        (id != 0).then_some(id)
+    }
+}
+
+/// ABI v1.0. Host-managed typed settings persisted in `.pengvin/config/<mod-id>.toml`.
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct Config {
+    pub ctx: usize,
+    pub register_bool:
+        unsafe extern "C" fn(usize, Utf8, Utf8, Utf8, bool, Option<ConfigBoolFn>, usize) -> ConfigId,
+    pub register_int: unsafe extern "C" fn(
+        usize,
+        Utf8,
+        Utf8,
+        Utf8,
+        i64,
+        i64,
+        i64,
+        i64,
+        Option<ConfigIntFn>,
+        usize,
+    ) -> ConfigId,
+    pub register_float: unsafe extern "C" fn(
+        usize,
+        Utf8,
+        Utf8,
+        Utf8,
+        f64,
+        f64,
+        f64,
+        f64,
+        Option<ConfigFloatFn>,
+        usize,
+    ) -> ConfigId,
+    pub register_choice: unsafe extern "C" fn(
+        usize,
+        Utf8,
+        Utf8,
+        Utf8,
+        *const Utf8,
+        usize,
+        u32,
+        Option<ConfigChoiceFn>,
+        usize,
+    ) -> ConfigId,
+    pub register_button:
+        unsafe extern "C" fn(usize, Utf8, Utf8, Utf8, Option<ConfigButtonFn>, usize) -> ConfigId,
+    pub get_bool: unsafe extern "C" fn(usize, ConfigId) -> bool,
+    pub set_bool: unsafe extern "C" fn(usize, ConfigId, bool) -> bool,
+    pub get_int: unsafe extern "C" fn(usize, ConfigId) -> i64,
+    pub set_int: unsafe extern "C" fn(usize, ConfigId, i64) -> bool,
+    pub get_float: unsafe extern "C" fn(usize, ConfigId) -> f64,
+    pub set_float: unsafe extern "C" fn(usize, ConfigId, f64) -> bool,
+    pub get_choice: unsafe extern "C" fn(usize, ConfigId) -> u32,
+    pub set_choice: unsafe extern "C" fn(usize, ConfigId, u32) -> bool,
+}
+
+impl Config {
+    pub fn register_bool(
+        &self,
+        key: &str,
+        label: &str,
+        description: &str,
+        default_val: bool,
+        on_change: Option<ConfigBoolFn>,
+        user: usize,
+    ) -> Option<ConfigId> {
+        // SAFETY: the strings are borrowed for the synchronous registration call.
+        let id = unsafe {
+            (self.register_bool)(
+                self.ctx,
+                Utf8::new(key),
+                Utf8::new(label),
+                Utf8::new(description),
+                default_val,
+                on_change,
+                user,
+            )
+        };
+        (id != 0).then_some(id)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn register_int(
+        &self,
+        key: &str,
+        label: &str,
+        description: &str,
+        default_val: i64,
+        min: i64,
+        max: i64,
+        step: i64,
+        on_change: Option<ConfigIntFn>,
+        user: usize,
+    ) -> Option<ConfigId> {
+        // SAFETY: the strings are borrowed for the synchronous registration call.
+        let id = unsafe {
+            (self.register_int)(
+                self.ctx,
+                Utf8::new(key),
+                Utf8::new(label),
+                Utf8::new(description),
+                default_val,
+                min,
+                max,
+                step,
+                on_change,
+                user,
+            )
+        };
+        (id != 0).then_some(id)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn register_float(
+        &self,
+        key: &str,
+        label: &str,
+        description: &str,
+        default_val: f64,
+        min: f64,
+        max: f64,
+        step: f64,
+        on_change: Option<ConfigFloatFn>,
+        user: usize,
+    ) -> Option<ConfigId> {
+        // SAFETY: the strings are borrowed for the synchronous registration call.
+        let id = unsafe {
+            (self.register_float)(
+                self.ctx,
+                Utf8::new(key),
+                Utf8::new(label),
+                Utf8::new(description),
+                default_val,
+                min,
+                max,
+                step,
+                on_change,
+                user,
+            )
+        };
+        (id != 0).then_some(id)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn register_choice(
+        &self,
+        key: &str,
+        label: &str,
+        description: &str,
+        options: &[Utf8],
+        default_index: u32,
+        on_change: Option<ConfigChoiceFn>,
+        user: usize,
+    ) -> Option<ConfigId> {
+        // SAFETY: the strings are borrowed for the synchronous registration call.
+        let id = unsafe {
+            (self.register_choice)(
+                self.ctx,
+                Utf8::new(key),
+                Utf8::new(label),
+                Utf8::new(description),
+                options.as_ptr(),
+                options.len(),
+                default_index,
+                on_change,
+                user,
+            )
+        };
+        (id != 0).then_some(id)
+    }
+
+    pub fn register_button(
+        &self,
+        key: &str,
+        label: &str,
+        description: &str,
+        on_press: Option<ConfigButtonFn>,
+        user: usize,
+    ) -> Option<ConfigId> {
+        // SAFETY: the strings are borrowed for the synchronous registration call.
+        let id = unsafe {
+            (self.register_button)(
+                self.ctx,
+                Utf8::new(key),
+                Utf8::new(label),
+                Utf8::new(description),
+                on_press,
+                user,
+            )
+        };
+        (id != 0).then_some(id)
+    }
+
+    pub fn get_bool(&self, id: ConfigId) -> bool {
+        // SAFETY: the id came from this host's registration table.
+        unsafe { (self.get_bool)(self.ctx, id) }
+    }
+
+    pub fn set_bool(&self, id: ConfigId, value: bool) -> bool {
+        // SAFETY: the id came from this host's registration table.
+        unsafe { (self.set_bool)(self.ctx, id, value) }
+    }
+
+    pub fn get_int(&self, id: ConfigId) -> i64 {
+        // SAFETY: the id came from this host's registration table.
+        unsafe { (self.get_int)(self.ctx, id) }
+    }
+
+    pub fn set_int(&self, id: ConfigId, value: i64) -> bool {
+        // SAFETY: the id came from this host's registration table.
+        unsafe { (self.set_int)(self.ctx, id, value) }
+    }
+
+    pub fn get_float(&self, id: ConfigId) -> f64 {
+        // SAFETY: the id came from this host's registration table.
+        unsafe { (self.get_float)(self.ctx, id) }
+    }
+
+    pub fn set_float(&self, id: ConfigId, value: f64) -> bool {
+        // SAFETY: the id came from this host's registration table.
+        unsafe { (self.set_float)(self.ctx, id, value) }
+    }
+
+    pub fn get_choice(&self, id: ConfigId) -> u32 {
+        // SAFETY: the id came from this host's registration table.
+        unsafe { (self.get_choice)(self.ctx, id) }
+    }
+
+    pub fn set_choice(&self, id: ConfigId, index: u32) -> bool {
+        // SAFETY: the id came from this host's registration table.
+        unsafe { (self.set_choice)(self.ctx, id, index) }
+    }
+}
+
 /// Offsets into `pengvin_host_api_t`.
 pub mod at {
     pub const ABI_VERSION: usize = 0;
@@ -241,6 +563,8 @@ pub mod at {
     pub const CTX: usize = 56;
     pub const LOG: usize = 64;
     pub const TOAST: usize = 72;
+    pub const ACTIONS: usize = 80;
+    pub const CONFIG: usize = 96;
     pub const NATIVES: usize = 208;
     pub const MEMORY: usize = 248;
     pub const HOOKS: usize = 304;
@@ -263,6 +587,8 @@ pub struct Host {
     pub ctx: usize,
     pub log: LogFn,
     pub toast: Option<ToastFn>,
+    pub actions: Option<Actions>,
+    pub config: Option<Config>,
     pub natives: Natives,
     pub memory: Memory,
     pub hooks: Hooks,
@@ -305,6 +631,17 @@ impl Host {
                 ctx: part(raw, size, at::CTX)?,
                 log: part::<Option<LogFn>>(raw, size, at::LOG)??,
                 toast: part::<Option<ToastFn>>(raw, size, at::TOAST)?,
+                // Check the raw function-pointer slots as integers before reading
+                // them as function pointers (which must never be null in Rust).
+                actions: ((at::ACTIONS + size_of::<Actions>() <= size)
+                    && raw.add(at::ACTIONS + 8).cast::<usize>().read() != 0)
+                    .then(|| part::<Actions>(raw, size, at::ACTIONS))
+                    .flatten(),
+                config: ((at::CONFIG + size_of::<Config>() <= size)
+                    && raw.add(at::CONFIG + 8).cast::<usize>().read() != 0
+                    && raw.add(at::CONFIG + 104).cast::<usize>().read() != 0)
+                    .then(|| part::<Config>(raw, size, at::CONFIG))
+                    .flatten(),
                 natives: part(raw, size, at::NATIVES)?,
                 memory: part(raw, size, at::MEMORY)?,
                 hooks: part(raw, size, at::HOOKS)?,
@@ -341,5 +678,21 @@ mod tests {
         assert_eq!([offset_of!(Surface, text), offset_of!(Surface, measure)], [48, 56]);
         assert_eq!([size_of::<Callbacks>(), offset_of!(Callbacks, tick)], [64, 16]);
         assert_eq!([offset_of!(Callbacks, on_gamepad), offset_of!(Callbacks, shutdown)], [48, 56]);
+        assert_eq!(
+            [
+                size_of::<Actions>(),
+                offset_of!(ActionDesc, id),
+                offset_of!(ActionDesc, default_key),
+                offset_of!(ActionDesc, consume),
+                offset_of!(ActionDesc, default_pad),
+                offset_of!(ActionDesc, callback),
+                size_of::<ActionDesc>(),
+            ],
+            [16, 8, 56, 58, 60, 64, 80]
+        );
+        assert_eq!(
+            [size_of::<Config>(), offset_of!(Config, get_bool), offset_of!(Config, set_choice)],
+            [112, 48, 104]
+        );
     }
 }
