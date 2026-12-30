@@ -156,8 +156,26 @@ fn stepped(v: f32, dir: f32, step: f32, min: f32, max: f32) -> f32 {
 
 impl Pages {
     /// Opens the rule list of the loaded `GyroRemap.ini`.
+    /// Replaces `path` through a temporary file so a failed write never truncates
+    /// the user's existing rules.
+    fn write_atomic(path: &std::path::Path, text: &str) -> std::io::Result<()> {
+        let name = path
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_else(|| "GyroRemap.ini".into());
+        let tmp = path.with_file_name(format!(".{name}.tmp-{}", std::process::id()));
+        let result = (|| -> std::io::Result<()> {
+            std::fs::write(&tmp, text)?;
+            std::fs::rename(&tmp, path)
+        })();
+        if result.is_err() {
+            let _ = std::fs::remove_file(&tmp);
+        }
+        result
+    }
+
     pub fn open() -> Option<Self> {
-        RULES_PATH.get().map(|p| Self::at(p.clone(), true))
+        RULES_PATH.read().unwrap_or_else(|e| e.into_inner()).clone().map(|p| Self::at(p, true))
     }
 
     fn at(path: PathBuf, live: bool) -> Self {
@@ -276,7 +294,7 @@ impl Pages {
             let _ = std::fs::copy(&self.path, self.path.with_extension("ini.bak"));
         }
         self.backed_up = true;
-        if let Err(err) = std::fs::write(&self.path, &text) {
+        if let Err(err) = Self::write_atomic(&self.path, &text) {
             tracing::warn!(%err, path = %self.path.display(), "GyroAim failed to save the remap rules");
             self.message = Some(format!("Can't save GyroRemap.ini: {err}"));
             return None;

@@ -54,8 +54,18 @@ const COUNTS_PER_DPS: f32 = 16.0;
 const ACCEL_COUNTS_PER_G: f32 = 8192.0;
 const PS5_SENSOR_HZ: f32 = 3_000_000.0;
 const DS4_SENSOR_HZ: f32 = 187_500.0;
-const MAX_STEP: Duration = Duration::from_millis(12);
+/// Largest interval integrated for one sensor report (also used for tilt fusion).
+pub const MAX_STEP: Duration = Duration::from_millis(12);
 const STANDARD_GRAVITY: f32 = 9.80665;
+const TS_STUCK_WINDOW_S: f32 = 0.06;
+const TS_HEALTH_WINDOW_S: f32 = 0.25;
+const TS_HEALTH_MIN_SAMPLES: u32 = 12;
+/// Ratios close enough to host time to need no calibration.
+const TS_HEALTHY_MIN: f32 = 0.85;
+const TS_HEALTHY_MAX: f32 = 1.18;
+/// Largest hardware-clock rate correction (host/hw) we apply before falling back
+/// to the host clock. Covers third-party pads whose IMU clock runs at 0.3-0.55x.
+const TS_SCALE_MAX: f32 = 4.0;
 const AUTO_CAL_MAX_BIAS_DPS: f32 = 15.0;
 
 static DRIVING_SEAT: AtomicBool = AtomicBool::new(false);
@@ -447,6 +457,171 @@ enum TimestampKind {
     Ds4Tick,
 }
 
+#[derive(Clone, Debug, Default)]
+struct TimestampHealth {
+    host_sum_s: f32,
+    hw_sum_s: f32,
+    zero_host_sum_s: f32,
+    samples: u32,
+    bad_range: u32,
+    bad_windows: u8,
+    /// Multiplier applied to consistent but wrong-rate hardware deltas (0 = 1.0).
+    scale: f32,
+    /// Consecutive windows agreeing on a candidate scale.
+    scale_windows: u8,
+    candidate_scale: f32,
+    /// Consecutive windows whose candidate rate disagrees with the previous one.
+    erratic_windows: u8,
+    /// Last calibration reported in the log, to avoid repeating it every window.
+    reported_scale: Option<f32>,
+    untrusted: bool,
+    warning: Option<String>,
+}
+
+impl TimestampHealth {
+    fn reset(&mut self) {
+        *self = Self::default();
+    }
+
+    fn take_warning(&mut self) -> Option<String> {
+        self.warning.take()
+    }
+
+    fn effective_scale(&self) -> f32 {
+        if self.scale == 0.0 { 1.0 } else { self.scale }
+    }
+
+    /// Scales a trusted hardware delta to host time.
+    fn scale(&self, raw: Duration) -> Duration {
+        let scale = self.effective_scale();
+        if (scale - 1.0).abs() < 1e-4 {
+            return raw;
+        }
+        Duration::from_secs_f32(raw.as_secs_f32() * scale)
+    }
+
+    /// Compares hardware and host deltas over rolling windows. A stuck timestamp
+    /// or an erratic / wildly wrong rate falls back to the host clock; a
+    /// consistent moderate mismatch is calibrated instead (third-party pads).
+    fn observe(&mut self, host_dt: Option<Duration>, hw_dt: Option<Duration>, out_of_range: bool) {
+        if self.untrusted {
+            return;
+        }
+        let host_s = host_dt.unwrap_or_default().as_secs_f32();
+
+        // Zero host time means several IMU samples arrived in one read: their
+        // hardware time still belongs in this window, or a 3-sample evdev burst
+        // would look like a 0.33x clock. Only positive host time can show a stuck
+        // timestamp.
+        if !out_of_range && hw_dt == Some(Duration::ZERO) && host_s > 0.0 {
+            self.zero_host_sum_s += host_s;
+            if self.zero_host_sum_s >= TS_STUCK_WINDOW_S {
+                self.untrusted = true;
+                self.warning = Some(format!(
+                    "hardware IMU timestamp stuck for {:.0} ms; falling back to host clock",
+                    self.zero_host_sum_s * 1000.0
+                ));
+                return;
+            }
+        } else if host_s > 0.0 {
+            self.zero_host_sum_s = 0.0;
+        }
+
+        self.host_sum_s += host_s;
+        self.samples += 1;
+        if out_of_range {
+            self.bad_range += 1;
+        } else if let Some(d) = hw_dt {
+            self.hw_sum_s += d.as_secs_f32();
+        }
+
+        if self.host_sum_s >= TS_HEALTH_WINDOW_S && self.samples >= TS_HEALTH_MIN_SAMPLES {
+            let current = self.effective_scale();
+            let scaled_hw_s = self.hw_sum_s * current;
+            let ratio = if self.host_sum_s > 0.0 { scaled_hw_s / self.host_sum_s } else { 1.0 };
+            let raw_ratio = if self.host_sum_s > 0.0 { self.hw_sum_s / self.host_sum_s } else { 1.0 };
+            let range_bad = self.bad_range.saturating_mul(2) > self.samples;
+            // Extra correction needed on top of the scale already applied.
+            let correction = if scaled_hw_s > 0.0 { self.host_sum_s / scaled_hw_s } else { f32::INFINITY };
+            let candidate = current * correction;
+            let out_of_bounds = !correction.is_finite()
+                || !candidate.is_finite()
+                || correction < 1.0 / TS_SCALE_MAX
+                || correction > TS_SCALE_MAX
+                || candidate < 1.0 / TS_SCALE_MAX
+                || candidate > TS_SCALE_MAX;
+            if range_bad || out_of_bounds {
+                self.bad_windows = self.bad_windows.saturating_add(1);
+                self.scale_windows = 0;
+                self.erratic_windows = 0;
+                if self.bad_windows >= 2 {
+                    self.untrusted = true;
+                    self.warning = Some(format!(
+                        "hardware IMU timestamp inconsistent (hw={:.1} ms vs host={:.1} ms, ratio={ratio:.2}x, out_of_range={}/{}); falling back to host clock",
+                        self.hw_sum_s * 1000.0,
+                        self.host_sum_s * 1000.0,
+                        self.bad_range,
+                        self.samples
+                    ));
+                }
+            } else if (TS_HEALTHY_MIN..=TS_HEALTHY_MAX).contains(&ratio)
+                || (current > 1.05 && (0.85..=1.18).contains(&correction))
+            {
+                // Healthy, or already calibrated within normal arrival jitter.
+                self.bad_windows = 0;
+                self.erratic_windows = 0;
+                self.scale_windows = 0;
+                self.candidate_scale = 0.0;
+            } else if self.scale_windows > 0
+                && (candidate - self.candidate_scale).abs() > 0.15 * self.candidate_scale
+            {
+                self.bad_windows = 0;
+                self.scale_windows = 1;
+                self.candidate_scale = candidate;
+                self.erratic_windows = self.erratic_windows.saturating_add(1);
+                if self.erratic_windows >= 3 {
+                    self.untrusted = true;
+                    self.warning = Some(format!(
+                        "hardware IMU timestamp rate is erratic (ratio={ratio:.2}x); falling back to host clock"
+                    ));
+                }
+            } else {
+                // Consistent moderate mismatch: require agreeing windows with
+                // hysteresis before changing scale, so 0.54x pads do not
+                // oscillate between 1.0x and ~1.85x near the ratio boundary.
+                self.bad_windows = 0;
+                self.erratic_windows = 0;
+                if self.scale_windows > 0
+                    && (candidate - self.candidate_scale).abs() > 0.15 * self.candidate_scale
+                {
+                    self.scale_windows = 1;
+                } else {
+                    self.scale_windows = self.scale_windows.saturating_add(1);
+                }
+                self.candidate_scale = candidate;
+                if self.scale_windows >= 3 && (candidate - current).abs() > 0.08 * current {
+                    self.scale = candidate;
+                    self.scale_windows = 0;
+                    self.candidate_scale = 0.0;
+                    if self.reported_scale.is_none_or(|s| (candidate - s).abs() > 0.20 * s) {
+                        self.reported_scale = Some(candidate);
+                        tracing::info!(
+                            raw_ratio,
+                            ratio,
+                            scale = candidate,
+                            "GyroAim calibrated a steady hardware IMU timestamp rate"
+                        );
+                    }
+                }
+            }
+            self.host_sum_s = 0.0;
+            self.hw_sum_s = 0.0;
+            self.samples = 0;
+            self.bad_range = 0;
+        }
+    }
+}
+
 pub struct Tracker {
     cal: ImuCalibration,
     settings: Settings,
@@ -456,6 +631,7 @@ pub struct Tracker {
     tick_initialized: bool,
     last_sdl_ns: u64,
     sdl_ts_initialized: bool,
+    ts_health: TimestampHealth,
     filtered: (f32, f32),
     fusion: GravityFusion,
     stillness: StillnessBias,
@@ -474,6 +650,7 @@ impl Tracker {
             tick_initialized: false,
             last_sdl_ns: 0,
             sdl_ts_initialized: false,
+            ts_health: TimestampHealth::default(),
             filtered: (0.0, 0.0),
             fusion: GravityFusion::default(),
             stillness: StillnessBias::default(),
@@ -484,6 +661,31 @@ impl Tracker {
 
     pub fn set_settings(&mut self, settings: Settings) {
         self.settings = settings;
+    }
+
+    /// Forgets sensor timing after the device switches report formats.
+    pub fn reset_timing(&mut self) {
+        self.reset_active();
+        self.last_sample = None;
+        self.sensor_tick = 0;
+        self.tick_initialized = false;
+        self.last_sdl_ns = 0;
+        self.sdl_ts_initialized = false;
+        self.ts_health.reset();
+    }
+
+    pub fn take_ts_fallback_warning(&mut self) -> Option<String> {
+        self.ts_health.take_warning()
+    }
+
+    #[cfg(test)]
+    pub fn is_ts_untrusted(&self) -> bool {
+        self.ts_health.untrusted
+    }
+
+    #[cfg(test)]
+    pub fn timing_initialized(&self) -> bool {
+        self.last_sample.is_some()
     }
 
     /// `gyro_dps` without the resting drift measured so far (for tilt steering).
@@ -518,9 +720,7 @@ impl Tracker {
         now: Instant,
     ) -> (Option<Motion>, Option<([f32; 3], [f32; 3], f32)>) {
         let Some((gyro_off, accel_off, tick, ts_kind)) = sony_sensor_layout(pad, data, bluetooth) else {
-            self.reset_active();
-            self.tick_initialized = false;
-            self.last_sample = None;
+            self.reset_timing();
             return (None, None);
         };
         let dt_step = self.compute_tick_dt(tick, ts_kind, now);
@@ -620,23 +820,29 @@ impl Tracker {
         ctx: SampleContext,
         now: Instant,
     ) -> Option<Motion> {
-        let host_dt = self
+        let raw_host_dt = self
             .last_sample
             .map(|t| now.saturating_duration_since(t))
-            .filter(|dt| *dt < MAX_AGE)
-            .map(|dt| dt.min(MAX_STEP));
+            .filter(|dt| *dt < MAX_AGE);
+        let host_dt = raw_host_dt.map(|dt| dt.min(MAX_STEP));
         self.last_sample = Some(now);
-        let dt_step = if sensor_ns != 0 {
+        let dt_step = if sensor_ns != 0 && !self.ts_health.untrusted {
             let prev = self.last_sdl_ns;
             let was_init = self.sdl_ts_initialized;
             self.last_sdl_ns = sensor_ns;
             self.sdl_ts_initialized = true;
             if was_init {
-                if sensor_ns <= prev {
-                    Some(Duration::ZERO)
+                let (raw_hw_dt, out_of_range) = if sensor_ns <= prev {
+                    (Some(Duration::ZERO), false)
                 } else {
                     let delta = Duration::from_nanos(sensor_ns - prev);
-                    if delta < MAX_AGE { Some(delta.min(MAX_STEP)) } else { host_dt }
+                    if delta < MAX_AGE { (Some(delta), false) } else { (None, true) }
+                };
+                self.ts_health.observe(raw_host_dt, raw_hw_dt, out_of_range);
+                if self.ts_health.untrusted || out_of_range {
+                    host_dt
+                } else {
+                    raw_hw_dt.map(|d| self.ts_health.scale(d).min(MAX_STEP))
                 }
             } else {
                 host_dt
@@ -666,37 +872,46 @@ impl Tracker {
     }
 
     fn compute_tick_dt(&mut self, tick: u32, kind: TimestampKind, now: Instant) -> Option<Duration> {
-        let host_dt = self
+        let raw_host_dt = self
             .last_sample
             .map(|t| now.saturating_duration_since(t))
             .filter(|dt| *dt < MAX_AGE);
+        let host_dt = raw_host_dt.map(|d| d.min(MAX_STEP));
         self.last_sample = Some(now);
 
-        let dt = if self.tick_initialized {
-            match kind {
+        let dt = if self.tick_initialized && !self.ts_health.untrusted {
+            let (raw_hw_dt, out_of_range) = match kind {
                 TimestampKind::DualSense3Mhz => {
                     let ticks = tick.wrapping_sub(self.sensor_tick);
                     if ticks == 0 && tick != 0 {
-                        Some(Duration::ZERO)
-                    } else if (1..=36_000).contains(&ticks) {
-                        Some(Duration::from_secs_f32(ticks as f32 / PS5_SENSOR_HZ))
+                        (Some(Duration::ZERO), false)
+                    } else if (1..=150_000).contains(&ticks) {
+                        (Some(Duration::from_secs_f32(ticks as f32 / PS5_SENSOR_HZ)), false)
                     } else {
-                        host_dt.map(|d| d.min(MAX_STEP))
+                        (None, tick != 0 || self.sensor_tick != 0)
                     }
                 }
                 TimestampKind::Ds4Tick => {
                     let ticks = (tick as u16).wrapping_sub(self.sensor_tick as u16);
                     if ticks == 0 && tick != 0 {
-                        Some(Duration::ZERO)
-                    } else if (1..=3_000).contains(&ticks) {
-                        Some(Duration::from_secs_f32(ticks as f32 / DS4_SENSOR_HZ))
+                        (Some(Duration::ZERO), false)
+                    } else if (1..=9_375).contains(&ticks) {
+                        (Some(Duration::from_secs_f32(ticks as f32 / DS4_SENSOR_HZ)), false)
                     } else {
-                        host_dt.map(|d| d.min(MAX_STEP))
+                        (None, tick != 0 || self.sensor_tick != 0)
                     }
                 }
+            };
+            if tick != 0 || self.sensor_tick != 0 {
+                self.ts_health.observe(raw_host_dt, raw_hw_dt, out_of_range);
+            }
+            if self.ts_health.untrusted || raw_hw_dt.is_none() {
+                host_dt
+            } else {
+                raw_hw_dt.map(|d| self.ts_health.scale(d).min(MAX_STEP))
             }
         } else {
-            host_dt.map(|d| d.min(MAX_STEP))
+            host_dt
         };
         self.sensor_tick = tick;
         self.tick_initialized = true;
@@ -852,6 +1067,12 @@ impl Tracker {
             radians: [x * gain_x * scale, y * gain_y * scale],
         })
     }
+}
+
+/// Whether `data` carries a full Sony IMU report (not a short button report).
+#[cfg(pengvin)]
+pub(crate) fn has_sony_sensor_layout(pad: Sony, data: &[u8], bluetooth: bool) -> bool {
+    sony_sensor_layout(pad, data, bluetooth).is_some()
 }
 
 fn sony_sensor_layout(
@@ -1034,5 +1255,232 @@ mod tests {
         assert!(pad.sample_sony_with_context(Sony::DualSense, &r, false, 1.0, false, SampleContext { touched: true, ..Default::default() }, t0 + Duration::from_millis(4)).is_some());
         // While driving with gyro steering live: gyro aiming pauses cleanly.
         assert!(pad.sample_sony_with_context(Sony::DualSense, &r, false, 1.0, true, SampleContext { in_driving_seat: true, touched: true, steering_live: true, ..Default::default() }, t0 + Duration::from_millis(8)).is_none());
+    }
+
+    #[test]
+    fn ds4_stuck_or_mismatched_timestamp_falls_back_to_host_clock() {
+        // Stuck non-zero DS4 timestamp must not freeze motion forever.
+        let mut stuck = Tracker::new(ImuCalibration::default(), raw_settings());
+        let t0 = Instant::now();
+        let mut total_deg = 0.0_f32;
+        for step in 0..80_u64 {
+            let now = t0 + Duration::from_millis(step * 4);
+            if let Some(mut m) = stuck.sample_sony(Sony::DualShock4, &ds4_usb(0, -160, 0, 1234), false, 1.0, false, now) {
+                total_deg += m.drain(now)[0].to_degrees();
+            }
+        }
+        assert!(stuck.take_ts_fallback_warning().is_some());
+        assert!(stuck.is_ts_untrusted());
+        assert!(total_deg > 2.0, "expected host-clock motion, got {total_deg}");
+
+        // Wildly wrong-rate DS4 timestamp (1 kHz instead of 187.5 kHz) must fall back cleanly.
+        let mut wrong_rate = Tracker::new(ImuCalibration::default(), raw_settings());
+        let mut late_deg = 0.0_f32;
+        for step in 0..200_u64 {
+            let now = t0 + Duration::from_millis(step * 4);
+            let bogus_tick = (step * 4) as u16;
+            if let Some(mut m) =
+                wrong_rate.sample_sony(Sony::DualShock4, &ds4_usb(0, -160, 0, bogus_tick), false, 1.0, false, now)
+                && step >= 150
+            {
+                late_deg += m.drain(now)[0].to_degrees();
+            }
+        }
+        assert!(wrong_rate.take_ts_fallback_warning().is_some());
+        // 50 steps * 4 ms * 10 deg/s = 2.0 deg
+        assert!((late_deg - 2.0).abs() < 0.05, "expected ~2.0 deg, got {late_deg}");
+    }
+
+    #[test]
+    fn slow_healthy_bt_intervals_stay_trusted() {
+        // 40 Hz (25 ms) healthy DualSense BT stream: hw_dt == host_dt == 25 ms (< MAX_AGE),
+        // even though integration step clamps to MAX_STEP (12 ms). Must NOT trigger fallback.
+        let mut ds = Tracker::new(ImuCalibration::default(), raw_settings());
+        let t0 = Instant::now();
+        for step in 0..40_u64 {
+            let now = t0 + Duration::from_millis(step * 25);
+            let mut pkt = dualsense_usb(0, -160);
+            let tick = (step as u32).wrapping_mul(75_000); // 25 ms * 3 MHz
+            pkt[28..32].copy_from_slice(&tick.to_le_bytes());
+            let _ = ds.sample_sony(Sony::DualSense, &pkt, false, 1.0, false, now);
+        }
+        assert!(!ds.is_ts_untrusted());
+        assert!(ds.take_ts_fallback_warning().is_none());
+
+        // 40 Hz (25 ms) healthy DS4 stream (25 ms * 187.5 kHz = 4687.5 ticks).
+        let mut ds4 = Tracker::new(ImuCalibration::default(), raw_settings());
+        for step in 0..40_u64 {
+            let now = t0 + Duration::from_millis(step * 25);
+            let tick = ((step * 4688) & 0xffff) as u16;
+            let _ = ds4.sample_sony(Sony::DualShock4, &ds4_usb(0, -160, 0, tick), false, 1.0, false, now);
+        }
+        assert!(!ds4.is_ts_untrusted());
+        assert!(ds4.take_ts_fallback_warning().is_none());
+    }
+
+    #[test]
+    fn consistent_slow_hardware_clock_is_calibrated_without_host_fallback() {
+        // Third-party DS4-mode pads (~0.54x) and Bluetooth Switch Pro evdev IMU
+        // (~0.30x) run a consistent but slow hardware clock. Scaling the hardware
+        // delta avoids the jitter of host-clock fallback while keeping true rate.
+        for (rate, name) in [(0.54_f32, "ds4-clone"), (0.30_f32, "switch-pro-bt")] {
+            let mut tracker = Tracker::new(ImuCalibration::default(), raw_settings());
+            let t0 = Instant::now();
+            for step in 0..200_u64 {
+                let now = t0 + Duration::from_millis(step * 4);
+                let sensor_ns = ((step as f32 * 4_000_000.0 * rate) as u64).max(1);
+                let _ = tracker.sample_sdl_ts(
+                    [0.0, 10.0_f32.to_radians(), 0.0],
+                    Some([0.0, STANDARD_GRAVITY, 0.0]),
+                    sensor_ns,
+                    1.0,
+                    false,
+                    now,
+                );
+            }
+            assert!(!tracker.is_ts_untrusted(), "{name} should be calibrated, not untrusted");
+            assert!(tracker.take_ts_fallback_warning().is_none(), "{name} should not warn about host-clock fallback");
+            let mut total_deg = 0.0_f32;
+            for step in 200..300_u64 {
+                let now = t0 + Duration::from_millis(step * 4);
+                let sensor_ns = ((step as f32 * 4_000_000.0 * rate) as u64).max(1);
+                if let Some(mut m) = tracker.sample_sdl_ts(
+                    [0.0, 10.0_f32.to_radians(), 0.0],
+                    Some([0.0, STANDARD_GRAVITY, 0.0]),
+                    sensor_ns,
+                    1.0,
+                    false,
+                    now,
+                ) {
+                    total_deg += m.drain(now)[0].to_degrees().abs();
+                }
+            }
+            // 100 samples * 4 ms * 10 deg/s = 4.0 deg.
+            assert!((total_deg - 4.0).abs() < 0.1, "{name}: got {total_deg}");
+        }
+    }
+
+    #[test]
+    fn three_sample_evdev_bursts_keep_the_hardware_clock_trusted() {
+        // hid-nintendo delivers 3 IMU samples per read; even if host_dt is 0 for
+        // samples 2 and 3, their hardware time must enter the health window or a
+        // healthy 1.0x clock looks like 0.33x and gets scaled ~3x too fast.
+        let mut tracker = Tracker::new(ImuCalibration::default(), raw_settings());
+        let t0 = Instant::now();
+        let mut total_deg = 0.0_f32;
+        for read in 0..120_u64 {
+            let now = t0 + Duration::from_millis(read * 12);
+            for sample in 0..3_u64 {
+                let sensor_ns = (read * 3 + sample + 1) * 4_000_000;
+                if let Some(mut m) = tracker.sample_sdl_ts(
+                    [0.0, 10.0_f32.to_radians(), 0.0],
+                    Some([0.0, STANDARD_GRAVITY, 0.0]),
+                    sensor_ns,
+                    1.0,
+                    false,
+                    now,
+                ) {
+                    total_deg += m.drain(now)[0].to_degrees().abs();
+                }
+            }
+        }
+        assert!(!tracker.is_ts_untrusted());
+        assert_eq!(tracker.ts_health.effective_scale(), 1.0);
+        assert!(tracker.take_ts_fallback_warning().is_none());
+        // 360 samples * 4 ms * 10 deg/s = 14.4 deg.
+        assert!((total_deg - 14.4).abs() < 0.2, "got {total_deg}");
+    }
+
+    #[test]
+    fn fast_and_erratic_hardware_clocks_fall_back_to_host_clock() {
+        let t0 = Instant::now();
+
+        // A 10x-fast clock (correction 0.1) must not be clamped into service.
+        let mut fast = Tracker::new(ImuCalibration::default(), raw_settings());
+        let mut fast_deg = 0.0_f32;
+        for step in 0..200_u64 {
+            let now = t0 + Duration::from_millis(step * 4);
+            let sensor_ns = (step + 1) * 40_000_000;
+            if let Some(mut m) = fast.sample_sdl_ts(
+                [0.0, 10.0_f32.to_radians(), 0.0],
+                Some([0.0, STANDARD_GRAVITY, 0.0]),
+                sensor_ns,
+                1.0,
+                false,
+                now,
+            ) && step >= 150
+            {
+                fast_deg += m.drain(now)[0].to_degrees().abs();
+            }
+        }
+        assert!(fast.is_ts_untrusted(), "fast clock must fall back");
+        assert!(fast.take_ts_fallback_warning().is_some());
+        // After fallback, 50 steps * 4 ms * 10 deg/s = 2.0 deg.
+        assert!((fast_deg - 2.0).abs() < 0.1, "got {fast_deg}");
+
+        // A clock that jumps between 0.5x and 2.0x each window is erratic.
+        let mut erratic = Tracker::new(ImuCalibration::default(), raw_settings());
+        let mut ns = 0_u64;
+        for step in 0..400_u64 {
+            let now = t0 + Duration::from_millis(step * 4);
+            let rate = if (step / 63) % 2 == 0 { 0.5 } else { 2.0 };
+            ns += (4_000_000.0 * rate) as u64;
+            let _ = erratic.sample_sdl_ts(
+                [0.0, 10.0_f32.to_radians(), 0.0],
+                Some([0.0, STANDARD_GRAVITY, 0.0]),
+                ns,
+                1.0,
+                false,
+                now,
+            );
+        }
+        assert!(erratic.is_ts_untrusted(), "erratic clock must fall back");
+        assert!(erratic.take_ts_fallback_warning().is_some());
+    }
+
+    #[test]
+    fn calibration_near_the_ratio_boundary_does_not_oscillate() {
+        let mut tracker = Tracker::new(ImuCalibration::default(), raw_settings());
+        let t0 = Instant::now();
+        let mut ns = 0_u64;
+        let mut scales = Vec::new();
+        for step in 0..750_u64 {
+            let now = t0 + Duration::from_millis(step * 4);
+            let rate = if (step / 63) % 2 == 0 { 0.52 } else { 0.57 };
+            ns += (4_000_000.0 * rate) as u64;
+            let _ = tracker.sample_sdl_ts(
+                [0.0, 10.0_f32.to_radians(), 0.0],
+                Some([0.0, STANDARD_GRAVITY, 0.0]),
+                ns,
+                1.0,
+                false,
+                now,
+            );
+            if step >= 400 && step % 63 == 0 {
+                scales.push(tracker.ts_health.effective_scale());
+            }
+        }
+        assert!(!tracker.is_ts_untrusted(), "health: {:?}", tracker.ts_health);
+        assert!(tracker.take_ts_fallback_warning().is_none());
+        assert!(scales.len() >= 5, "{scales:?}");
+        assert!(scales.windows(2).all(|w| (w[0] - w[1]).abs() < 1e-4), "calibration must stay stable: {scales:?}");
+        let mut total_deg = 0.0_f32;
+        for step in 750..850_u64 {
+            let now = t0 + Duration::from_millis(step * 4);
+            let rate = if (step / 63) % 2 == 0 { 0.52 } else { 0.57 };
+            ns += (4_000_000.0 * rate) as u64;
+            if let Some(mut m) = tracker.sample_sdl_ts(
+                [0.0, 10.0_f32.to_radians(), 0.0],
+                Some([0.0, STANDARD_GRAVITY, 0.0]),
+                ns,
+                1.0,
+                false,
+                now,
+            ) {
+                total_deg += m.drain(now)[0].to_degrees().abs();
+            }
+        }
+        // 100 samples * 4 ms * 10 deg/s = 4.0 deg.
+        assert!((total_deg - 4.0).abs() < 0.2, "got {total_deg}");
     }
 }

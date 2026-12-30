@@ -50,6 +50,11 @@ pub fn update_context(enabled: bool, in_driving_seat: bool, blocked: bool, now: 
     }
 }
 
+/// Requests that every tilt steering pad treat its current angle as straight ahead.
+pub fn request_recenter() {
+    RECENTER_GEN.fetch_add(1, Ordering::Release);
+}
+
 pub fn forget(id: u64) {
     PADS.lock().unwrap_or_else(PoisonError::into_inner).retain(|p| p.0 != id);
 }

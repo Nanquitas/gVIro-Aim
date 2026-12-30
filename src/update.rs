@@ -5,6 +5,7 @@
 //! `GyroAim/<version>` user agent.
 
 use std::sync::{Mutex, PoisonError};
+#[cfg(any(not(pengvin), feature = "pengvin-update-check"))]
 use std::time::Duration;
 
 #[cfg(not(pengvin))]
@@ -17,12 +18,17 @@ use windows_sys::Win32::Networking::WinHttp::{
 #[cfg(not(pengvin))]
 use windows_sys::w;
 
+#[cfg(any(not(pengvin), feature = "pengvin-update-check"))]
 use crate::config;
 
 pub const CURRENT: &str = env!("CARGO_PKG_VERSION");
+#[cfg(any(not(pengvin), feature = "pengvin-update-check"))]
 const REPO: &str = "SixEyedVixen/gVIro-Aim";
+#[cfg(any(not(pengvin), feature = "pengvin-update-check"))]
 const API_HOST: &str = "api.github.com";
+#[cfg(any(not(pengvin), feature = "pengvin-update-check"))]
 const API_HEADERS: &str = "Accept: application/vnd.github+json\r\n";
+#[cfg(any(not(pengvin), feature = "pengvin-update-check"))]
 const START_DELAY: Duration = Duration::from_secs(8);
 
 static LATEST: Mutex<Option<String>> = Mutex::new(None);
@@ -32,11 +38,13 @@ pub fn available() -> Option<String> {
     LATEST.lock().unwrap_or_else(PoisonError::into_inner).clone()
 }
 
+#[cfg(any(not(pengvin), feature = "pengvin-update-check"))]
 pub fn release_url(tag: &str) -> String {
     format!("https://github.com/{REPO}/releases/tag/{tag}")
 }
 
 /// Opens the release page in the default browser.
+#[cfg(any(not(pengvin), feature = "pengvin-update-check"))]
 pub fn open_release_page() {
     let Some(tag) = available() else {
         return;
@@ -44,7 +52,12 @@ pub fn open_release_page() {
     open_url(&release_url(&tag));
 }
 
-#[cfg(pengvin)]
+/// Default PengVIn builds let the launcher's Mod Browser manage updates without
+/// requiring `network = true` in `mod.toml`.
+#[cfg(all(pengvin, not(feature = "pengvin-update-check")))]
+pub fn open_release_page() {}
+
+#[cfg(all(pengvin, feature = "pengvin-update-check"))]
 use crate::pengvin::net::{fetch, open_url};
 
 #[cfg(not(pengvin))]
@@ -64,8 +77,14 @@ fn open_url(url: &str) {
     }
 }
 
+/// Default PengVIn builds let the launcher's Mod Browser manage updates without
+/// requiring `network = true` in `mod.toml`.
+#[cfg(all(pengvin, not(feature = "pengvin-update-check")))]
+pub fn start() {}
+
 /// Starts the background checker. It waits until `check_updates` is on (it
 /// can be switched on live from the menu) and then checks once.
+#[cfg(any(not(pengvin), feature = "pengvin-update-check"))]
 pub fn start() {
     let _ = std::thread::Builder::new()
         .name("gyro-aim-update".into())
@@ -122,6 +141,7 @@ pub fn parse_tag_name(json: &str) -> Option<String> {
     ok.then(|| tag.to_string())
 }
 
+#[cfg(any(not(pengvin), feature = "pengvin-update-check"))]
 fn fetch_latest_tag() -> Result<String, String> {
     let body = fetch(API_HOST, &format!("/repos/{REPO}/releases/latest"), API_HEADERS)?;
     parse_tag_name(&body).ok_or_else(|| "no tag_name in response".into())

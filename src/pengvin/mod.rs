@@ -13,6 +13,7 @@ pub mod abi;
 pub mod device;
 pub mod evdev;
 pub mod found;
+#[cfg(feature = "pengvin-update-check")]
 pub mod net;
 pub mod output;
 pub mod pad;
@@ -49,6 +50,98 @@ static HOOK_FIRED: AtomicBool = AtomicBool::new(false);
 static CAMERA_MOVED: AtomicBool = AtomicBool::new(false);
 static THREADS: Mutex<Vec<JoinHandle<()>>> = Mutex::new(Vec::new());
 static REMAP_INI: Mutex<Option<PathBuf>> = Mutex::new(None);
+static HOST_ACTIONS: AtomicBool = AtomicBool::new(false);
+static ACTIONS: Mutex<Vec<Action>> = Mutex::new(Vec::new());
+
+/// Actions registered with PengVIn's Hotkeys table, handled on the script tick.
+#[derive(Clone, Copy)]
+enum Action {
+    ToggleOverlay,
+    ToggleEnabled,
+    RecenterSteering,
+}
+
+/// Whether PengVIn's Hotkeys table owns the menu chord (avoid double toggles).
+pub fn actions_registered() -> bool {
+    HOST_ACTIONS.load(Ordering::Acquire)
+}
+
+fn queue_action(action: Action) {
+    ACTIONS.lock().unwrap_or_else(PoisonError::into_inner).push(action);
+}
+
+unsafe extern "C" fn on_toggle_overlay(_: usize, _: abi::ActionId) {
+    let _ = catch_unwind(|| queue_action(Action::ToggleOverlay));
+}
+
+unsafe extern "C" fn on_toggle_enabled(_: usize, _: abi::ActionId) {
+    let _ = catch_unwind(|| queue_action(Action::ToggleEnabled));
+}
+
+unsafe extern "C" fn on_recenter_steering(_: usize, _: abi::ActionId) {
+    let _ = catch_unwind(|| queue_action(Action::RecenterSteering));
+}
+
+/// Registers the three rebindable Hotkeys actions. Only valid during `enter()`.
+fn register_actions(host: &Host, settings: &config::Settings) {
+    let Some(actions) = host.actions else {
+        return;
+    };
+    let key = abi::KeyChord::key(settings.menu_vk.unwrap_or(config::DEFAULT_MENU_VK) as u8);
+    let pad = abi::PadChord::new(abi::PAD_RIGHT_SHOULDER | abi::PAD_DOWN);
+    let mut ok = actions
+        .register(&abi::ActionDesc {
+            id: abi::Utf8::new("toggle_overlay"),
+            label: abi::Utf8::new("Toggle GyroAim Menu"),
+            description: abi::Utf8::new("Open or close the live GyroAim settings overlay."),
+            default_key: key,
+            default_pad: pad,
+            callback: Some(on_toggle_overlay),
+            ..abi::ActionDesc::default()
+        })
+        .is_some();
+    ok &= actions
+        .register(&abi::ActionDesc {
+            id: abi::Utf8::new("toggle_enabled"),
+            label: abi::Utf8::new("Toggle GyroAim On/Off"),
+            description: abi::Utf8::new("Quickly enable or disable gyro aiming."),
+            callback: Some(on_toggle_enabled),
+            ..abi::ActionDesc::default()
+        })
+        .is_some();
+    ok &= actions
+        .register(&abi::ActionDesc {
+            id: abi::Utf8::new("recenter_steering"),
+            label: abi::Utf8::new("Recenter Tilt Steering"),
+            description: abi::Utf8::new("Set the current controller angle as straight ahead for tilt steering."),
+            callback: Some(on_recenter_steering),
+            ..abi::ActionDesc::default()
+        })
+        .is_some();
+    HOST_ACTIONS.store(ok, Ordering::Release);
+}
+
+fn handle_actions() {
+    let actions = std::mem::take(&mut *ACTIONS.lock().unwrap_or_else(PoisonError::into_inner));
+    for action in actions {
+        match action {
+            Action::ToggleOverlay => menu::toggle(),
+            Action::ToggleEnabled => {
+                let mut s = config::current();
+                s.enabled = !s.enabled;
+                config::update_and_save(s);
+                let text = if s.enabled { "GyroAim: enabled" } else { "GyroAim: disabled" };
+                with_host(|h| h.toast.map(|toast| unsafe { toast(h.ctx, abi::Utf8::new(text), 1800) }));
+            }
+            Action::RecenterSteering => {
+                steering::request_recenter();
+                with_host(|h| {
+                    h.toast.map(|toast| unsafe { toast(h.ctx, abi::Utf8::new("GyroAim: tilt steering recentered"), 1800) })
+                });
+            }
+        }
+    }
+}
 
 /// Runs `f` with the host's functions, or returns `None` after shutdown.
 /// `f` must not log, call natives or call `with_host` again.
@@ -235,6 +328,15 @@ unsafe extern "C" fn tick(_user: usize, _frame: u32, _dt: f64, player_ready: boo
         if stopping() || DISABLED.load(Ordering::Acquire) {
             return;
         }
+        handle_actions();
+        if menu::is_open() {
+            with_host(|h| {
+                if let Some(block) = h.input.block_title {
+                    // SAFETY: the host lends the function until shutdown, for the script thread.
+                    unsafe { block(h.input.ctx, abi::BLOCK_KEYBOARD | abi::BLOCK_ALL_PAD) };
+                }
+            });
+        }
         PLAYER_READY.store(player_ready, Ordering::Release);
         if player_ready && !STARTED.swap(true, Ordering::AcqRel) {
             start_threads();
@@ -276,6 +378,9 @@ unsafe extern "C" fn shutdown(_user: usize) {
         for thread in threads {
             let _ = thread.join();
         }
+        HOST_ACTIONS.store(false, Ordering::Release);
+        ACTIONS.lock().unwrap_or_else(PoisonError::into_inner).clear();
+        config::clear_host_binding();
         // Waits for calls under way; nothing reaches the host after this.
         *HOST.write().unwrap_or_else(PoisonError::into_inner) = None;
     });
@@ -487,6 +592,9 @@ unsafe fn enter(raw: *const c_void, callbacks: *mut Callbacks) -> bool {
     if callbacks.is_null() || (unsafe { (&raw const (*callbacks).size).read() } as usize) < size_of::<Callbacks>() {
         return false;
     }
+    STOPPING.store(false, Ordering::Release);
+    DISABLED.store(false, Ordering::Release);
+    ACTIONS.lock().unwrap_or_else(PoisonError::into_inner).clear();
     *HOST.write().unwrap_or_else(PoisonError::into_inner) = Some(host.clone());
     let _ = tracing_subscriber::fmt()
         .with_writer(HostLog)
@@ -499,7 +607,9 @@ unsafe fn enter(raw: *const c_void, callbacks: *mut Callbacks) -> bool {
         return refuse(why);
     }
     let settings_ini = ini_path(&host, "GyroAim.ini");
-    let settings = config::Settings::load(&settings_ini);
+    let _ = config::Settings::load(&settings_ini);
+    let settings = config::register_pengvin(&host);
+    register_actions(&host, &settings);
     let remap_ini = ini_path(&host, "GyroRemap.ini");
     remap::load(&remap_ini);
     let (radio, probe) = remap::hud_settings();

@@ -14,7 +14,9 @@ use std::time::{Duration, Instant};
 use GyroAim::config::{self, ActivationMode, Settings};
 use GyroAim::gyro::{self, ImuCalibration, SampleContext, Tracker};
 use GyroAim::pengvin::abi::{self, Callbacks, HookFn, Pad, Surface, Utf8, at};
-use GyroAim::pengvin::{device, net, pengvin_mod_entry};
+#[cfg(feature = "pengvin-update-check")]
+use GyroAim::pengvin::net;
+use GyroAim::pengvin::{device, pengvin_mod_entry};
 use GyroAim::{game, menu};
 
 const BASE: u64 = 0x1_4000_0000;
@@ -86,6 +88,7 @@ static REFUSE_HOOK: AtomicBool = AtomicBool::new(false);
 static VEHICLE: AtomicU64 = AtomicU64::new(0);
 static DRIVEBY: AtomicU64 = AtomicU64::new(0);
 static OPENED: Mutex<Vec<String>> = Mutex::new(Vec::new());
+static TEST_LOCK: Mutex<()> = Mutex::new(());
 
 thread_local!(static SCRIPT_THREAD: Cell<bool> = const { Cell::new(false) });
 
@@ -178,6 +181,197 @@ unsafe extern "C" fn run_program(_: usize, run: *const abi::ProgramRun, started:
     0
 }
 
+// --- The pretend PengVIn's config and hotkeys tables ---
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum ConfigVal {
+    Bool(bool),
+    Int(i64),
+    Float(f64),
+    Choice(u32),
+}
+
+struct ConfigEntry {
+    key: String,
+    val: ConfigVal,
+    cb: usize,
+}
+
+static CONFIG: Mutex<Vec<ConfigEntry>> = Mutex::new(Vec::new());
+type RegisteredAction = (String, abi::KeyChord, abi::PadChord, Option<abi::ActionFn>);
+static ACTIONS: Mutex<Vec<RegisteredAction>> = Mutex::new(Vec::new());
+
+fn config_val(key: &str) -> Option<ConfigVal> {
+    CONFIG.lock().unwrap().iter().find(|e| e.key == key).map(|e| e.val)
+}
+
+fn set_user_config(key: &str, val: ConfigVal) {
+    let (id, cb, old) = {
+        let mut list = CONFIG.lock().unwrap();
+        let i = list.iter().position(|e| e.key == key).unwrap();
+        let id = (i + 1) as abi::ConfigId;
+        let old = list[i].val;
+        list[i].val = val;
+        (id, list[i].cb, old)
+    };
+    if old == val {
+        return;
+    }
+    unsafe {
+        match val {
+            ConfigVal::Bool(v) => {
+                let f: unsafe extern "C" fn(usize, abi::ConfigId, bool) = std::mem::transmute(cb);
+                f(0, id, v);
+            }
+            ConfigVal::Int(v) => {
+                let f: unsafe extern "C" fn(usize, abi::ConfigId, i64) = std::mem::transmute(cb);
+                f(0, id, v);
+            }
+            ConfigVal::Float(v) => {
+                let f: unsafe extern "C" fn(usize, abi::ConfigId, f64) = std::mem::transmute(cb);
+                f(0, id, v);
+            }
+            ConfigVal::Choice(v) => {
+                let f: unsafe extern "C" fn(usize, abi::ConfigId, u32) = std::mem::transmute(cb);
+                f(0, id, v);
+            }
+        }
+    }
+}
+
+fn register_config(key: Utf8, val: ConfigVal, cb: usize) -> abi::ConfigId {
+    let key = unsafe { key.to_string() };
+    let mut list = CONFIG.lock().unwrap();
+    if let Some(i) = list.iter().position(|e| e.key == key) {
+        list[i].cb = cb;
+        return (i + 1) as abi::ConfigId;
+    }
+    list.push(ConfigEntry { key, val, cb });
+    list.len() as abi::ConfigId
+}
+
+unsafe extern "C" fn register_bool(
+    _: usize,
+    key: Utf8,
+    _: Utf8,
+    _: Utf8,
+    default: bool,
+    cb: Option<abi::ConfigBoolFn>,
+    _: usize,
+) -> abi::ConfigId {
+    register_config(key, ConfigVal::Bool(default), cb.map_or(0, |f| f as usize))
+}
+unsafe extern "C" fn register_int(
+    _: usize,
+    key: Utf8,
+    _: Utf8,
+    _: Utf8,
+    default: i64,
+    _: i64,
+    _: i64,
+    _: i64,
+    cb: Option<abi::ConfigIntFn>,
+    _: usize,
+) -> abi::ConfigId {
+    register_config(key, ConfigVal::Int(default), cb.map_or(0, |f| f as usize))
+}
+unsafe extern "C" fn register_float(
+    _: usize,
+    key: Utf8,
+    _: Utf8,
+    _: Utf8,
+    default: f64,
+    _: f64,
+    _: f64,
+    _: f64,
+    cb: Option<abi::ConfigFloatFn>,
+    _: usize,
+) -> abi::ConfigId {
+    register_config(key, ConfigVal::Float(default), cb.map_or(0, |f| f as usize))
+}
+unsafe extern "C" fn register_choice(
+    _: usize,
+    key: Utf8,
+    _: Utf8,
+    _: Utf8,
+    _: *const Utf8,
+    _: usize,
+    default: u32,
+    cb: Option<abi::ConfigChoiceFn>,
+    _: usize,
+) -> abi::ConfigId {
+    register_config(key, ConfigVal::Choice(default), cb.map_or(0, |f| f as usize))
+}
+unsafe extern "C" fn register_button(
+    _: usize,
+    _: Utf8,
+    _: Utf8,
+    _: Utf8,
+    _: Option<abi::ConfigButtonFn>,
+    _: usize,
+) -> abi::ConfigId {
+    1
+}
+unsafe extern "C" fn get_bool(_: usize, id: abi::ConfigId) -> bool {
+    match CONFIG.lock().unwrap()[(id - 1) as usize].val {
+        ConfigVal::Bool(v) => v,
+        _ => panic!("not a bool setting"),
+    }
+}
+unsafe extern "C" fn set_bool(_: usize, id: abi::ConfigId, v: bool) -> bool {
+    CONFIG.lock().unwrap()[(id - 1) as usize].val = ConfigVal::Bool(v);
+    true
+}
+unsafe extern "C" fn get_int(_: usize, id: abi::ConfigId) -> i64 {
+    match CONFIG.lock().unwrap()[(id - 1) as usize].val {
+        ConfigVal::Int(v) => v,
+        _ => panic!("not an int setting"),
+    }
+}
+unsafe extern "C" fn set_int(_: usize, id: abi::ConfigId, v: i64) -> bool {
+    CONFIG.lock().unwrap()[(id - 1) as usize].val = ConfigVal::Int(v);
+    true
+}
+unsafe extern "C" fn get_float(_: usize, id: abi::ConfigId) -> f64 {
+    match CONFIG.lock().unwrap()[(id - 1) as usize].val {
+        ConfigVal::Float(v) => v,
+        _ => panic!("not a float setting"),
+    }
+}
+unsafe extern "C" fn set_float(_: usize, id: abi::ConfigId, v: f64) -> bool {
+    CONFIG.lock().unwrap()[(id - 1) as usize].val = ConfigVal::Float(v);
+    true
+}
+unsafe extern "C" fn get_choice(_: usize, id: abi::ConfigId) -> u32 {
+    match CONFIG.lock().unwrap()[(id - 1) as usize].val {
+        ConfigVal::Choice(v) => v,
+        _ => panic!("not a choice setting"),
+    }
+}
+unsafe extern "C" fn set_choice(_: usize, id: abi::ConfigId, v: u32) -> bool {
+    CONFIG.lock().unwrap()[(id - 1) as usize].val = ConfigVal::Choice(v);
+    true
+}
+
+unsafe extern "C" fn register_action(_: usize, desc: *const abi::ActionDesc) -> abi::ActionId {
+    let d = unsafe { &*desc };
+    assert_eq!(d.size, size_of::<abi::ActionDesc>() as u32);
+    let mut list = ACTIONS.lock().unwrap();
+    list.push((unsafe { d.id.to_string() }, d.default_key, d.default_pad, d.callback));
+    list.len() as abi::ActionId
+}
+
+fn fire_action(id: &str) {
+    let cb = ACTIONS
+        .lock()
+        .unwrap()
+        .iter()
+        .find(|(name, _, _, _)| name == id)
+        .and_then(|(_, _, _, cb)| *cb)
+        .unwrap();
+    unsafe { cb(0, 1) };
+}
+
 /// The host's table, `size` bytes long as far as the mod is told.
 struct Table(Vec<u64>);
 
@@ -193,6 +387,23 @@ impl Table {
         t.put(at::MOD_DIR, Utf8::new("/no/such/folder"));
         t.put(at::LOG, log as *const () as usize);
         t.put(at::TOAST, toast as *const () as usize);
+        t.put(at::ACTIONS, abi::Actions { ctx: 0, register: register_action });
+        t.put(at::CONFIG, abi::Config {
+            ctx: 0,
+            register_bool,
+            register_int,
+            register_float,
+            register_choice,
+            register_button,
+            get_bool,
+            set_bool,
+            get_int,
+            set_int,
+            get_float,
+            set_float,
+            get_choice,
+            set_choice,
+        });
         t.put(at::NATIVES, abi::Natives {
             resolve: 0,
             exists: Some(exists),
@@ -341,14 +552,7 @@ fn position(drawn: &[String]) -> Option<(usize, usize)> {
     })
 }
 
-#[test]
-fn the_mod_works_from_loading_to_shutdown() {
-    let dir = std::env::temp_dir().join(format!("gyro-aim-host-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(&dir).unwrap();
-    std::fs::write(dir.join("GyroRemap.ini"), "[remap]\nany.btn2 = A\nany.btn20 = NONE\nany.btn3 = KEY_SPACE\n").unwrap();
-    let dir_text = dir.to_string_lossy().into_owned();
-
+fn init_game_memory() {
     poke(LOOK_PULL, &PROLOGUE);
     poke(CAMERA, &[0; 0x400]);
     poke(CAMERA, &0.5f32.to_le_bytes());
@@ -360,6 +564,19 @@ fn the_mod_works_from_loading_to_shutdown() {
     poke(PLAYER, &[0; 0x400]);
     poke(PLAYER + 0x30, &[3]);
     poke(BASE + 0x0ab5_6e38, &PLAYER.to_le_bytes());
+}
+
+#[test]
+fn the_mod_works_from_loading_to_shutdown() {
+    let _guard = TEST_LOCK.lock().unwrap();
+    CONFIG.lock().unwrap().clear();
+    ACTIONS.lock().unwrap().clear();
+    let dir = std::env::temp_dir().join(format!("gyro-aim-host-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("GyroRemap.ini"), "[remap]\nany.btn2 = A\nany.btn20 = NONE\nany.btn3 = KEY_SPACE\n").unwrap();
+    let dir_text = dir.to_string_lossy().into_owned();
+    init_game_memory();
 
     // It refuses anything it does not know, without leaving callbacks behind.
     let mut callbacks = no_callbacks();
@@ -385,6 +602,50 @@ fn the_mod_works_from_loading_to_shutdown() {
     // Loading writes the default settings into the data folder.
     assert!(table.load(&mut callbacks), "{:#?}", LOG.lock().unwrap());
     assert!(dir.join("GyroAim.ini").is_file());
+
+    // PengVIn Settings and Hotkeys are registered and wired to live config.
+    assert_eq!(config_val("enabled"), Some(ConfigVal::Bool(true)));
+    assert_eq!(config_val("sensitivity_x"), Some(ConfigVal::Int(100)));
+    assert_eq!(config_val("sniper_sensitivity_x"), Some(ConfigVal::Int(100)));
+    assert_eq!(config_val("invert_x"), Some(ConfigVal::Bool(false)));
+    let actions = ACTIONS.lock().unwrap();
+    assert_eq!(
+        actions[actions.len() - 3..].iter().map(|(id, key, pad, _)| (id.clone(), *key, *pad)).collect::<Vec<_>>(),
+        [
+            (
+                "toggle_overlay".to_string(),
+                abi::KeyChord::key(0x73),
+                abi::PadChord::new(abi::PAD_RIGHT_SHOULDER | abi::PAD_DOWN)
+            ),
+            ("toggle_enabled".to_string(), abi::KeyChord::UNBOUND, abi::PadChord::UNBOUND),
+            ("recenter_steering".to_string(), abi::KeyChord::UNBOUND, abi::PadChord::UNBOUND),
+        ]
+    );
+    drop(actions);
+    let step = || unsafe { callbacks.tick.unwrap()(0, 1, 0.016, false) };
+    fire_action("toggle_overlay");
+    step();
+    assert!(menu::is_open());
+    fire_action("toggle_overlay");
+    step();
+    assert!(!menu::is_open());
+    set_user_config("sensitivity_x", ConfigVal::Int(175));
+    assert!((config::current().gain_x - 1.75).abs() < 1e-5);
+    assert_eq!(config_val("sensitivity_x"), Some(ConfigVal::Int(175)));
+    set_user_config("invert_x", ConfigVal::Bool(true));
+    assert!((config::current().gain_x + 1.75).abs() < 1e-5);
+    set_user_config("sniper_sensitivity_x", ConfigVal::Int(45));
+    assert!((config::current().sniper_gain_x - 0.45).abs() < 1e-5);
+    set_user_config("activation", ConfigVal::Choice(1));
+    assert_eq!(config::current().activation, ActivationMode::WeaponHeld);
+    set_user_config("enabled", ConfigVal::Bool(false));
+    assert!(!config::current().enabled);
+    fire_action("toggle_enabled");
+    step();
+    assert!(config::current().enabled);
+    fire_action("recenter_steering");
+    step();
+    config::update_and_save(config::Settings::default());
     SCRIPT_THREAD.with(|s| s.set(true));
     let tick = |ready: bool| unsafe { callbacks.tick.unwrap()(0, 1, 0.016, ready) };
 
@@ -463,10 +724,12 @@ fn the_mod_works_from_loading_to_shutdown() {
     assert_eq!(unsafe { callbacks.on_gamepad.unwrap()(0, 1, true, &mut other_slot) }, 0);
     assert_eq!(other_slot, held, "other players are left alone");
 
-    // The overlay: opens with F4, takes the pad and keys, changes and saves settings.
+    // The overlay: opens via PengVIn Hotkeys action, takes the pad and keys, changes and saves settings.
     assert!(frame(&callbacks).is_empty());
     assert!(!press(&callbacks, 0x28), "arrow keys are the game's while it is closed");
-    assert!(press(&callbacks, 0x73));
+    fire_action("toggle_overlay");
+    step();
+    tick(true);
     wait_for("the overlay", menu::is_open);
     let drawn = frame(&callbacks);
     assert!(drawn.iter().any(|t| t.contains("Live Settings")), "{drawn:?}");
@@ -483,6 +746,7 @@ fn the_mod_works_from_loading_to_shutdown() {
     let ini = || std::fs::read_to_string(dir.join("GyroRemap.ini")).unwrap_or_default();
     let shows = |what: &str| {
         wait_for(what, || {
+            std::thread::sleep(Duration::from_millis(2));
             let drawn = frame(&callbacks);
             assert!(drawn.iter().all(|t| t.is_ascii()), "{drawn:?}");
             assert_eq!(OUTSIDE.load(SeqCst), 0, "{drawn:?}");
@@ -492,6 +756,7 @@ fn the_mod_works_from_loading_to_shutdown() {
     let hold = |buttons: u32| *PAD.lock().unwrap() = Pad { buttons, ..Pad::default() };
     assert!(press(&callbacks, 0x26));
     assert!(press(&callbacks, 0x0D));
+    std::thread::sleep(Duration::from_millis(25));
     shows("3 rule(s) in GyroRemap.ini");
     assert!(unsafe { callbacks.on_key.unwrap()(0, 0x0D, true, 1, 0) }, "a held Enter is kept, but does nothing");
     hold(abi::PAD_A);
@@ -552,12 +817,15 @@ fn the_mod_works_from_loading_to_shutdown() {
     assert!(frame(&callbacks).iter().any(|t| t.contains("v9.9.9")));
     assert_eq!(OUTSIDE.load(SeqCst), 0);
 
-    // The update check's web access.
-    assert_eq!(net::fetch("example.test", "/ok", ""), Ok("hello".into()));
-    assert!(net::fetch("example.test", "/missing", "Accept: a/b\r\n").unwrap_err().contains("404"));
-    assert!(net::fetch("example.test", "/refused", "").unwrap_err().contains("refused"));
-    net::open_url("https://example.test/page");
-    assert_eq!(*OPENED.lock().unwrap(), ["xdg-open https://example.test/page"]);
+    // The update check's web access (only built with the optional feature).
+    #[cfg(feature = "pengvin-update-check")]
+    {
+        assert_eq!(net::fetch("example.test", "/ok", ""), Ok("hello".into()));
+        assert!(net::fetch("example.test", "/missing", "Accept: a/b\r\n").unwrap_err().contains("404"));
+        assert!(net::fetch("example.test", "/refused", "").unwrap_err().contains("refused"));
+        net::open_url("https://example.test/page");
+        assert_eq!(*OPENED.lock().unwrap(), ["xdg-open https://example.test/page"]);
+    }
 
     // A camera that can't be written turns the mod off instead of trying forever.
     camera_frame();
@@ -583,5 +851,45 @@ fn the_mod_works_from_loading_to_shutdown() {
     assert!(!press(&callbacks, 0x73));
     std::thread::sleep(Duration::from_millis(50));
     assert_eq!(HOST_CALLS.load(SeqCst), calls);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn migrates_saved_pengvin_settings_into_gyroaim_ini() {
+    let _guard = TEST_LOCK.lock().unwrap();
+    CONFIG.lock().unwrap().clear();
+    ACTIONS.lock().unwrap().clear();
+    let dir = std::env::temp_dir().join(format!("gyro-aim-migrate-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let dir_text = dir.to_string_lossy().into_owned();
+    init_game_memory();
+
+    // Simulate persisted `.pengvin/config/gviro-aim.toml` settings.
+    CONFIG.lock().unwrap().extend([
+        ConfigEntry { key: "enabled".into(), val: ConfigVal::Bool(false), cb: 0 },
+        ConfigEntry { key: "sensitivity_x".into(), val: ConfigVal::Int(175), cb: 0 },
+        ConfigEntry { key: "invert_x".into(), val: ConfigVal::Bool(true), cb: 0 },
+        ConfigEntry { key: "sniper_sensitivity_x".into(), val: ConfigVal::Int(45), cb: 0 },
+        ConfigEntry { key: "activation".into(), val: ConfigVal::Choice(2), cb: 0 },
+        ConfigEntry { key: "steering".into(), val: ConfigVal::Bool(true), cb: 0 },
+    ]);
+    let mut callbacks = no_callbacks();
+    let table = Table::new(&dir_text);
+    assert!(table.load(&mut callbacks));
+    let s = config::current();
+    assert!(!s.enabled);
+    assert!((s.gain_x + 1.75).abs() < 1e-5);
+    assert!((s.sniper_gain_x - 0.45).abs() < 1e-5);
+    assert_eq!(s.activation, ActivationMode::L2OrWeapon);
+    assert!(s.steering);
+    let ini = std::fs::read_to_string(dir.join("GyroAim.ini")).unwrap();
+    let migrated = Settings::parse_with_env(&ini, |_| None);
+    assert!(!migrated.enabled);
+    assert!((migrated.gain_x + 1.75).abs() < 1e-5);
+    assert!((migrated.sniper_gain_x - 0.45).abs() < 1e-5);
+    assert_eq!(migrated.activation, ActivationMode::L2OrWeapon);
+    assert!(migrated.steering);
+    unsafe { callbacks.shutdown.unwrap()(0) };
     std::fs::remove_dir_all(&dir).unwrap();
 }

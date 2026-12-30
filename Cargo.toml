@@ -13,6 +13,8 @@ crate-type = ["cdylib", "rlib"]
 [features]
 # Build the PengVIn (Linux) code on another system, to run its tests there.
 pengvin = []
+# Optional PengVIn self-update checker; off by default so catalog/launcher builds do not require `network = true`.
+pengvin-update-check = []
 
 [dependencies]
 tracing = { version = "0.1", features = ["release_max_level_info"] }

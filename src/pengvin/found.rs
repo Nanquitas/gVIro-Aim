@@ -9,6 +9,9 @@ use crate::gyro::Sony;
 use crate::trackpad_haptics::VALVE_VID;
 
 const BUS_BLUETOOTH: u16 = 0x0005;
+/// `hid-steam`'s virtual hidraw client group: opening its nodes bumps
+/// `steam->client_opened` and unregisters the driver's evdev pad.
+const HID_GROUP_STEAM: u32 = 0x0103;
 const INPUT_PROP_ACCELEROMETER: u32 = 6;
 const ABS_MT_POSITION_X: u32 = 0x35;
 const ABS_MT_TRACKING_ID: u32 = 0x39;
@@ -30,6 +33,8 @@ pub struct Found {
     pub touchpad: Option<PathBuf>,
     /// The raw reports (only looked for on Sony pads and the 2026 Steam Controller).
     pub hidraw: Option<PathBuf>,
+    /// A `hid-steam` client node: attach only while PengVIn itself holds it open.
+    pub steam_client_group: bool,
 }
 
 impl Found {
@@ -77,8 +82,58 @@ fn nodes(class: PathBuf, prefix: &str) -> Vec<(String, PathBuf)> {
     out
 }
 
+/// Whether an open fd in this process other than `exclude_fd` points to `dev_path`.
+pub fn pengvin_holds_hidraw_excluding(dev_path: &Path, exclude_fd: Option<i32>) -> bool {
+    match exclude_fd {
+        Some(fd) => pengvin_holds_hidraw_excluding_any(dev_path, &[fd]),
+        None => pengvin_holds_hidraw_excluding_any(dev_path, &[]),
+    }
+}
+
+/// Whether an open fd in this process, other than `exclude_fds`, points to
+/// `dev_path`. Used to tell PengVIn's own `hid-steam` client handle apart from
+/// ours, so `client_opened` drops back to 0 on focus loss or idle puck slots.
+pub fn pengvin_holds_hidraw_excluding_any(dev_path: &Path, exclude_fds: &[i32]) -> bool {
+    let Ok(entries) = fs::read_dir("/proc/self/fd") else {
+        return false;
+    };
+    for entry in entries.flatten() {
+        let Ok(fd) = entry.file_name().to_string_lossy().parse::<i32>() else {
+            continue;
+        };
+        if exclude_fds.contains(&fd) {
+            continue;
+        }
+        if fs::read_link(entry.path()).is_ok_and(|link| link == dev_path) {
+            return true;
+        }
+    }
+    false
+}
+
+/// Whether this process already holds an open fd to `dev_path`.
+pub fn pengvin_holds_hidraw(dev_path: &Path) -> bool {
+    pengvin_holds_hidraw_excluding(dev_path, None)
+}
+
+/// Reads the USB `bInterfaceNumber` from an ancestor of a sysfs HID device node.
+fn usb_interface_number(hid_dev: &Path) -> Option<u16> {
+    let canon = fs::canonicalize(hid_dev).ok()?;
+    for dir in canon.ancestors().take(6) {
+        let text = text(dir.join("bInterfaceNumber"));
+        if let Ok(n) = u16::from_str_radix(&text, 16) {
+            return Some(n);
+        }
+    }
+    None
+}
+
 /// Every controller with a motion sensor, given the `/sys` and `/dev` folders.
 pub fn discover(sys: &Path, dev: &Path) -> Vec<Found> {
+    discover_with(sys, dev, pengvin_holds_hidraw)
+}
+
+pub fn discover_with(sys: &Path, dev: &Path, holds_hidraw: impl Fn(&Path) -> bool) -> Vec<Found> {
     let mut found: Vec<Found> = Vec::new();
     let mut slot = |key: String| -> usize {
         found.iter().position(|f| f.key == key).unwrap_or_else(|| {
@@ -128,6 +183,25 @@ pub fn discover(sys: &Path, dev: &Path) -> Vec<Found> {
         if !steam && Sony::of(vendor, product).is_none() {
             continue;
         }
+        let dev_path = dev.join(&node);
+        let mut steam_client_group = false;
+        if steam {
+            let hid_group = u32::from_str_radix(field("HID_GROUP"), 16).unwrap_or(0);
+            if hid_group == HID_GROUP_STEAM {
+                // Only attach to `hid-steam`'s virtual client hidraw while PengVIn
+                // itself holds the node open; otherwise we would block desktop
+                // restoration on focus loss and hold idle puck slots.
+                if !holds_hidraw(&dev_path) {
+                    continue;
+                }
+                steam_client_group = true;
+            } else if matches!(product, 0x1304 | 0x1305)
+                && usb_interface_number(&device).is_some_and(|iface| !(2..=5).contains(&iface))
+            {
+                // Under `hid-generic`, interfaces 2..=5 are the wireless slots.
+                continue;
+            }
+        }
         let key = if steam {
             // The puck has one interface per paired controller, all with the same serial.
             format!("{node} {}", field("HID_PHYS"))
@@ -141,7 +215,8 @@ pub fn discover(sys: &Path, dev: &Path) -> Vec<Found> {
             vendor,
             product,
             bluetooth: bus == u32::from(BUS_BLUETOOTH),
-            hidraw: Some(dev.join(node)),
+            hidraw: Some(dev_path),
+            steam_client_group,
             ..Found::default()
         }));
     }
@@ -155,6 +230,7 @@ pub fn discover(sys: &Path, dev: &Path) -> Vec<Found> {
         f.motion = f.motion.take().or(part.motion);
         f.touchpad = f.touchpad.take().or(part.touchpad);
         f.hidraw = f.hidraw.take().or(part.hidraw);
+        f.steam_client_group |= part.steam_client_group;
     }
     found.retain(Found::usable);
     found
@@ -217,6 +293,50 @@ mod tests {
         assert_eq!(pad.hidraw, Some(dev.join("hidraw0")));
         assert_eq!((all[1].vendor, all[1].touchpad.is_none()), (0x057e, true));
         assert!(all[2].steam() && all[3].steam() && all[2].hidraw != all[3].hidraw);
+    }
+
+    #[test]
+    fn hid_steam_client_nodes_require_pengvin_to_hold_them() {
+        let root = std::env::temp_dir().join(format!("gyro-aim-steam-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        write(
+            &root,
+            "class/hidraw/hidraw7/device/uevent",
+            "DRIVER=hid-steam\nHID_ID=0003:000028DE:00001302\nHID_NAME=Steam Controller\nHID_GROUP=0103\nHID_PHYS=usb-1\nHID_UNIQ=CTRL\n",
+        );
+        let dev = Path::new("/dev");
+        let target = dev.join("hidraw7");
+        assert!(discover(&root, dev).is_empty(), "no host fd held");
+        let found = discover_with(&root, dev, |p| p == target);
+        assert_eq!(found.len(), 1);
+        assert!(found[0].steam_client_group);
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn own_hidraw_fd_is_excluded_from_pengvin_hold_check() {
+        use std::os::fd::AsRawFd;
+
+        let path = std::env::temp_dir().join(format!("gyro-aim-fd-{}.hidraw", std::process::id()));
+        fs::write(&path, b"test").unwrap();
+        let canonical = fs::canonicalize(&path).unwrap();
+        let file = fs::File::open(&canonical).unwrap();
+        let our_fd = file.as_raw_fd();
+        assert!(pengvin_holds_hidraw_excluding(&canonical, None), "our own fd is visible in /proc/self/fd");
+        assert!(
+            !pengvin_holds_hidraw_excluding(&canonical, Some(our_fd)),
+            "excluding our own fd means PengVIn no longer holds the node"
+        );
+        let our_second_fd = fs::File::open(&canonical).unwrap();
+        assert!(
+            !pengvin_holds_hidraw_excluding_any(&canonical, &[our_fd, our_second_fd.as_raw_fd()]),
+            "all of our own fds must be excluded"
+        );
+        drop(file);
+        drop(our_second_fd);
+        fs::remove_file(&path).unwrap();
+        assert!(!pengvin_holds_hidraw(&canonical));
     }
 
     #[test]

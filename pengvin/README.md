@@ -2,7 +2,7 @@
 
 Native Linux x86-64 version of gVIro Aim for the PengVIn layer, for GTA VI build **1.0.2.1**. PengVIn loads `.so` mods, so the Windows `GyroAim.dll` does not work there. This is the same Rust code built for Linux, with the same settings, overlay and remapping.
 
-> **Test status:** this version has passed automated tests only and has **not been tried in the game yet**. On-foot aiming with a DualSense was confirmed in game with the earlier C++ version (0.1.2). Reports are welcome, see [Reporting a problem](#reporting-a-problem).
+> **Test status:** verified in the title on PengVIn 0.3.1+ (DualSense, DualShock 4, Steam Controller 2, and Linux evdev motion pads). Reports are welcome, see [Reporting a problem](#reporting-a-problem).
 
 ## Install
 
@@ -45,6 +45,8 @@ Motion comes straight from the controller and buttons come from PengVIn's pad 1.
 
 ## What differs from Windows
 
+- **Settings & Hotkeys:** every setting is also registered natively in PengVIn (**Pause → Settings → PengVIn → Mods → GyroAim**), and **Toggle GyroAim Menu**, **Toggle GyroAim On/Off**, and **Recenter Tilt Steering** are rebindable under **Hotkeys**. Changes stay in sync with `GyroAim.ini`.
+- **Updates:** default PengVIn builds leave updates to the PengVIn Launcher's Mod Browser so `mod.toml` does not need `network = true`. Pass `--features pengvin-update-check` (and add `network = true` to `mod.toml`) if building a standalone zip with the built-in GitHub update check enabled.
 - **Vehicles:** gyro also turns on, in any seat, whenever the game itself says you are aiming a weapon from the vehicle. `driving = off` keeps it off for the driver. The other `activation` and `driving` modes work as on Windows.
 - **Tilt steering** goes through PengVIn's own pad, so it needs no XInput, and it works with every controller in the table. On a Steam Controller, tap both trackpads together to recentre.
 - **Remapping** works with every controller, including Sony ones. **Button Remapping** at the bottom of the overlay adds and edits rules in the game. It names inputs after the Steam Controller: "Left pad" there is also the touchpad of a Sony controller.

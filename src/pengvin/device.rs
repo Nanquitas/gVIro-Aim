@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 use super::evdev::{self, AbsInfo, Imu, MotionNode, Step, TouchNode};
 use super::found::{self, Found};
 use super::pad;
-use super::steam;
+use super::steam::{self, SteamClock};
 use super::sys::{self, Access, Fd, PollFd};
 use super::{stopping, with_host};
 use crate::config::{self, Settings};
@@ -25,6 +25,8 @@ const WAIT_MS: i32 = 4;
 const QUIET: Duration = Duration::from_millis(250);
 /// How often to ask a Steam Controller for motion while it sends none.
 const ASK_FOR_MOTION_EVERY: Duration = Duration::from_secs(3);
+/// How often to verify PengVIn still holds a `hid-steam` client node.
+const STEAM_HOST_CHECK_EVERY: Duration = Duration::from_millis(200);
 const GRAVITY: f32 = 9.80665;
 /// Width and height given to the Steam Controller's trackpads.
 const STEAM_PAD: u16 = 1000;
@@ -120,9 +122,104 @@ pub fn write_steam(report: &[u8]) -> bool {
     sent
 }
 
+/// Standard IEEE CRC-32 with Sony DualShock 4 Bluetooth input seed byte (`0xA1`).
+fn ds4_bt_crc32(report_without_crc: &[u8]) -> u32 {
+    let mut crc = 0xFFFF_FFFF_u32;
+    let step = |mut c: u32, byte: u8| {
+        c ^= u32::from(byte);
+        for _ in 0..8 {
+            let mask = (c & 1).wrapping_neg();
+            c = (c >> 1) ^ (0xEDB8_8320 & mask);
+        }
+        c
+    };
+    crc = step(crc, 0xA1);
+    for &b in report_without_crc {
+        crc = step(crc, b);
+    }
+    !crc
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Ds4BtPacketStatus {
+    Accept,
+    DropShortOrNoHid,
+    DropBadCrc,
+}
+
+/// Adaptive DS4 Bluetooth `0x11` validator matching `SDL_hidapi_ps4.c`: once at
+/// least 3 valid CRC packets have been seen, corrupt packets are dropped;
+/// third-party pads that never transmit a real CRC continue to work.
+#[derive(Default)]
+struct Ds4BtCrcFilter {
+    valid_packets: u16,
+    dropped: u64,
+}
+
+impl Ds4BtCrcFilter {
+    fn check(&mut self, report: &[u8]) -> Ds4BtPacketStatus {
+        if report.len() < 78 || (report[1] & 0x80) == 0 {
+            return Ds4BtPacketStatus::DropShortOrNoHid;
+        }
+        let expected = u32::from_le_bytes([report[74], report[75], report[76], report[77]]);
+        if ds4_bt_crc32(&report[..74]) == expected {
+            self.valid_packets = self.valid_packets.saturating_add(1);
+            Ds4BtPacketStatus::Accept
+        } else {
+            self.valid_packets = self.valid_packets.saturating_sub(1);
+            if self.valid_packets >= 3 {
+                self.dropped = self.dropped.saturating_add(1);
+                Ds4BtPacketStatus::DropBadCrc
+            } else {
+                Ds4BtPacketStatus::Accept
+            }
+        }
+    }
+}
+
+/// Evenly spaces timestamps across `count` reports drained in one non-blocking
+/// read burst so host-clock fallback never concentrates the entire elapsed time
+/// onto the first report and ~5 us onto the rest.
+fn batch_timestamp(prev_batch_end: Option<Instant>, now: Instant, idx: usize, count: usize) -> Instant {
+    if count <= 1 {
+        return now;
+    }
+    let Some(prev) = prev_batch_end else {
+        return now;
+    };
+    let span = now.saturating_duration_since(prev);
+    if span.is_zero() || span >= Duration::from_millis(50) {
+        return now;
+    }
+    let frac_ns = (span.as_nanos() * (idx as u128 + 1)) / (count as u128);
+    prev + Duration::from_nanos(frac_ns as u64)
+}
+
 enum Raw {
-    Sony { kind: Sony, bluetooth: bool, dongle: bool },
-    Steam { asked: Option<Instant>, last: Option<Instant> },
+    Sony {
+        kind: Sony,
+        bluetooth: bool,
+        dongle: bool,
+        crc: Ds4BtCrcFilter,
+        warned_crc_drop: bool,
+        warned_ts_fallback: bool,
+        last_short_retry: Option<Instant>,
+    },
+    Steam {
+        clock: SteamClock,
+        asked: Option<Instant>,
+        warned_ts_fallback: bool,
+        prev_imu: Option<Instant>,
+    },
+}
+
+/// Which node last fed the tracker's timing state.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+enum MotionSource {
+    #[default]
+    None,
+    Raw,
+    Evdev,
 }
 
 /// A finger as the remap rules want it: position from the top left, and which finger.
@@ -134,12 +231,21 @@ struct Device {
     motion: Option<(Fd, MotionNode)>,
     touch: Option<(Fd, TouchNode)>,
     raw: Option<(Arc<Fd>, Raw)>,
+    /// End of the last evdev/raw read burst, for even timestamp spacing.
+    batch_ends: [Option<Instant>; 3],
+    /// Last accepted raw HID motion report, for evdev suppression / fallback.
+    last_raw_motion: Option<Instant>,
+    motion_source: MotionSource,
     tracker: Tracker,
     tilt: Tilt,
     frame: TouchFrame,
     clicked: bool,
-    /// Whether this controller's touchpad can be read at all.
+    /// Whether this controller's touchpad / thumbstick touch can be read at all.
     feels_touch: bool,
+    /// Last check that PengVIn still holds a `hid-steam` client node.
+    last_steam_host_check: Option<Instant>,
+    /// Right thumbstick capacitive touch (Steam Controller).
+    steam_touched: bool,
     /// Steam Controller buttons the game's pad has no room for.
     buttons: u32,
     fingers: [Finger; 2],
@@ -190,7 +296,25 @@ impl Device {
         let (mut motion, mut touch, mut raw) = (None, None, None);
         if found.steam() {
             let fd = open(found.hidraw.as_ref(), Access::Both, problems)?;
-            raw = Some((Arc::new(fd), Raw::Steam { asked: None, last: None }));
+            if found.steam_client_group
+                && !found.hidraw.as_deref().is_some_and(|path| {
+                    // Exclude our own fd; only PengVIn holding the node keeps it attached.
+                    found::pengvin_holds_hidraw_excluding(path, Some(fd.raw()))
+                })
+            {
+                // PengVIn dropped the `hid-steam` client node between discovery
+                // and open; releasing our fd lets hid-steam restore desktop mode.
+                return None;
+            }
+            raw = Some((
+                Arc::new(fd),
+                Raw::Steam {
+                    clock: SteamClock::default(),
+                    asked: None,
+                    warned_ts_fallback: false,
+                    prev_imu: None,
+                },
+            ));
         } else {
             motion = open(found.motion.as_ref(), Access::Read, problems).and_then(|fd| {
                 let node = motion_axes(&fd).and_then(|axes| MotionNode::new(found.vendor, axes));
@@ -203,31 +327,47 @@ impl Device {
                 let (x, y) = (abs_info(&fd, evdev::ABS_MT_POSITION_X)?, abs_info(&fd, evdev::ABS_MT_POSITION_Y)?);
                 Some((fd, TouchNode::new(x, y)))
             });
-            // The kernel's nodes are enough when both open; the raw reports hold both too.
+            // Sony hidraw is opened read-only (`O_RDONLY`); raw reports are
+            // preferred when streaming, with the kernel's evdev nodes kept as a
+            // fallback when `/dev/hidraw*` is unavailable or silent.
             if let Some(kind) = found.sony()
-                && (motion.is_none() || touch.is_none())
-                && let Some(fd) = open(found.hidraw.as_ref(), Access::Both, problems)
+                && let Some(fd) = open(found.hidraw.as_ref(), Access::Read, problems)
             {
                 let dongle = found.product == 0x0ba0;
                 let id = if kind == Sony::DualShock4 && found.bluetooth { 0x05 } else { kind.full_reports_feature() };
                 if let Some(data) = feature(&fd, id) {
                     calibration = ImuCalibration::from_feature(kind, &data, found.bluetooth, dongle);
                 }
-                raw = Some((Arc::new(fd), Raw::Sony { kind, bluetooth: found.bluetooth, dongle }));
+                raw = Some((
+                    Arc::new(fd),
+                    Raw::Sony {
+                        kind,
+                        bluetooth: found.bluetooth,
+                        dongle,
+                        crc: Ds4BtCrcFilter::default(),
+                        warned_crc_drop: false,
+                        warned_ts_fallback: false,
+                        last_short_retry: None,
+                    },
+                ));
                 problems.clear();
-                (motion, touch) = (None, None);
             }
         }
         if motion.is_none() && raw.is_none() {
             return None;
         }
         Some(Self {
-            feels_touch: touch.is_some() || matches!(raw, Some((_, Raw::Sony { .. }))),
+            feels_touch: touch.is_some() || matches!(raw, Some((_, Raw::Sony { .. } | Raw::Steam { .. }))),
+            steam_touched: false,
             found,
             id,
             motion,
             touch,
             raw,
+            batch_ends: [None; 3],
+            last_raw_motion: None,
+            motion_source: MotionSource::None,
+            last_steam_host_check: None,
             tracker: Tracker::new(calibration, settings),
             tilt: Tilt::from_settings(settings),
             frame: NO_TOUCH,
@@ -254,25 +394,60 @@ impl Device {
             .flatten()
     }
 
-    /// Reads everything that has arrived.
-    fn pump(&mut self, aim: (f32, bool), now: Instant) {
-        self.pump_touch();
-        self.pump_motion(aim, now);
-        self.pump_raw(aim, now);
+    /// Whether raw HID has delivered motion recently enough to own the pipeline.
+    fn raw_streaming(&self, now: Instant) -> bool {
+        self.last_raw_motion.is_some_and(|t| now.saturating_duration_since(t) < QUIET)
     }
 
-    fn pump_touch(&mut self) {
+    /// Resets sensor timing when switching between hidraw and evdev so their
+    /// incompatible clocks and hardware ticks are never interleaved.
+    fn begin_motion(&mut self, source: MotionSource) {
+        if self.motion_source != source {
+            self.tracker.reset_timing();
+            self.motion_source = source;
+        }
+    }
+
+    /// Drains kernel events without feeding them while raw HID owns motion.
+    fn drain_evdev(&mut self) {
+        let mut buf = [0u8; evdev::EVENT_SIZE * 64];
+        if let Some((fd, _)) = self.motion.as_ref() {
+            let ok = drain_evdev_fd(fd, &mut buf);
+            self.gone |= !ok;
+        }
+        if let Some((fd, _)) = self.touch.as_ref() {
+            let ok = drain_evdev_fd(fd, &mut buf);
+            self.gone |= !ok;
+        }
+    }
+
+    /// Reads everything that has arrived. Raw HID wins while it streams; the
+    /// kernel's evdev nodes are drained (discarded) then, and only fed after raw
+    /// has been silent past the grace window.
+    fn pump(&mut self, aim: (f32, bool), now: Instant) {
+        self.pump_raw(aim, now);
+        if self.raw_streaming(now) {
+            self.drain_evdev();
+        } else {
+            self.pump_touch(now);
+            self.pump_motion(aim, now);
+        }
+    }
+
+    fn pump_touch(&mut self, now: Instant) {
         let Some((fd, mut node)) = self.touch.take() else {
             return;
         };
         let height = f32::from(node.height());
-        self.gone |= !read_all(&fd, &mut [0; evdev::EVENT_SIZE * 64], |bytes| {
+        let mut prev = self.batch_ends[0];
+        self.gone |= !read_all(&fd, &mut [0; evdev::EVENT_SIZE * 64], &mut prev, now, |bytes, _| {
             for event in evdev::events(bytes) {
                 if let Step::Ready(frame) = node.feed(event) {
                     self.touched(frame, height, node.clicked());
                 }
             }
         });
+        self.batch_ends[0] = prev;
         self.touch = Some((fd, node));
     }
 
@@ -289,25 +464,58 @@ impl Device {
         let Some((fd, mut node)) = self.motion.take() else {
             return;
         };
-        self.gone |= !read_all(&fd, &mut [0; evdev::EVENT_SIZE * 64], |bytes| {
-            for event in evdev::events(bytes) {
-                match node.feed(event) {
-                    Step::Ready(imu) => self.sample(imu, aim, now),
-                    Step::Lost => {
-                        if let Some(axes) = motion_axes(&fd) {
-                            node.resync(axes);
-                        }
-                    }
-                    Step::None => {}
+        let mut prev = self.batch_ends[1];
+        let Some(reports) = read_reports(&fd, &mut [0; evdev::EVENT_SIZE * 64]) else {
+            self.gone = true;
+            self.motion = Some((fd, node));
+            return;
+        };
+        let mut events = Vec::new();
+        for report in &reports {
+            events.extend(evdev::events(report));
+        }
+        let newest_at = events.iter().map(|e| e.at_us).max().unwrap_or(0);
+        let mut samples: Vec<(Imu, Instant)> = Vec::new();
+        for event in events {
+            match node.feed(event) {
+                Step::Ready(imu) => {
+                    // Space timestamps per completed SYN_REPORT sample, not per
+                    // read(): hid-nintendo packs 3 IMU samples into one read().
+                    let at = if newest_at > 0 && newest_at >= event.at_us {
+                        let lag_us = newest_at - event.at_us;
+                        if lag_us < 50_000 { now.checked_sub(Duration::from_micros(lag_us)).unwrap_or(now) } else { now }
+                    } else {
+                        now
+                    };
+                    samples.push((imu, at));
                 }
+                Step::Lost => {
+                    if let Some(axes) = motion_axes(&fd) {
+                        node.resync(axes);
+                    }
+                }
+                Step::None => {}
             }
-        });
+        }
+        let count = samples.len();
+        if count > 0 {
+            let kernel_clock = samples.iter().any(|(_, at)| *at != now);
+            let mut last = prev.unwrap_or(samples[0].1);
+            for (idx, (imu, at)) in samples.into_iter().enumerate() {
+                let sample_now = if kernel_clock { at.max(last) } else { batch_timestamp(prev, now, idx, count) };
+                last = sample_now;
+                self.begin_motion(MotionSource::Evdev);
+                self.sample(imu, aim, sample_now);
+            }
+            prev = Some(now);
+        }
+        self.batch_ends[1] = prev;
         self.motion = Some((fd, node));
     }
 
     fn sample(&mut self, imu: Imu, (l2, r3): (f32, bool), now: Instant) {
-        // Without a touchpad to feel, "only while touching" would switch aiming off for good.
-        let touched = !self.feels_touch || self.frame.points.iter().any(Option::is_some);
+        // Without a touch sensor to feel, "only while touching" would switch aiming off for good.
+        let touched = !self.feels_touch || self.steam_touched || self.frame.points.iter().any(Option::is_some);
         let motion = self.tracker.sample_sdl_with_context(
             imu.gyro_dps.map(f32::to_radians),
             Some(imu.accel_g.map(|g| g * GRAVITY)),
@@ -331,24 +539,87 @@ impl Device {
         record(self.id, self.found.vendor, || self.name(), motion, now);
     }
 
-    fn pump_raw(&mut self, aim: (f32, bool), now: Instant) {
+    /// Returns `true` when this device produced at least one accepted motion report.
+    fn pump_raw(&mut self, aim: (f32, bool), now: Instant) -> bool {
         let Some((fd, mut raw)) = self.raw.take() else {
-            return;
+            return false;
         };
-        // One read gives one report.
-        self.gone |= !read_all(&fd, &mut [0; 256], |report| match &mut raw {
-            Raw::Sony { kind, bluetooth, dongle } => self.sony_report(*kind, *bluetooth, *dongle, report, aim, now),
-            Raw::Steam { asked, last } => {
+        let mut prev = self.batch_ends[2];
+        let mut active = false;
+        self.gone |= !read_all(&fd, &mut [0; 256], &mut prev, now, |report, sample_now| match &mut raw {
+            Raw::Sony {
+                kind,
+                bluetooth,
+                dongle,
+                crc,
+                warned_crc_drop,
+                warned_ts_fallback,
+                last_short_retry,
+            } => {
+                if *dongle && report.len() >= 64 && report[0] == 0x01 && report[31] & 0x04 != 0 {
+                    return; // the adapter is on, but no controller is connected to it
+                }
+                // Retry switching Bluetooth pads to full sensor reports if they still send short 0x01.
+                if *bluetooth && report.first() == Some(&0x01) {
+                    if last_short_retry.is_none_or(|t| sample_now.saturating_duration_since(t) >= Duration::from_secs(2))
+                    {
+                        *last_short_retry = Some(sample_now);
+                        let id = if *kind == Sony::DualShock4 { 0x05 } else { kind.full_reports_feature() };
+                        let mut data = [0u8; 64];
+                        data[0] = id;
+                        // SAFETY: the request says how long `data` is.
+                        let _ = unsafe { fd.ioctl(sys::ioc(3, b'H', HIDIOCGFEATURE, data.len()), &mut data) };
+                        self.tracker.reset_timing();
+                    }
+                    return;
+                }
+                if *kind == Sony::DualShock4 && *bluetooth && report.first() == Some(&0x11) {
+                    match crc.check(report) {
+                        Ds4BtPacketStatus::Accept => {}
+                        Ds4BtPacketStatus::DropBadCrc => {
+                            if !*warned_crc_drop && crc.dropped > 0 {
+                                *warned_crc_drop = true;
+                                tracing::warn!(
+                                    pad = %self.name(),
+                                    dropped = crc.dropped,
+                                    "GyroAim dropped corrupt DualShock 4 Bluetooth reports (CRC-32 mismatch)"
+                                );
+                            }
+                            return;
+                        }
+                        Ds4BtPacketStatus::DropShortOrNoHid => return,
+                    }
+                }
+                if self.sony_report(*kind, *bluetooth, report, aim, sample_now) {
+                    active = true;
+                }
+                if !*warned_ts_fallback
+                    && let Some(warn) = self.tracker.take_ts_fallback_warning()
+                {
+                    *warned_ts_fallback = true;
+                    tracing::warn!(pad = %self.name(), "{warn}");
+                }
+            }
+            Raw::Steam { clock, asked, warned_ts_fallback, prev_imu } => {
                 let Some(r) = steam::parse(report) else {
                     return;
                 };
                 self.steam_report(&r);
                 if let Some((gyro_dps, accel_g)) = r.imu {
-                    let dt_s = last.map_or(0.0, |t| now.saturating_duration_since(t).as_secs_f32());
-                    *last = Some(now);
-                    self.sample(Imu { gyro_dps, accel_g, sensor_ns: 0, dt_s }, aim, now);
-                } else if asked.is_none_or(|t| now.saturating_duration_since(t) >= ASK_FOR_MOTION_EVERY) {
-                    *asked = Some(now);
+                    let sensor_ns = r.ts.map_or(0, |ts| clock.advance(ts));
+                    let dt_s = steam_dt_s(clock.delta(), prev_imu.map(|t| sample_now.saturating_duration_since(t)));
+                    *prev_imu = Some(sample_now);
+                    active = true;
+                    self.begin_motion(MotionSource::Raw);
+                    self.sample(Imu { gyro_dps, accel_g, sensor_ns, dt_s }, aim, sample_now);
+                    if !*warned_ts_fallback
+                        && let Some(warn) = self.tracker.take_ts_fallback_warning()
+                    {
+                        *warned_ts_fallback = true;
+                        tracing::warn!(pad = %self.name(), "{warn}");
+                    }
+                } else if asked.is_none_or(|t| sample_now.saturating_duration_since(t) >= ASK_FOR_MOTION_EVERY) {
+                    *asked = Some(sample_now);
                     let mut data = [0u8; 64];
                     data[..steam::ENABLE_IMU.len()].copy_from_slice(&steam::ENABLE_IMU);
                     // SAFETY: the request says how long `data` is.
@@ -356,28 +627,38 @@ impl Device {
                 }
             }
         });
+        self.batch_ends[2] = prev;
         self.raw = Some((fd, raw));
+        if active {
+            self.last_raw_motion = Some(now);
+        }
+        active
     }
 
-    fn sony_report(&mut self, kind: Sony, bluetooth: bool, dongle: bool, report: &[u8], (l2, r3): (f32, bool), now: Instant) {
-        if dongle && report.len() >= 64 && report[0] == 0x01 && report[31] & 0x04 != 0 {
-            return; // the adapter is on, but no controller is connected to it
-        }
+    /// Returns `true` when this report fed motion into the tracker.
+    fn sony_report(&mut self, kind: Sony, bluetooth: bool, report: &[u8], (l2, r3): (f32, bool), now: Instant) -> bool {
         let (touch, clicked) = touchpad::parse_report(kind, report, bluetooth);
         if let Some(frame) = touch.as_slice().last() {
             self.touched(*frame, if kind == Sony::DualSense { 1080.0 } else { 943.0 }, clicked);
         }
         self.clicked = clicked;
+        if gyro::has_sony_sensor_layout(kind, report, bluetooth) {
+            self.begin_motion(MotionSource::Raw);
+        }
         let (motion, imu) =
             self.tracker.sample_sony_full(kind, report, bluetooth, l2, r3, self.frame.points.iter().any(Option::is_some), now);
         if let Some((gyro_dps, accel_g, dt_s)) = imu {
             self.steer(gyro_dps, accel_g, dt_s, now);
             self.record(motion, now);
+            true
+        } else {
+            false
         }
     }
 
     fn steam_report(&mut self, r: &steam::Report) {
         self.seen = Some(Instant::now());
+        self.steam_touched = r.touched;
         self.buttons = r.buttons;
         for (finger, pad) in self.fingers.iter_mut().zip(r.pads) {
             *finger = pad.map(|at| (at, 0));
@@ -391,17 +672,66 @@ impl Device {
     }
 }
 
-/// Hands everything waiting in `fd` to `each`; `false` once the device is gone.
-fn read_all(fd: &Fd, buf: &mut [u8], mut each: impl FnMut(&[u8])) -> bool {
-    // Bounded, so one very busy device can't keep the thread to itself.
+/// Reads everything waiting in `fd`, bounded so one busy device can't keep the
+/// thread to itself; `None` once the device is gone.
+fn read_reports(fd: &Fd, buf: &mut [u8]) -> Option<Vec<Vec<u8>>> {
+    let mut reports: Vec<Vec<u8>> = Vec::new();
     for _ in 0..64 {
         match fd.read(buf) {
-            Ok(0) => return false,
-            Ok(n) => each(&buf[..n]),
-            Err(err) => return sys::would_block(&err),
+            Ok(0) if reports.is_empty() => return None,
+            Ok(0) => break,
+            Ok(n) => reports.push(buf[..n].to_vec()),
+            Err(err) if !sys::would_block(&err) => {
+                if reports.is_empty() {
+                    return None;
+                }
+                break;
+            }
+            Err(_) => break,
         }
     }
+    Some(reports)
+}
+
+/// Hands everything waiting in `fd` to `each`, spacing timestamps evenly across
+/// the batch; `false` once the device is gone.
+fn read_all(
+    fd: &Fd,
+    buf: &mut [u8],
+    prev_batch_end: &mut Option<Instant>,
+    now: Instant,
+    mut each: impl FnMut(&[u8], Instant),
+) -> bool {
+    let Some(reports) = read_reports(fd, buf) else {
+        return false;
+    };
+    let count = reports.len();
+    if count == 0 {
+        return true;
+    }
+    for (idx, report) in reports.iter().enumerate() {
+        each(report, batch_timestamp(*prev_batch_end, now, idx, count));
+    }
+    *prev_batch_end = Some(now);
     true
+}
+
+/// Discards everything waiting in `fd`; `false` once the device is gone.
+fn drain_evdev_fd(fd: &Fd, buf: &mut [u8]) -> bool {
+    loop {
+        match fd.read(buf) {
+            Ok(0) => return false,
+            Ok(_) => {}
+            Err(err) if sys::would_block(&err) => return true,
+            Err(_) => return false,
+        }
+    }
+}
+
+/// Per-report interval for Steam Controller tilt fusion, from the hardware
+/// clock when available and clamped like Sony's sensor deltas.
+fn steam_dt_s(hw: Option<Duration>, host: Option<Duration>) -> f32 {
+    hw.or(host).unwrap_or_default().min(gyro::MAX_STEP).as_secs_f32()
 }
 
 fn forget(device: &Device) {
@@ -424,7 +754,20 @@ struct Loop {
 }
 
 impl Loop {
+    /// Drops departing devices' `STEAM_OUT` clones before `/proc/self/fd` is
+    /// scanned for `hid-steam` client nodes.
+    fn sync_steam_out(&self) {
+        *STEAM_OUT.lock().unwrap_or_else(PoisonError::into_inner) = self
+            .devices
+            .iter()
+            .filter(|d| d.found.steam() && d.seen.is_some())
+            .filter_map(|d| d.raw.as_ref().map(|r| r.0.clone()))
+            .collect();
+    }
+
     fn rescan(&mut self) {
+        self.devices.retain(|d| !d.gone);
+        self.sync_steam_out();
         let all = found::discover(Path::new("/sys"), Path::new("/dev"));
         self.devices.retain(|d| {
             let keep = !d.gone && all.contains(&d.found);
@@ -462,12 +805,27 @@ impl Loop {
             self.steam_seen = true;
             remap::steam_controller_connected();
         }
-        *STEAM_OUT.lock().unwrap_or_else(PoisonError::into_inner) = self
-            .devices
-            .iter()
-            .filter(|d| d.found.steam() && d.seen.is_some())
-            .filter_map(|d| d.raw.as_ref().map(|r| r.0.clone()))
-            .collect();
+        self.sync_steam_out();
+    }
+
+    /// Detaches `hid-steam` virtual client nodes once PengVIn lets go of them,
+    /// excluding every fd GyroAim holds (device nodes and `STEAM_OUT` clones).
+    fn check_steam_host_fds(&mut self, now: Instant) {
+        let mut ours: Vec<i32> = self.devices.iter().flat_map(Device::fds).collect();
+        ours.extend(STEAM_OUT.lock().unwrap_or_else(PoisonError::into_inner).iter().map(|fd| fd.raw()));
+        for d in &mut self.devices {
+            if !d.found.steam_client_group
+                || d.last_steam_host_check.is_some_and(|t| now.saturating_duration_since(t) < STEAM_HOST_CHECK_EVERY)
+            {
+                continue;
+            }
+            d.last_steam_host_check = Some(now);
+            if let Some(path) = d.found.hidraw.as_deref()
+                && !found::pengvin_holds_hidraw_excluding_any(path, &ours)
+            {
+                d.gone = true;
+            }
+        }
     }
 
     fn apply_settings(&mut self) {
@@ -504,7 +862,7 @@ impl Loop {
         }
         if self.last_input != (buttons, touch) {
             self.last_input = (buttons, touch);
-            tracing::info!(
+            tracing::debug!(
                 buttons = %remap::describe_bits(buttons),
                 touch = %remap::describe_bits(touch),
                 "GyroAim input changed (btnN / touchN names for GyroRemap.ini)"
@@ -536,6 +894,7 @@ impl Loop {
         let now = Instant::now();
         let held = pad::read();
         let aim = held.map_or((0.0, false), |h| h.aim(gyro::game_ctx()));
+        self.check_steam_host_fds(now);
         for d in &mut self.devices {
             d.pump(aim, now);
             d.gone |= d.fds().any(|fd| gone.contains(&fd));
@@ -546,6 +905,7 @@ impl Loop {
             }
             !d.gone
         });
+        self.sync_steam_out();
         if now.saturating_duration_since(*last_step) >= STEP_EVERY {
             *last_step = now;
             self.step(held, now);
@@ -603,5 +963,216 @@ mod tests {
         slots[1].last = now - Duration::from_secs(1);
         assert_eq!(active(&slots, 2, now), Some(0), "a silent pad is never chosen");
         assert_eq!(active(&[], 2, now), None);
+    }
+
+    #[test]
+    fn ds4_bt_crc_filter_drops_corrupt_packets_after_valid_stream_and_allows_clones() {
+        let make_pkt = |seq: u8, valid_crc: bool| {
+            let mut pkt = [0u8; 78];
+            pkt[0] = 0x11;
+            pkt[1] = 0x80;
+            pkt[3] = seq;
+            let crc = ds4_bt_crc32(&pkt[..74]);
+            let stored = if valid_crc { crc } else { crc ^ 0xDEAD_BEEF };
+            pkt[74..78].copy_from_slice(&stored.to_le_bytes());
+            pkt
+        };
+        // Genuine / CRC-capable pad: after >=3 valid packets, corrupt packet is dropped.
+        let mut f = Ds4BtCrcFilter::default();
+        for seq in 1..=4 {
+            assert_eq!(f.check(&make_pkt(seq, true)), Ds4BtPacketStatus::Accept);
+        }
+        assert_eq!(f.check(&make_pkt(5, false)), Ds4BtPacketStatus::DropBadCrc);
+        assert_eq!(f.dropped, 1);
+
+        // Clone that never computes real CRCs still passes as long as HID flag bit is set.
+        let mut clone_f = Ds4BtCrcFilter::default();
+        for seq in 1..=8 {
+            assert_eq!(clone_f.check(&make_pkt(seq, false)), Ds4BtPacketStatus::Accept);
+        }
+        assert_eq!(clone_f.dropped, 0);
+
+        // Short / non-HID Bluetooth packets are ignored.
+        let mut short = [0u8; 78];
+        short[0] = 0x11;
+        short[1] = 0x00;
+        assert_eq!(f.check(&short), Ds4BtPacketStatus::DropShortOrNoHid);
+        assert_eq!(f.check(&short[..40]), Ds4BtPacketStatus::DropShortOrNoHid);
+    }
+
+    #[test]
+    fn batch_timestamp_interpolates_evenly() {
+        let t0 = Instant::now();
+        let t1 = t0 + Duration::from_millis(8);
+        assert_eq!(batch_timestamp(Some(t0), t1, 0, 4), t0 + Duration::from_millis(2));
+        assert_eq!(batch_timestamp(Some(t0), t1, 1, 4), t0 + Duration::from_millis(4));
+        assert_eq!(batch_timestamp(Some(t0), t1, 2, 4), t0 + Duration::from_millis(6));
+        assert_eq!(batch_timestamp(Some(t0), t1, 3, 4), t1);
+        assert_eq!(batch_timestamp(None, t1, 0, 4), t1);
+        assert_eq!(batch_timestamp(Some(t0), t0 + Duration::from_secs(1), 0, 4), t0 + Duration::from_secs(1));
+    }
+
+    #[cfg(target_os = "linux")]
+    fn test_device() -> Device {
+        Device {
+            found: Found::default(),
+            id: 1,
+            motion: None,
+            touch: None,
+            raw: None,
+            batch_ends: [None; 3],
+            last_raw_motion: None,
+            motion_source: MotionSource::None,
+            last_steam_host_check: None,
+            tracker: Tracker::new(ImuCalibration::default(), Settings::default()),
+            tilt: Tilt::from_settings(Settings::default()),
+            frame: NO_TOUCH,
+            clicked: false,
+            feels_touch: true,
+            steam_touched: false,
+            buttons: 0,
+            fingers: [None; 2],
+            seen: None,
+            gone: false,
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    fn evdev_bytes(at_us: u64, value: i32) -> Vec<u8> {
+        let mut bytes = Vec::with_capacity(evdev::EVENT_SIZE * 2);
+        for (kind, code, val, ts) in [(3u16, 5u16, value, at_us), (0u16, 0u16, 0, at_us + 4000)] {
+            bytes.extend(0u64.to_le_bytes());
+            bytes.extend(ts.to_le_bytes());
+            bytes.extend(kind.to_le_bytes());
+            bytes.extend(code.to_le_bytes());
+            bytes.extend(val.to_le_bytes());
+        }
+        bytes
+    }
+
+    #[cfg(target_os = "linux")]
+    fn motion_node() -> MotionNode {
+        let axes = std::array::from_fn(|i| AbsInfo { resolution: if i < 3 { 8192 } else { 1024 }, ..AbsInfo::default() });
+        MotionNode::new(0x054c, axes).unwrap()
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn raw_active_suppresses_evdev_and_silent_raw_falls_back_with_timing_reset() {
+        let path = std::env::temp_dir().join(format!("gyro-aim-evdev-{}.bin", std::process::id()));
+        let now = Instant::now();
+
+        let mut d = test_device();
+        d.last_raw_motion = Some(now);
+        d.motion_source = MotionSource::Raw;
+        assert!(d.raw_streaming(now + QUIET - Duration::from_millis(1)));
+        assert!(!d.raw_streaming(now + QUIET));
+
+        // While raw HID is streaming, unread evdev events are drained and never
+        // fed into the shared tracker (which would double-integrate motion).
+        std::fs::write(&path, evdev_bytes(1000, 90 * 1024)).unwrap();
+        d.motion = Some((Fd::open(&path, Access::Read).unwrap(), motion_node()));
+        d.pump((0.0, false), now);
+        assert!(!d.tracker.timing_initialized(), "evdev must be discarded");
+        assert_eq!(d.motion_source, MotionSource::Raw);
+        let mut buf = [0u8; evdev::EVENT_SIZE * 4];
+        assert_eq!(d.motion.as_ref().unwrap().0.read(&mut buf).unwrap(), 0, "evdev must be drained while raw is active");
+
+        // After raw goes silent past the grace window, evdev takes over and the
+        // tracker's sensor timing is reset before its first sample.
+        d.gone = false;
+        d.last_raw_motion = Some(now - QUIET - Duration::from_millis(1));
+        d.motion = Some((Fd::open(&path, Access::Read).unwrap(), motion_node()));
+        d.pump((0.0, false), now);
+        assert!(d.tracker.timing_initialized(), "evdev fallback must feed motion");
+        assert_eq!(d.motion_source, MotionSource::Evdev);
+        std::fs::remove_file(&path).unwrap();
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn sync_steam_out_drops_departing_client_handles() {
+        let path = std::env::temp_dir().join(format!("gyro-aim-steam-out-{}.bin", std::process::id()));
+        std::fs::write(&path, b"steam").unwrap();
+        let fd1 = Arc::new(Fd::open(&path, Access::Read).unwrap());
+        let fd2 = Arc::new(Fd::open(&path, Access::Read).unwrap());
+        let now = Instant::now();
+        let mut state = Loop::default();
+        for (id, fd) in [(1, fd1.clone()), (2, fd2.clone())] {
+            let mut d = test_device();
+            d.id = id;
+            d.found = Found {
+                vendor: 0x28de,
+                product: 0x1302,
+                hidraw: Some(path.clone()),
+                steam_client_group: true,
+                ..Found::default()
+            };
+            d.raw = Some((
+                fd,
+                Raw::Steam { clock: SteamClock::default(), asked: None, warned_ts_fallback: false, prev_imu: None },
+            ));
+            d.seen = Some(now);
+            state.devices.push(d);
+        }
+        state.sync_steam_out();
+        assert_eq!(STEAM_OUT.lock().unwrap().len(), 2);
+        assert_eq!(Arc::strong_count(&fd1), 3);
+
+        state.devices[0].gone = true;
+        state.devices.retain(|d| !d.gone);
+        state.sync_steam_out();
+        assert_eq!(STEAM_OUT.lock().unwrap().len(), 1);
+        assert_eq!(Arc::strong_count(&fd1), 1, "the departing device's STEAM_OUT clone must be dropped before rescan");
+        STEAM_OUT.lock().unwrap().clear();
+        std::fs::remove_file(&path).unwrap();
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn steam_client_node_detaches_when_only_our_own_fd_remains() {
+        let path = std::env::temp_dir().join(format!("gyro-aim-steam-detach-{}.hidraw", std::process::id()));
+        std::fs::write(&path, b"steam").unwrap();
+        let canonical = std::fs::canonicalize(&path).unwrap();
+        let host_fd = Fd::open(&canonical, Access::Read).unwrap();
+        let our_fd = Arc::new(Fd::open(&canonical, Access::Read).unwrap());
+        let now = Instant::now();
+        let mut state = Loop::default();
+        let mut d = test_device();
+        d.found = Found {
+            vendor: 0x28de,
+            product: 0x1302,
+            hidraw: Some(canonical.clone()),
+            steam_client_group: true,
+            ..Found::default()
+        };
+        d.raw = Some((
+            our_fd.clone(),
+            Raw::Steam { clock: SteamClock::default(), asked: None, warned_ts_fallback: false, prev_imu: None },
+        ));
+        state.devices.push(d);
+        state.sync_steam_out();
+
+        // With PengVIn's fd still open, the client node stays attached.
+        state.check_steam_host_fds(now);
+        assert!(!state.devices[0].gone, "host still holds the node");
+
+        // Once PengVIn closes its fd, only our device and STEAM_OUT fds remain;
+        // excluding all of them must detach the node.
+        drop(host_fd);
+        state.check_steam_host_fds(now + STEAM_HOST_CHECK_EVERY);
+        assert!(state.devices[0].gone, "PengVIn dropped the client node");
+        state.devices.retain(|d| !d.gone);
+        state.sync_steam_out();
+        assert_eq!(Arc::strong_count(&our_fd), 1);
+        std::fs::remove_file(&canonical).unwrap();
+    }
+
+    #[test]
+    fn steam_tilt_dt_uses_hardware_or_host_and_stays_clamped() {
+        assert_eq!(steam_dt_s(Some(Duration::from_millis(4)), Some(Duration::from_millis(8))), 0.004);
+        assert_eq!(steam_dt_s(None, Some(Duration::from_millis(8))), 0.008);
+        assert_eq!(steam_dt_s(Some(Duration::from_millis(200)), None), gyro::MAX_STEP.as_secs_f32());
+        assert_eq!(steam_dt_s(None, None), 0.0);
     }
 }
