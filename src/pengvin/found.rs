@@ -128,6 +128,13 @@ fn usb_interface_number(hid_dev: &Path) -> Option<u16> {
     None
 }
 
+/// The HID group in a device's `MODALIAS` (`hid:b0003g0103v000028DEp00001302`),
+/// the only place the kernel's `uevent` gives it.
+fn hid_group(modalias: &str) -> Option<u32> {
+    let (_, rest) = modalias.strip_prefix("hid:b")?.split_once('g')?;
+    u32::from_str_radix(rest.get(..4)?, 16).ok()
+}
+
 /// Every controller with a motion sensor, given the `/sys` and `/dev` folders.
 pub fn discover(sys: &Path, dev: &Path) -> Vec<Found> {
     discover_with(sys, dev, pengvin_holds_hidraw)
@@ -186,8 +193,7 @@ pub fn discover_with(sys: &Path, dev: &Path, holds_hidraw: impl Fn(&Path) -> boo
         let dev_path = dev.join(&node);
         let mut steam_client_group = false;
         if steam {
-            let hid_group = u32::from_str_radix(field("HID_GROUP"), 16).unwrap_or(0);
-            if hid_group == HID_GROUP_STEAM {
+            if hid_group(field("MODALIAS")) == Some(HID_GROUP_STEAM) {
                 // Only attach to `hid-steam`'s virtual client hidraw while PengVIn
                 // itself holds the node open; otherwise we would block desktop
                 // restoration on focus loss and hold idle puck slots.
@@ -302,7 +308,7 @@ mod tests {
         write(
             &root,
             "class/hidraw/hidraw7/device/uevent",
-            "DRIVER=hid-steam\nHID_ID=0003:000028DE:00001302\nHID_NAME=Steam Controller\nHID_GROUP=0103\nHID_PHYS=usb-1\nHID_UNIQ=CTRL\n",
+            "DRIVER=hid-steam\nHID_ID=0003:000028DE:00001302\nHID_NAME=Steam Controller\nHID_PHYS=usb-1\nHID_UNIQ=CTRL\nMODALIAS=hid:b0003g0103v000028DEp00001302\n",
         );
         let dev = Path::new("/dev");
         let target = dev.join("hidraw7");
@@ -311,6 +317,14 @@ mod tests {
         assert_eq!(found.len(), 1);
         assert!(found[0].steam_client_group);
         fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn the_hid_group_comes_from_the_modalias() {
+        assert_eq!(hid_group("hid:b0003g0103v000028DEp00001302"), Some(HID_GROUP_STEAM));
+        assert_eq!(hid_group("hid:b0003g0001v000028DEp00001302"), Some(1));
+        assert_eq!(hid_group("hid:b0003g01"), None);
+        assert_eq!(hid_group(""), None);
     }
 
     #[cfg(target_os = "linux")]

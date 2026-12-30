@@ -87,7 +87,8 @@ fn register_actions(host: &Host, settings: &config::Settings) {
     let Some(actions) = host.actions else {
         return;
     };
-    let key = abi::KeyChord::key(settings.menu_vk.unwrap_or(config::DEFAULT_MENU_VK) as u8);
+    // `menu_key = none` leaves the overlay without a key; the player can still bind one in PengVIn.
+    let key = settings.menu_vk.map_or(abi::KeyChord::UNBOUND, |vk| abi::KeyChord::key(vk as u8));
     let pad = abi::PadChord::new(abi::PAD_RIGHT_SHOULDER | abi::PAD_DOWN);
     let mut ok = actions
         .register(&abi::ActionDesc {
@@ -125,6 +126,13 @@ fn handle_actions() {
     let actions = std::mem::take(&mut *ACTIONS.lock().unwrap_or_else(PoisonError::into_inner));
     for action in actions {
         match action {
+            // Our controller thread drives the overlay. Opened before that runs, it would
+            // keep all input from the game without reacting to any.
+            Action::ToggleOverlay if !STARTED.load(Ordering::Acquire) => {
+                with_host(|h| {
+                    h.toast.map(|toast| unsafe { toast(h.ctx, abi::Utf8::new("GyroAim: the menu opens once you are in the game"), 1800) })
+                });
+            }
             Action::ToggleOverlay => menu::toggle(),
             Action::ToggleEnabled => {
                 let mut s = config::current();
@@ -378,6 +386,8 @@ unsafe extern "C" fn shutdown(_user: usize) {
         for thread in threads {
             let _ = thread.join();
         }
+        // The threads are gone; loading the mod again starts new ones.
+        STARTED.store(false, Ordering::Release);
         HOST_ACTIONS.store(false, Ordering::Release);
         ACTIONS.lock().unwrap_or_else(PoisonError::into_inner).clear();
         config::clear_host_binding();
@@ -607,8 +617,9 @@ unsafe fn enter(raw: *const c_void, callbacks: *mut Callbacks) -> bool {
         return refuse(why);
     }
     let settings_ini = ini_path(&host, "GyroAim.ini");
+    let first_start = !settings_ini.exists();
     let _ = config::Settings::load(&settings_ini);
-    let settings = config::register_pengvin(&host);
+    let settings = config::register_pengvin(&host, first_start);
     register_actions(&host, &settings);
     let remap_ini = ini_path(&host, "GyroRemap.ini");
     remap::load(&remap_ini);

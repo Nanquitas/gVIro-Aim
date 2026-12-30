@@ -625,10 +625,7 @@ fn the_mod_works_from_loading_to_shutdown() {
     let step = || unsafe { callbacks.tick.unwrap()(0, 1, 0.016, false) };
     fire_action("toggle_overlay");
     step();
-    assert!(menu::is_open());
-    fire_action("toggle_overlay");
-    step();
-    assert!(!menu::is_open());
+    assert!(!menu::is_open(), "nothing drives the overlay before the player is in the game");
     set_user_config("sensitivity_x", ConfigVal::Int(175));
     assert!((config::current().gain_x - 1.75).abs() < 1e-5);
     assert_eq!(config_val("sensitivity_x"), Some(ConfigVal::Int(175)));
@@ -890,6 +887,22 @@ fn migrates_saved_pengvin_settings_into_gyroaim_ini() {
     assert!((migrated.sniper_gain_x - 0.45).abs() < 1e-5);
     assert_eq!(migrated.activation, ActivationMode::L2OrWeapon);
     assert!(migrated.steering);
+    unsafe { callbacks.shutdown.unwrap()(0) };
+
+    // Edits made to GyroAim.ini between two starts win over what PengVIn saved.
+    let edited = ini.replace("sensitivity_x = 175", "sensitivity_x = 210").replace("menu_key = F4", "menu_key = none");
+    assert!(edited.contains("\nsensitivity_x = 210") && edited.contains("menu_key = none"), "{edited}");
+    std::fs::write(dir.join("GyroAim.ini"), &edited).unwrap();
+    assert!(table.load(&mut callbacks));
+    let s = config::current();
+    assert!((s.gain_x + 2.1).abs() < 1e-5, "{}", s.gain_x);
+    assert!((s.sniper_gain_x - 0.45).abs() < 1e-5);
+    assert_eq!(config_val("sensitivity_x"), Some(ConfigVal::Int(210)));
+    assert_eq!(std::fs::read_to_string(dir.join("GyroAim.ini")).unwrap(), edited, "the file is left as it was");
+
+    // `menu_key = none` registers the menu action without a key.
+    let key = ACTIONS.lock().unwrap().iter().rev().find(|(id, ..)| id == "toggle_overlay").unwrap().1;
+    assert_eq!(key, abi::KeyChord::UNBOUND);
     unsafe { callbacks.shutdown.unwrap()(0) };
     std::fs::remove_dir_all(&dir).unwrap();
 }

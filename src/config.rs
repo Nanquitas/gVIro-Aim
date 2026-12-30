@@ -812,8 +812,9 @@ mod host_config {
 
     /// Registers GyroAim settings with PengVIn's `ConfigApi` so they appear in
     /// Pause -> Settings -> PengVIn -> Mods -> GyroAim and stay in sync with
-    /// `GyroAim.ini`. Returns the settings to use live.
-    pub fn register(host: &abi::Host) -> Settings {
+    /// `GyroAim.ini`. `first_start`: that file did not exist before this start.
+    /// Returns the settings to use live.
+    pub fn register(host: &abi::Host, first_start: bool) -> Settings {
         let Some(cfg) = host.config else {
             return super::current();
         };
@@ -1054,10 +1055,11 @@ mod host_config {
         );
         *BINDING.write().unwrap_or_else(|e| e.into_inner()) = Some((cfg, ids));
 
-        // PengVIn restores saved values without firing callbacks. Any non-default
-        // value means a persisted PengVIn config exists and takes precedence over
-        // a fresh default `GyroAim.ini`; otherwise seed the host config from the INI.
-        if host_has_saved_settings(cfg, ids, d) {
+        // PengVIn restores saved values without firing callbacks. They only win over a
+        // `GyroAim.ini` that was just created (settings kept from the community port).
+        // Later every change is saved to the INI too, so the INI is never older, and it
+        // may have been edited by hand since: then it seeds the host config.
+        if first_start && host_has_saved_settings(cfg, ids, d) {
             let mut s = read_host(cfg, ids, d);
             let ini = super::current();
             s.menu_vk = ini.menu_vk;
@@ -1327,8 +1329,8 @@ mod host_config {
 }
 
 #[cfg(pengvin)]
-pub fn register_pengvin(host: &crate::pengvin::abi::Host) -> Settings {
-    host_config::register(host)
+pub fn register_pengvin(host: &crate::pengvin::abi::Host, first_start: bool) -> Settings {
+    host_config::register(host, first_start)
 }
 
 #[cfg(pengvin)]

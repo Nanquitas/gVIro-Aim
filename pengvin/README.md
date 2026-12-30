@@ -45,7 +45,7 @@ Motion comes straight from the controller and buttons come from PengVIn's pad 1.
 
 ## What differs from Windows
 
-- **Settings & Hotkeys:** every setting is also registered natively in PengVIn (**Pause → Settings → PengVIn → Mods → GyroAim**), and **Toggle GyroAim Menu**, **Toggle GyroAim On/Off**, and **Recenter Tilt Steering** are rebindable under **Hotkeys**. Changes stay in sync with `GyroAim.ini`.
+- **Settings & Hotkeys:** every setting is also registered natively in PengVIn (**Pause → Settings → PengVIn → Mods → GyroAim**), and **Toggle GyroAim Menu**, **Toggle GyroAim On/Off**, and **Recenter Tilt Steering** are rebindable under **Hotkeys**. Changes stay in sync with `GyroAim.ini`; if you edit that file while the game is closed, your edits win.
 - **Updates:** default PengVIn builds leave updates to the PengVIn Launcher's Mod Browser so `mod.toml` does not need `network = true`. Pass `--features pengvin-update-check` (and add `network = true` to `mod.toml`) if building a standalone zip with the built-in GitHub update check enabled.
 - **Vehicles:** gyro also turns on, in any seat, whenever the game itself says you are aiming a weapon from the vehicle. `driving = off` keeps it off for the driver. The other `activation` and `driving` modes work as on Windows.
 - **Tilt steering** goes through PengVIn's own pad, so it needs no XInput, and it works with every controller in the table. On a Steam Controller, tap both trackpads together to recentre.
