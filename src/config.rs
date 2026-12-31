@@ -192,6 +192,12 @@ pub struct Settings {
     pub steering_lock_deg: f32,
     /// Virtual-key code to toggle the live settings menu (`None` = disabled). Default: `VK_F4` (`0x73`).
     pub menu_vk: Option<u32>,
+    /// Leave the configured key intact when its shortcut is switched off.
+    pub keyboard_menu: bool,
+    /// Allow the standalone overlay's bumper and D-pad shortcut.
+    pub controller_menu: bool,
+    /// Register a native Settings page when the VISE host supports it.
+    pub native_menu: bool,
     /// Check GitHub once per session for a newer GyroAim release.
     pub check_updates: bool,
 }
@@ -325,6 +331,19 @@ pub fn format_vk(vk: Option<u32>) -> String {
     }
 }
 
+impl Settings {
+    pub fn menu_hotkey(self) -> Option<u32> {
+        self.menu_vk.filter(|_| self.keyboard_menu)
+    }
+
+    pub fn set_keyboard_menu(&mut self, enabled: bool) {
+        self.keyboard_menu = enabled;
+        if enabled && self.menu_vk.is_none() {
+            self.menu_vk = Some(DEFAULT_MENU_VK);
+        }
+    }
+}
+
 impl Default for Settings {
     fn default() -> Self {
         Self {
@@ -349,6 +368,9 @@ impl Default for Settings {
             steering_deadzone_deg: DEFAULT_STEERING_DEADZONE_DEG,
             steering_lock_deg: DEFAULT_STEERING_LOCK_DEG,
             menu_vk: Some(DEFAULT_MENU_VK),
+            keyboard_menu: true,
+            controller_menu: true,
+            native_menu: true,
             check_updates: true,
         }
     }
@@ -393,7 +415,7 @@ impl Settings {
             deadzone_dps, accel_max,
             accel_min_dps, accel_max_dps, activation, space, driving, auto_calibrate, touch_gate,
             steering, steering_sensitivity, steering_deadzone_deg, steering_lock_deg, menu_vk,
-            check_updates,
+            keyboard_menu, controller_menu, native_menu, check_updates,
         );
 
         let values = out.ini_values();
@@ -431,6 +453,9 @@ impl Settings {
         vec![
             ("enabled", self.enabled.to_string()),
             ("menu_key", format_vk(self.menu_vk)),
+            ("keyboard_menu", self.keyboard_menu.to_string()),
+            ("controller_menu", self.controller_menu.to_string()),
+            ("menu_ui", if self.native_menu { "auto" } else { "standalone" }.into()),
             ("check_updates", self.check_updates.to_string()),
             ("sensitivity_x", ((self.gain_x.abs() * 100.0).round() as i32).to_string()),
             ("sensitivity_y", ((self.gain_y.abs() * 100.0).round() as i32).to_string()),
@@ -515,7 +540,11 @@ impl Settings {
         let menu_vk = get("menu_key", "LARP_DS_GYRO_MENU_KEY")
             .map(|v| parse_vk(&v))
             .unwrap_or(Some(DEFAULT_MENU_VK));
+        let keyboard_menu = get_bool("keyboard_menu", "LARP_DS_GYRO_KEYBOARD_MENU", true);
+        let controller_menu = get_bool("controller_menu", "LARP_DS_GYRO_CONTROLLER_MENU", true);
         let check_updates = get_bool("check_updates", "LARP_DS_GYRO_UPDATES", true);
+        let native_menu = get("menu_ui", "LARP_DS_GYRO_MENU_UI")
+            .is_none_or(|value| !value.eq_ignore_ascii_case("standalone"));
 
         Self {
             enabled,
@@ -539,6 +568,9 @@ impl Settings {
             steering_deadzone_deg,
             steering_lock_deg,
             menu_vk,
+            keyboard_menu,
+            controller_menu,
+            native_menu,
             check_updates,
         }
     }
@@ -1398,6 +1430,20 @@ pub fn parse_smoothing_ms(raw: Option<&str>) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn keyboard_menu_switch_keeps_the_custom_hotkey() {
+        let ini = "menu_key = F7\ncontroller_menu = false\n";
+        let mut settings = Settings::parse_with_env(ini, |_| None);
+        assert_eq!(settings.menu_hotkey(), Some(0x76));
+        assert!(!settings.controller_menu);
+        settings.set_keyboard_menu(false);
+        let saved = settings.render_ini(ini, |_| None);
+        let mut restored = Settings::parse_with_env(&saved, |_| None);
+        assert_eq!(restored.menu_hotkey(), None);
+        restored.set_keyboard_menu(true);
+        assert_eq!(restored.menu_hotkey(), Some(0x76));
+    }
 
     #[test]
     fn parses_ini_and_env_overrides() {

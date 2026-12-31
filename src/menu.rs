@@ -32,12 +32,12 @@ use windows_sys::Win32::Graphics::Gdi::{
 };
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
-    GetAsyncKeyState, VK_DOWN, VK_ESCAPE, VK_LEFT, VK_RETURN, VK_RIGHT, VK_SHIFT, VK_SPACE, VK_UP,
+    GetAsyncKeyState, VK_DOWN, VK_ESCAPE, VK_LEFT, VK_NEXT, VK_PRIOR, VK_RETURN, VK_RIGHT, VK_SHIFT, VK_SPACE, VK_UP,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     CallNextHookEx, CreateWindowExW, DefWindowProcW, DispatchMessageW, GetClientRect,
     GetForegroundWindow, GetMessageW, GetWindowThreadProcessId, HC_ACTION, HHOOK, HWND_TOPMOST,
-    IDC_ARROW, IsIconic, IsWindow, KBDLLHOOKSTRUCT, LWA_ALPHA, LoadCursorW, MA_NOACTIVATE, MSG,
+    IDC_ARROW, IsIconic, IsWindow, KBDLLHOOKSTRUCT, LLKHF_EXTENDED, LWA_ALPHA, LoadCursorW, MA_NOACTIVATE, MSG,
     PostMessageW, RegisterClassW, SW_HIDE, SW_SHOWNOACTIVATE, SWP_NOACTIVATE, SWP_SHOWWINDOW,
     SetLayeredWindowAttributes, SetTimer, SetWindowPos, SetWindowsHookExW, ShowWindow,
     TranslateMessage, UnhookWindowsHookEx, WH_KEYBOARD_LL, WM_APP, WM_ERASEBKGND, WM_KEYDOWN,
@@ -52,9 +52,16 @@ use crate::remap::pages::{Act, Kind};
 use crate::{input, remap, update};
 
 static OPEN: AtomicBool = AtomicBool::new(false);
+static BINDING_PICKER: AtomicBool = AtomicBool::new(false);
+static PICKER_KEYBOARD: AtomicBool = AtomicBool::new(true);
 static MENU_HWND: AtomicIsize = AtomicIsize::new(0);
-/// Notice waiting to be shown (e.g. "update available").
-static NOTICE: Mutex<Option<String>> = Mutex::new(None);
+#[derive(Clone)]
+struct Notice {
+    text: String,
+    update: bool,
+}
+
+static NOTICE: Mutex<Option<Notice>> = Mutex::new(None);
 
 const TICK_MS: u32 = 16;
 const NOTICE_FOR: Duration = Duration::from_secs(9);
@@ -66,6 +73,8 @@ const WM_APP_KEY: u32 = WM_APP + 1;
 /// Posted from other threads to re-evaluate what to show right away.
 const WM_APP_REFRESH: u32 = WM_APP + 2;
 const WM_APP_TOGGLE: u32 = WM_APP + 3;
+const WM_APP_CLOSE_PICKER: u32 = WM_APP + 4;
+const WM_APP_BINDING_KEY: u32 = WM_APP + 5;
 
 // Layout at 1080p; scaled with the game's height.
 const WIN_W: i32 = 480;
@@ -97,10 +106,41 @@ pub fn is_open() -> bool {
     OPEN.load(Ordering::Acquire)
 }
 
+pub(crate) fn binding_picker_open() -> bool {
+    BINDING_PICKER.load(Ordering::Acquire)
+}
+
+/// Called from VISE's settings poll, on this overlay's window thread.
+pub(crate) fn open_binding_picker() -> bool {
+    set_open(true);
+    if !panel::open_binding_picker() {
+        set_open(false);
+        hint("Could not open GyroRemap.ini");
+        return false;
+    }
+    with_ui(|ui| ui.pad_quiet = true);
+    PICKER_KEYBOARD.store(true, Ordering::Release);
+    BINDING_PICKER.store(true, Ordering::Release);
+    repaint();
+    true
+}
+
+pub(crate) fn close_binding_picker() {
+    if binding_picker_open() { post(WM_APP_CLOSE_PICKER, 0); }
+}
+
 /// Queues a short notice shown at the top of the game window the next time
 /// the game is in the foreground (used for "update available").
 pub fn notify(text: String) {
-    *NOTICE.lock().unwrap_or_else(PoisonError::into_inner) = Some(text);
+    show_notice(Notice { text, update: true });
+}
+
+pub(super) fn hint(text: &str) {
+    show_notice(Notice { text: text.into(), update: false });
+}
+
+fn show_notice(notice: Notice) {
+    *NOTICE.lock().unwrap_or_else(PoisonError::into_inner) = Some(notice);
     post(WM_APP_REFRESH, 0);
 }
 
@@ -126,17 +166,25 @@ enum Mode {
     Hidden,
     Menu,
     Remap,
+    Picker(usize),
     Notice,
 }
 
 impl Mode {
     fn is_menu(self) -> bool {
-        matches!(self, Mode::Menu | Mode::Remap)
+        matches!(self, Mode::Menu | Mode::Remap | Mode::Picker(_))
     }
 
     /// `(window width, value column width)`.
     fn widths(self) -> (i32, i32) {
-        if self == Mode::Remap { (REMAP_WIN_W, REMAP_VALUE_W) } else { (WIN_W, VALUE_W) }
+        if matches!(self, Mode::Remap | Mode::Picker(_)) { (REMAP_WIN_W, REMAP_VALUE_W) } else { (WIN_W, VALUE_W) }
+    }
+
+    fn visible_rows(self) -> usize {
+        match self {
+            Mode::Picker(count) => count.min(ITEM_COUNT),
+            _ => ITEM_COUNT,
+        }
     }
 }
 
@@ -152,7 +200,7 @@ struct Ui {
     pad_quiet: bool,
     repeater: input::Repeater,
     hook: HHOOK,
-    notice: Option<(String, Option<Instant>)>,
+    notice: Option<(Notice, Option<Instant>)>,
     last_status: Instant,
 }
 
@@ -246,6 +294,7 @@ fn key_down(vk: u32) -> bool {
 
 fn set_open(open: bool) {
     if !open {
+        BINDING_PICKER.store(false, Ordering::Release);
         remap::overlay_closing();
     }
     OPEN.store(open, Ordering::Release);
@@ -264,12 +313,13 @@ fn tick() {
     };
     let now = Instant::now();
     let game = game_foreground(ours);
+    crate::vise::pause::poll();
     let settings = config::current();
 
     // Keyboard hotkey (F4 by default; Shift+F4 reloads the INI).
-    let hotkey = settings.menu_vk.is_some_and(key_down);
+    let hotkey = settings.menu_hotkey().is_some_and(key_down);
     let hotkey_rising = with_ui(|ui| std::mem::replace(&mut ui.prev_hotkey, hotkey)) == Some(false) && hotkey;
-    if hotkey_rising && game.is_some() {
+    if hotkey_rising && game.is_some() && !binding_picker_open() {
         if key_down(u32::from(VK_SHIFT)) {
             let reloaded = config::reload_from_disk();
             tracing::info!(
@@ -289,7 +339,7 @@ fn tick() {
 
     // Controller: RB + D-pad down toggles; D-pad / A / B / Y drive the menu.
     let buttons = if game.is_some() { input::poll() } else { 0 };
-    let combo = buttons & input::MENU_COMBO == input::MENU_COMBO;
+    let combo = !binding_picker_open() && settings.controller_menu && buttons & input::MENU_COMBO == input::MENU_COMBO;
     let (pressed, repeated, quiet) = with_ui(|ui| {
         let (pressed, repeated) = ui.repeater.update(buttons, now);
         if combo && !ui.prev_combo {
@@ -303,7 +353,10 @@ fn tick() {
         (pressed, repeated, quiet)
     })
     .unwrap_or_default();
-    if panel::capturing() {
+    if binding_picker_open() && panel::picker_capturing() {
+        if panel::poll_picker_capture(now, game.is_some()) { repaint(); }
+        with_ui(|ui| ui.pad_quiet = true);
+    } else if panel::capturing() {
         // The next press picks an input, so it must not steer the menu.
         let ended = panel::poll_capture(game.is_some(), now);
         with_ui(|ui| ui.pad_quiet = true);
@@ -314,6 +367,10 @@ fn tick() {
         set_open(!is_open());
     } else if is_open() && !quiet && buttons & input::RB == 0 {
         let nav = pressed | repeated;
+        if binding_picker_open() && nav != 0 {
+            PICKER_KEYBOARD.store(false, Ordering::Release);
+            panel::update_picker_layout();
+        }
         if nav & input::UP != 0 {
             move_selection(-1);
         }
@@ -345,7 +402,13 @@ fn tick() {
     let mode = if game.is_none() {
         Mode::Hidden
     } else if is_open() {
-        if panel::in_pages() { Mode::Remap } else { Mode::Menu }
+        if let Some(count) = panel::picker_row_count() {
+            Mode::Picker(count)
+        } else if panel::in_pages() {
+            Mode::Remap
+        } else {
+            Mode::Menu
+        }
     } else {
         with_ui(|ui| match &mut ui.notice {
             Some((_, shown)) => {
@@ -408,7 +471,7 @@ fn apply_mode(mode: Mode, game: Option<HWND>) {
             }
             _ => {
                 let w = s(mode.widths().0);
-                let h = s(HEADER_H + STATUS_H + ITEM_COUNT as i32 * ROW_H + FOOTER_H);
+                let h = s(HEADER_H + STATUS_H + mode.visible_rows() as i32 * ROW_H + FOOTER_H);
                 (
                     w,
                     h,
@@ -476,7 +539,22 @@ unsafe extern "system" fn kbd_hook(code: i32, wparam: WPARAM, lparam: LPARAM) ->
             let info = &*(lparam as *const KBDLLHOOKSTRUCT);
             let vk = info.vkCode as u16;
             let ours = MENU_HWND.load(Ordering::Acquire) as HWND;
-            if NAV_KEYS.contains(&vk) && game_foreground(ours).is_some() {
+            if binding_picker_open() && vk != VK_ESCAPE && game_foreground(ours).is_some()
+                && panel::picker_capturing_keyboard()
+            {
+                if matches!(wparam as u32, WM_KEYDOWN | WM_SYSKEYDOWN) {
+                    if HELD_KEY.swap(info.vkCode, Ordering::AcqRel) != info.vkCode
+                        && let Some(key) = remap::bindings::key_from_event(info.scanCode as u16, info.flags & LLKHF_EXTENDED != 0, info.vkCode)
+                    {
+                        post(WM_APP_BINDING_KEY, key);
+                    }
+                } else {
+                    HELD_KEY.store(0, Ordering::Release);
+                }
+                return 1;
+            }
+            let nav = NAV_KEYS.contains(&vk) || (binding_picker_open() && matches!(vk, VK_PRIOR | VK_NEXT));
+            if nav && game_foreground(ours).is_some() {
                 if matches!(wparam as u32, WM_KEYDOWN | WM_SYSKEYDOWN) {
                     let repeat = HELD_KEY.swap(info.vkCode, Ordering::AcqRel) == info.vkCode;
                     // Holding an arrow repeats; holding Enter must not press through several pages.
@@ -496,6 +574,18 @@ unsafe extern "system" fn kbd_hook(code: i32, wparam: WPARAM, lparam: LPARAM) ->
 fn on_key(vk: u16) {
     if panel::capturing() && vk != VK_ESCAPE {
         return;
+    }
+    if binding_picker_open() {
+        PICKER_KEYBOARD.store(true, Ordering::Release);
+        if panel::picker_capturing() {
+            if vk == VK_ESCAPE { back(); }
+            return;
+        }
+        if matches!(vk, VK_PRIOR | VK_NEXT) {
+            move_selection(if vk == VK_PRIOR { -(ITEM_COUNT as i32) } else { ITEM_COUNT as i32 });
+            return;
+        }
+        if matches!(vk, v if v == u16::from(b'R') || v == u16::from(b'U')) { return; }
     }
     match vk {
         VK_ESCAPE => back(),
@@ -591,7 +681,7 @@ fn view() -> panel::View {
     panel::view(|| format!("Hook: {}   ·   Pad: {}", crate::hook::status_label(), crate::hid::connected_summary()))
 }
 
-unsafe fn paint_menu(p: &Painter, rc: RECT) {
+unsafe fn paint_menu(p: &Painter, rc: RECT, mode: Mode) {
     unsafe {
         let settings = config::current();
         let s = |v| p.s(v);
@@ -633,7 +723,7 @@ unsafe fn paint_menu(p: &Painter, rc: RECT) {
         SelectObject(p.hdc, body);
         let list_top = s(HEADER_H + STATUS_H);
         let value_w = if view.remap { REMAP_VALUE_W } else { VALUE_W };
-        for (line, (i, item)) in view.rows.iter().enumerate().skip(view.top).take(ITEM_COUNT).enumerate() {
+        for (line, (i, item)) in view.rows.iter().enumerate().skip(view.top).take(mode.visible_rows()).enumerate() {
             let top = list_top + p.s(line as i32 * ROW_H);
             let bottom = list_top + p.s((line as i32 + 1) * ROW_H);
             let row = RECT { left: 0, top, right: rc.right, bottom };
@@ -659,10 +749,10 @@ unsafe fn paint_menu(p: &Painter, rc: RECT) {
         }
 
         // Footer: keyboard and controller hints.
-        let footer_top = list_top + p.s(ITEM_COUNT as i32 * ROW_H);
+        let footer_top = p.s(HEADER_H + STATUS_H + mode.visible_rows() as i32 * ROW_H);
         p.fill(RECT { top: footer_top, ..rc }, RGB_HEADER);
         SelectObject(p.hdc, small);
-        let key = config::format_vk(settings.menu_vk);
+        let key = config::format_vk(settings.menu_hotkey());
         let half = (rc.bottom - footer_top) / 2;
         let line = |n: i32| RECT {
             left: s(PAD_X),
@@ -670,7 +760,19 @@ unsafe fn paint_menu(p: &Painter, rc: RECT) {
             top: footer_top + n * half,
             bottom: footer_top + (n + 1) * half,
         };
-        let (keys, pad) = if view.remap {
+        let (keys, pad) = if binding_picker_open() {
+            let pad = match input::layout() {
+                layout if layout.playstation() => "D-pad move   Cross select   Circle back",
+                remap::bindings::Layout::Nintendo => "D-pad move   B select   A back",
+                _ => "D-pad move   A select   B back",
+            };
+            let keys = if view.rows.len() > ITEM_COUNT {
+                "↑↓ move   PgUp / PgDn jump   Enter select   Esc back"
+            } else {
+                "↑↓ move   Enter select   Esc back"
+            };
+            if PICKER_KEYBOARD.load(Ordering::Acquire) { (keys.into(), pad) } else { (pad.into(), keys) }
+        } else if view.remap {
             (
                 format!("Keys   ↑↓ select   ←→ change / clear   Enter open   Esc back   {key} close"),
                 "Pad    D-pad select / change   A open / change   B back   RB + ↓ close",
@@ -691,7 +793,7 @@ unsafe fn paint_menu(p: &Painter, rc: RECT) {
     }
 }
 
-unsafe fn paint_notice(p: &Painter, rc: RECT, text: &str) {
+unsafe fn paint_notice(p: &Painter, rc: RECT, notice: Option<&Notice>) {
     unsafe {
         let title_font = p.font(16, 600);
         let small = p.font(13, 400);
@@ -700,15 +802,20 @@ unsafe fn paint_notice(p: &Painter, rc: RECT, text: &str) {
         let mid = (rc.top + rc.bottom) / 2;
         let inner = RECT { left: p.s(PAD_X), right: rc.right - p.s(PAD_X), ..rc };
         let old = SelectObject(p.hdc, title_font);
-        p.text(text, RECT { top: rc.top + p.s(6), bottom: mid, ..inner }, RGB_GOOD, DT_LEFT);
-        SelectObject(p.hdc, small);
-        let key = config::format_vk(config::current().menu_vk);
-        p.text(
-            &format!("Open GyroAim with {key} or RB + D-pad down, then press U / Y for the download page"),
-            RECT { top: mid, bottom: rc.bottom - p.s(6), ..inner },
-            RGB_DIM,
-            DT_LEFT,
-        );
+        if let Some(notice) = notice {
+            let bottom = if notice.update { mid } else { rc.bottom - p.s(6) };
+            p.text(&notice.text, RECT { top: rc.top + p.s(6), bottom, ..inner }, RGB_GOOD, DT_LEFT);
+            if notice.update {
+                SelectObject(p.hdc, small);
+                let key = config::format_vk(config::current().menu_hotkey());
+                p.text(
+                    &format!("Open GyroAim with {key} or RB + D-pad down, then press U / Y for the download page"),
+                    RECT { top: mid, bottom: rc.bottom - p.s(6), ..inner },
+                    RGB_DIM,
+                    DT_LEFT,
+                );
+            }
+        }
         SelectObject(p.hdc, old);
         DeleteObject(title_font);
         DeleteObject(small);
@@ -731,8 +838,8 @@ unsafe fn paint(hwnd: HWND) {
             with_ui(|ui| (ui.mode, ui.scale, ui.notice.as_ref().map(|n| n.0.clone()))).unwrap_or((Mode::Hidden, 1.0, None));
         let p = Painter { hdc, scale };
         match mode {
-            Mode::Menu | Mode::Remap => paint_menu(&p, rc),
-            Mode::Notice => paint_notice(&p, rc, notice.as_deref().unwrap_or_default()),
+            Mode::Menu | Mode::Remap | Mode::Picker(_) => paint_menu(&p, rc, mode),
+            Mode::Notice => paint_notice(&p, rc, notice.as_ref()),
             Mode::Hidden => p.fill(rc, RGB_BG),
         }
         let border = CreateSolidBrush(RGB_BORDER);
@@ -754,9 +861,10 @@ fn on_click(x: i32, y: i32) {
     if !mode.is_menu() || panel::capturing() {
         return;
     }
+    if binding_picker_open() { PICKER_KEYBOARD.store(true, Ordering::Release); }
     let s = |v: i32| (v as f32 * scale).round() as i32;
     let list_top = s(HEADER_H + STATUS_H);
-    let list_bottom = list_top + s(ITEM_COUNT as i32 * ROW_H);
+    let list_bottom = s(HEADER_H + STATUS_H + mode.visible_rows() as i32 * ROW_H);
     if y < list_top || y >= list_bottom {
         return;
     }
@@ -792,8 +900,21 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
             0
         }
         WM_APP_TOGGLE => {
-            set_open(!is_open());
+            if !binding_picker_open() { set_open(!is_open()); }
             tick();
+            0
+        }
+        WM_APP_CLOSE_PICKER => {
+            if binding_picker_open() { set_open(false); }
+            repaint();
+            0
+        }
+        WM_APP_BINDING_KEY => {
+            if binding_picker_open() {
+                PICKER_KEYBOARD.store(true, Ordering::Release);
+                panel::capture_picker_key(wparam);
+                repaint();
+            }
             0
         }
         // Clicking the overlay must never pull focus away from the game.
@@ -810,6 +931,7 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
                 if !panel::in_pages() {
                     act(if delta > 0 { Act::Right } else { Act::Left });
                 } else if !panel::capturing() {
+                    if binding_picker_open() { PICKER_KEYBOARD.store(true, Ordering::Release); }
                     move_selection(if delta > 0 { -1 } else { 1 });
                 }
             }

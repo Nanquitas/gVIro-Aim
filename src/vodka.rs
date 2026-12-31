@@ -68,7 +68,7 @@ fn init(module_raw: usize, vise: bool) {
         touch_gate = settings.touch_gate,
         steering = settings.steering,
         steering_output = if vise { "VISE" } else { "XInput" },
-        menu_key = %config::format_vk(settings.menu_vk),
+        menu_key = %config::format_vk(settings.menu_hotkey()),
         "{NAME} initialized"
     );
     let remap_path = dir.join("GyroRemap.ini");
@@ -84,7 +84,7 @@ fn init(module_raw: usize, vise: bool) {
     if !settings.enabled {
         tracing::info!(
             "{NAME} started disabled (press {} or RB + D-pad down to enable live)",
-            config::format_vk(settings.menu_vk)
+            config::format_vk(settings.menu_hotkey())
         );
     }
 

@@ -95,8 +95,14 @@ fn scan() {
         if PADS.lock().unwrap_or_else(PoisonError::into_inner).iter().any(|p| p.path == path) {
             continue;
         }
-        let Some((handle, mut input_len, mut feat_len, kind, dongle)) = open(&path) else {
+        let Some((handle, mut input_len, mut feat_len, kind, product)) = open(&path) else {
             continue;
+        };
+        let dongle = product == 0x0BA0;
+        let layout = match kind {
+            Sony::DualShock4 => crate::remap::bindings::Layout::DualShock,
+            Sony::DualSense if product == 0x0DF2 => crate::remap::bindings::Layout::DualSenseEdge,
+            Sony::DualSense => crate::remap::bindings::Layout::DualSense,
         };
         if input_len == 0 {
             input_len = 78;
@@ -150,7 +156,7 @@ fn scan() {
         let raw = handle as usize;
         if std::thread::Builder::new()
             .name("gyro-hid-reader".into())
-            .spawn(move || read_loop(raw as HANDLE, id, kind, dongle, bluetooth, input_len, tracker, tilt))
+            .spawn(move || read_loop(raw as HANDLE, id, kind, dongle, bluetooth, input_len, tracker, tilt, layout))
             .is_err()
         {
             steering::forget(id);
@@ -170,6 +176,7 @@ fn read_loop(
     input_len: usize,
     mut tracker: Tracker,
     mut tilt: steering::Tilt,
+    layout: crate::remap::bindings::Layout,
 ) {
     let mut last_rev = config::revision();
     let mut last_full_retry = Instant::now();
@@ -220,8 +227,8 @@ fn read_loop(
                     let _ = feature(handle, kind.full_reports_feature(), &mut feat);
                 }
             }
-            if let Some(ParsedButtons { l2, r3, menu }) = parse_buttons(kind, report, bluetooth) {
-                input::publish(input::Source::Hid, id, menu);
+            if let Some(ParsedButtons { l2, r3, menu, remap }) = parse_buttons(kind, report, bluetooth) {
+                input::publish_buttons(input::Source::Hid, id, menu, remap, layout);
                 let rev = config::revision();
                 if rev != last_rev {
                     last_rev = rev;
@@ -264,6 +271,7 @@ struct ParsedButtons {
     r3: bool,
     /// Menu navigation buttons (see [`input`]).
     menu: u32,
+    remap: u32,
 }
 
 fn parse_buttons(pad: Sony, report: &[u8], bluetooth: bool) -> Option<ParsedButtons> {
@@ -282,8 +290,12 @@ fn parse_buttons(pad: Sony, report: &[u8], bluetooth: bool) -> Option<ParsedButt
     let l2 = f32::from(report[triggers]) / 255.0;
     let r3 = (report[buttons + 1] & 0x80) != 0;
     let _ = gyro::RIGHT_STICK_BUTTON;
-    let menu = input::from_sony(report[buttons], report[buttons + 1]);
-    Some(ParsedButtons { l2, r3, menu })
+    let (face, shoulder) = (report[buttons], report[buttons + 1]);
+    let menu = input::from_sony(face, shoulder);
+    let system = report.get(buttons + 2).copied().unwrap_or(0);
+    let full_dualsense = pad == Sony::DualSense && (!bluetooth || report_id == 0x31);
+    let remap = crate::remap::bindings::sony_buttons(face, shoulder, system, full_dualsense);
+    Some(ParsedButtons { l2, r3, menu, remap })
 }
 
 fn feature(handle: HANDLE, id: u8, buffer: &mut [u8]) -> bool {
@@ -327,7 +339,7 @@ fn address(handle: HANDLE, pad: Sony, bluetooth: bool, buffer: &mut [u8]) -> Opt
     (mac != [0; 6]).then_some(mac)
 }
 
-fn open(path: &[u16]) -> Option<(HANDLE, usize, usize, Sony, bool)> {
+fn open(path: &[u16]) -> Option<(HANDLE, usize, usize, Sony, u16)> {
     let mut name = path.to_vec();
     name.push(0);
     let handle = unsafe {
@@ -355,13 +367,12 @@ fn open(path: &[u16]) -> Option<(HANDLE, usize, usize, Sony, bool)> {
             let status = unsafe { HidP_GetCaps(preparsed, &mut caps) };
             unsafe { HidD_FreePreparsedData(preparsed) };
             if status == HIDP_STATUS_SUCCESS {
-                let dongle = attrs.VendorID == 0x054C && attrs.ProductID == 0x0BA0;
                 return Some((
                     handle,
                     usize::from(caps.InputReportByteLength),
                     usize::from(caps.FeatureReportByteLength),
                     kind,
-                    dongle,
+                    attrs.ProductID,
                 ));
             }
         }

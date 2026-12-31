@@ -10,6 +10,13 @@ enabled = true
 # On a controller, press RB + D-pad down (R1 + D-pad down on PlayStation pads).
 menu_key = F4
 
+# Enable or disable each shortcut independently. You can also change these under Other in VISE.
+keyboard_menu = true
+controller_menu = true
+
+# Use the native VISE Settings page when available (auto), or the standalone overlay.
+menu_ui = auto
+
 # Check GitHub once per session for a newer GyroAim release (true / false).
 # When one is out, a notice pops up in-game and the settings menu shows it.
 check_updates = true

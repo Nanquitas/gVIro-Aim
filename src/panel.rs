@@ -35,6 +35,48 @@ pub fn close_pages() {
     set_pages(None);
 }
 
+pub fn open_remap() {
+    set_pages(Pages::open());
+}
+
+#[cfg(not(pengvin))]
+pub(crate) fn open_binding_picker() -> bool {
+    let pages = Pages::open_picker();
+    let ready = pages.is_some();
+    set_pages(pages);
+    ready
+}
+
+#[cfg(not(pengvin))]
+pub(crate) fn update_picker_layout() {
+    with_pages(Pages::update_picker_layout);
+}
+
+#[cfg(not(pengvin))]
+pub(crate) fn picker_row_count() -> Option<usize> {
+    with_pages(|pages| pages.picker_row_count()).flatten()
+}
+
+#[cfg(not(pengvin))]
+pub(crate) fn picker_capturing() -> bool {
+    with_pages(|pages| pages.picker_capturing()) == Some(true)
+}
+
+#[cfg(not(pengvin))]
+pub(crate) fn picker_capturing_keyboard() -> bool {
+    with_pages(|pages| pages.picker_capturing_keyboard()) == Some(true)
+}
+
+#[cfg(not(pengvin))]
+pub(crate) fn poll_picker_capture(now: Instant, in_front: bool) -> bool {
+    with_pages(|pages| pages.poll_picker_capture(now, in_front)) == Some(true)
+}
+
+#[cfg(not(pengvin))]
+pub(crate) fn capture_picker_key(key: usize) {
+    with_pages(|pages| pages.capture_picker_key(key));
+}
+
 pub fn in_pages() -> bool {
     with_pages(|_| ()).is_some()
 }
@@ -84,12 +126,19 @@ pub fn act(act: Act) {
         adjust_item(&mut next, sel, if act == Act::Left { -1 } else { 1 });
         config::update_and_save(next);
     } else if act == Act::Go {
-        set_pages(Pages::open());
+        open_remap();
     }
 }
 
 /// Goes back one page. `false` when the overlay should close.
 pub fn back() -> bool {
+    #[cfg(not(pengvin))]
+    if let Some((true, backed)) = with_pages(|p| {
+        let picker = p.is_picker();
+        (picker, picker && p.back())
+    }) {
+        return backed;
+    }
     match with_pages(Pages::back) {
         Some(true) => true,
         Some(false) => {

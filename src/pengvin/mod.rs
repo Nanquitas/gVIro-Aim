@@ -659,7 +659,7 @@ unsafe fn enter(raw: *const c_void, callbacks: *mut Callbacks) -> bool {
         driving = ?settings.driving,
         space = ?settings.space,
         steering = settings.steering,
-        menu_key = %config::format_vk(settings.menu_vk),
+        menu_key = %config::format_vk(settings.menu_hotkey()),
         settings = %settings_ini.display(),
         "GyroAim {} ready",
         update::CURRENT

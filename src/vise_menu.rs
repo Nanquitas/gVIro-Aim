@@ -1,0 +1,400 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! A native Settings page reached from the Pause menu's VISE Plugins list.
+
+use std::ffi::{CStr, c_char, c_void};
+use std::mem::{offset_of, size_of};
+use std::ptr;
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
+
+use windows_sys::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
+use windows_sys::core::w;
+
+use crate::config::{self, ActivationMode, DrivingMode, GyroSpace, Settings};
+use crate::menu;
+use super::{Handle, Host, OK, View};
+
+type Id = u32;
+type Context = usize;
+type Create = extern "C" fn(Context, *const c_char, *mut Id) -> i32;
+type AddGroup = extern "C" fn(Context, Id, *const c_char, *mut Id) -> i32;
+type PageCall = extern "C" fn(Context, Id) -> i32;
+type SetPageActive = unsafe extern "C" fn(*mut c_void, Handle, i32) -> i32;
+
+#[repr(C)]
+struct PauseHost {
+    base: Host,
+    // target_image; three event functions; seven script, HUD and key functions.
+    earlier: [usize; 11],
+    register: Option<unsafe extern "C" fn(*mut c_void, *const Entry, *mut Handle) -> i32>,
+    unregister: usize,
+    set_active: Option<SetPageActive>,
+}
+
+#[repr(C)]
+struct Entry {
+    size: u32,
+    flags: u32,
+    label: View,
+    select: extern "C" fn(*mut c_void, Handle) -> i32,
+    command: Option<extern "C" fn(*mut c_void, Handle, *const c_void) -> i32>,
+    user: *mut c_void,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct GameUi {
+    size: u32,
+    version: u32,
+    available: u32,
+    reserved: u32,
+    ctx: Context,
+    // The Settings Pages block starts at 792 (VISE core's game_ui.hpp).
+    earlier: [usize; 96],
+    create: Option<Create>,
+    destroy: Option<PageCall>,
+    add_tab: Option<AddGroup>,
+    add_section: Option<AddGroup>,
+    add_row: Option<extern "C" fn(Context, Id, *const RowDesc, *mut Id) -> i32>,
+    set_int: Option<extern "C" fn(Context, Id, i32) -> i32>,
+    set_float: Option<extern "C" fn(Context, Id, f32) -> i32>,
+    set_range: usize,
+    poll_row: Option<extern "C" fn(Context, Id, *mut i32, *mut f32, *mut i32) -> i32>,
+    open: Option<PageCall>,
+    is_open: Option<extern "C" fn(Context, Id, *mut i32) -> i32>,
+}
+
+const _: () = assert!(size_of::<Entry>() == 48);
+const _: () = assert!(offset_of!(PauseHost, register) == 184);
+const _: () = assert!(offset_of!(GameUi, create) == 792 && size_of::<GameUi>() == 880);
+
+#[repr(C)]
+struct RowDesc {
+    size: u32,
+    kind: u32,
+    label: *const c_char,
+    help: *const c_char,
+    int_value: i32,
+    int_min: i32,
+    int_max: i32,
+    int_step: i32,
+    int_default: i32,
+    float_value: f32,
+    float_min: f32,
+    float_max: f32,
+    float_step: f32,
+    float_default: f32,
+    options: *const *const c_char,
+    option_count: u32,
+    flags: u32,
+}
+
+#[derive(Clone, Copy)]
+enum Value {
+    Bool(fn(Settings) -> bool, fn(&mut Settings, bool)),
+    Float(fn(Settings) -> f32, fn(&mut Settings, f32), f32, f32, f32),
+    List(fn(Settings) -> i32, fn(&mut Settings, i32), &'static [&'static CStr]),
+    OpenRemapping,
+}
+
+type Row = (&'static CStr, Value);
+type Tab = (&'static CStr, &'static CStr, &'static [Row]);
+
+macro_rules! switch {
+    ($field:ident) => { Value::Bool(|s| s.$field, |s, value| s.$field = value) };
+}
+macro_rules! slider {
+    ($field:ident, $min:literal, $max:literal, $step:literal) => {
+        Value::Float(|s| s.$field, |s, value| s.$field = value, $min, $max, $step)
+    };
+}
+
+static TABS: &[Tab] = &[
+    (c"Steering", c"Tilt Steering", &[
+        (c"Gyro Steering", switch!(steering)),
+        (c"Steering Sensitivity", slider!(steering_sensitivity, 0.2, 5.0, 0.1)),
+        (c"Steering Deadzone (degrees)", slider!(steering_deadzone_deg, 0.0, 15.0, 0.5)),
+        (c"Steering Lock (degrees)", slider!(steering_lock_deg, 10.0, 90.0, 1.0)),
+    ]),
+    (c"Aiming", c"Camera", &[
+        (c"Gyro Aiming", switch!(enabled)),
+        (c"Horizontal Sensitivity", Value::Float(|s| s.gain_x.abs(), |s, v| s.gain_x = v.copysign(s.gain_x), 0.01, 3.0, 0.05)),
+        (c"Vertical Sensitivity", Value::Float(|s| s.gain_y.abs(), |s, v| s.gain_y = v.copysign(s.gain_y), 0.01, 3.0, 0.05)),
+        (c"Sniper Horizontal", slider!(sniper_gain_x, 0.01, 3.0, 0.05)),
+        (c"Sniper Vertical", slider!(sniper_gain_y, 0.01, 3.0, 0.05)),
+        (c"Invert Horizontal", Value::Bool(|s| s.gain_x.is_sign_negative(), |s, b| s.gain_x = s.gain_x.abs() * if b { -1.0 } else { 1.0 })),
+        (c"Invert Vertical", Value::Bool(|s| s.gain_y.is_sign_negative(), |s, b| s.gain_y = s.gain_y.abs() * if b { -1.0 } else { 1.0 })),
+        (c"Activation", Value::List(|s| s.activation as i32, |s, v| s.activation = ActivationMode::L2Hold.cycle(v), &[c"Hold L2", c"Weapon Held", c"L2 or Weapon", c"Always On"])),
+        (c"Driving Gyro", Value::List(|s| s.driving as i32, |s, v| s.driving = DrivingMode::R3Toggle.cycle(v), &[c"R3 Toggle", c"L2 Hold", c"Off"])),
+        (c"Gyro Space", Value::List(|s| s.space as i32, |s, v| s.space = GyroSpace::Player.cycle(v), &[c"Player Space", c"World Space", c"Local Pad"])),
+        (c"Smoothing (ms)", slider!(smoothing_ms, 0.0, 50.0, 2.0)),
+        (c"Stabilization (deg/s)", slider!(tightening_dps, 0.0, 20.0, 0.5)),
+        (c"Deadzone (deg/s)", slider!(deadzone_dps, 0.0, 5.0, 0.1)),
+        (c"Acceleration", slider!(accel_max, 1.0, 4.0, 0.1)),
+        (c"Auto Calibrate", switch!(auto_calibrate)),
+        (c"Touchpad Gate", switch!(touch_gate)),
+    ]),
+    (c"Other", c"Tools", &[
+        (c"Button Remapping", Value::OpenRemapping),
+        (c"Keyboard Menu Shortcut", Value::Bool(|s| s.menu_hotkey().is_some(), Settings::set_keyboard_menu)),
+        (c"Controller Menu Shortcut", switch!(controller_menu)),
+        (c"Check for Updates", switch!(check_updates)),
+    ]),
+    (c"Remapping", c"Controller to Keyboard", &[
+        (c"Choose a Button or Combo", Value::OpenRemapping),
+    ]),
+];
+
+struct Route {
+    ctx: usize,
+    entry: Handle,
+    set_active: SetPageActive,
+}
+
+impl Route {
+    fn set_active(&self, active: bool) -> bool {
+        // VISE owns the context and removes the entry before plugin shutdown.
+        unsafe { (self.set_active)(self.ctx as *mut c_void, self.entry, i32::from(active)) == OK }
+    }
+}
+
+struct Page {
+    api: GameUi,
+    id: Id,
+    rows: Vec<(Id, Value)>,
+    requested: Option<Instant>,
+    was_open: bool,
+    route: Option<Route>,
+    picker_active: bool,
+}
+
+static PAGE: Mutex<Option<Page>> = Mutex::new(None);
+static NEXT_REGISTER: Mutex<Option<Instant>> = Mutex::new(None);
+
+pub(super) fn shutdown() {
+    // VISE releases its tables on shutdown. Stop the window timer from calling into them.
+    *PAGE.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    menu::close_binding_picker();
+}
+
+fn game_ui() -> Option<GameUi> {
+    // SAFETY: VISE owns the core module for the lifetime of this plugin.
+    let get = unsafe {
+        let core = GetModuleHandleW(w!("vise_core.dll"));
+        if core.is_null() { return None }
+        let proc = GetProcAddress(core, c"vise_core_get_gameui_api".as_ptr().cast())?;
+        std::mem::transmute::<_, unsafe extern "C" fn(*mut c_void, u32) -> i32>(proc)
+    };
+    // Zero is valid for this ABI prefix (integers and nullable function pointers).
+    let mut api: GameUi = unsafe { std::mem::zeroed() };
+    // SAFETY: the export copies at most the supplied number of bytes.
+    if unsafe { get(ptr::from_mut(&mut api).cast(), size_of::<GameUi>() as u32) } == 0
+        || api.available == 0 || (api.size as usize) < size_of::<GameUi>()
+    {
+        return None;
+    }
+    Some(api)
+}
+
+pub(super) fn register(host: &Host) {
+    if !config::current().native_menu || host.minor < 5 || (host.size as usize) < size_of::<PauseHost>() {
+        return;
+    }
+    let mut next = NEXT_REGISTER.lock().unwrap_or_else(|e| e.into_inner());
+    let now = Instant::now();
+    if next.is_some_and(|at| now < at) || PAGE.lock().unwrap_or_else(|e| e.into_inner()).is_some() {
+        return;
+    }
+    *next = Some(now + Duration::from_secs(2));
+    // SAFETY: Host is the first field of the size-checked VISE table.
+    let pause_host = unsafe { &*ptr::from_ref(host).cast::<PauseHost>() };
+    let Some(register) = pause_host.register else { return };
+    let Some(mut page) = game_ui().and_then(Page::create) else { return };
+    let entry = Entry {
+        size: size_of::<Entry>() as u32,
+        flags: 0,
+        label: View::new("gVIro Aim"),
+        select: on_select,
+        command: Some(on_command),
+        user: ptr::null_mut(),
+    };
+    let mut id = Handle::default();
+    // SAFETY: entry and handle live for the call. VISE copies the descriptor.
+    if unsafe { register(host.ctx, &entry, &mut id) } == OK {
+        page.route = pause_host.set_active.map(|set_active| Route { ctx: host.ctx as usize, entry: id, set_active });
+        *PAGE.lock().unwrap_or_else(|e| e.into_inner()) = Some(page);
+        tracing::info!("GyroAim registered Pause > VISE Plugins > gVIro Aim");
+    } else {
+        page.destroy();
+    }
+}
+
+extern "C" fn on_command(_user: *mut c_void, _entry: Handle, _command: *const c_void) -> i32 {
+    i32::from(menu::binding_picker_open())
+}
+
+extern "C" fn on_select(_user: *mut c_void, _entry: Handle) -> i32 {
+    std::panic::catch_unwind(|| {
+        let mut state = PAGE.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(page) = state.as_mut() else { return 0 };
+        if !config::current().native_menu { return 0 }
+        page.sync(config::current());
+        let (api, id) = (page.api, page.id);
+        page.requested = Some(Instant::now());
+        page.was_open = false;
+        drop(state);
+        if api.open.is_some_and(|open| open(api.ctx, id) == OK) {
+            tracing::info!("GyroAim requested the native Settings page from Pause");
+        } else {
+            menu::hint("gVIro Aim could not open the native Settings page");
+        }
+        1
+    }).unwrap_or(1)
+}
+
+/// Called on the existing menu thread. These GameUI functions use the table's
+/// synchronized backing values and run even while the game is paused.
+pub(crate) fn poll() {
+    let mut state = PAGE.lock().unwrap_or_else(|e| e.into_inner());
+    let Some(page) = state.as_mut() else { return };
+    let Some(requested) = page.requested else { return };
+    let api = page.api;
+    let Some(check) = api.is_open else { return };
+    let mut open = 0;
+    if check(api.ctx, page.id, &mut open) != OK { return }
+    if open != 0 && !page.was_open {
+        page.was_open = true;
+        tracing::info!("GyroAim native Settings page opened");
+    }
+    if page.picker_active {
+        if open == 0 { menu::close_binding_picker(); }
+        if menu::binding_picker_open() { return; }
+        page.picker_active = false;
+        if let Some(route) = &page.route { route.set_active(false); }
+        // Discard any changes the underlying page received while the dialog owned input.
+        for &(row, _) in &page.rows { read_row(api, row); }
+        page.sync(config::current());
+    }
+    if !page.was_open {
+        if requested.elapsed() > Duration::from_secs(3) {
+            page.requested = None;
+            tracing::warn!("GyroAim native Settings page did not open");
+        }
+        return;
+    }
+
+    let before = config::current();
+    let mut after = before;
+    let mut go_to_remap = false;
+    for (row, value) in &page.rows {
+        let Some((integer, float)) = read_row(api, *row) else { continue };
+        match value {
+            Value::Bool(_, set) => set(&mut after, integer != 0),
+            Value::Float(_, set, min, max, _) if float.is_finite() => set(&mut after, float.clamp(*min, *max)),
+            Value::List(_, set, options) if (0..options.len() as i32).contains(&integer) => set(&mut after, integer),
+            Value::OpenRemapping => go_to_remap = true,
+            _ => {}
+        }
+    }
+    if open != 0 && go_to_remap {
+        page.picker_active = menu::open_binding_picker();
+        if page.picker_active {
+            if let Some(route) = &page.route { route.set_active(true); }
+            tracing::info!("GyroAim opened the remapping dialog while native Settings stayed open");
+        }
+    }
+    if open == 0 {
+        page.requested = None;
+    }
+    drop(state);
+    if after != before {
+        config::update_and_save(after);
+        tracing::info!("GyroAim applied changes from the native Settings page");
+    }
+}
+
+fn read_row(api: GameUi, row: Id) -> Option<(i32, f32)> {
+    let (mut integer, mut float, mut changed) = (0, 0.0, 0);
+    (api.poll_row?(api.ctx, row, &mut integer, &mut float, &mut changed) == OK && changed != 0)
+        .then_some((integer, float))
+}
+
+impl Page {
+    fn create(api: GameUi) -> Option<Self> {
+        let (create, add_tab, add_section, add_row) = (api.create?, api.add_tab?, api.add_section?, api.add_row?);
+        let defaults = Settings::default();
+        let current = config::current();
+        let mut id = 0;
+        if create(api.ctx, c"gVIro Aim".as_ptr(), &mut id) != OK { return None }
+        let page = Self {
+            api, id, rows: Vec::new(), requested: None, was_open: false, route: None, picker_active: false,
+        };
+        let rows = (|| {
+            let mut rows = Vec::new();
+            for (tab_name, section_name, values) in TABS {
+                let mut tab = 0;
+                if add_tab(api.ctx, id, tab_name.as_ptr(), &mut tab) != OK { return None }
+                let mut section = 0;
+                if add_section(api.ctx, tab, section_name.as_ptr(), &mut section) != OK { return None }
+                for (label, value) in *values {
+                    let options: Vec<_> = match value {
+                        Value::List(_, _, choices) => choices.iter().map(|name| name.as_ptr()).collect(),
+                        _ => Vec::new(),
+                    };
+                    // This descriptor contains plain scalars and pointers; the SDK copies strings and choices.
+                    let mut desc: RowDesc = unsafe { std::mem::zeroed() };
+                    desc.size = size_of::<RowDesc>() as u32;
+                    desc.label = label.as_ptr();
+                    match value {
+                        Value::Bool(get, _) => {
+                            desc.int_value = i32::from(get(current));
+                            desc.int_default = i32::from(get(defaults));
+                            if *label == c"Keyboard Menu Shortcut" {
+                                desc.help = c"Enable the configured menu key (F4 by default), including its Shift reload shortcut.".as_ptr();
+                            } else if *label == c"Controller Menu Shortcut" {
+                                desc.help = c"Enable R1 / RB + D-pad Down for the standalone menu. Turn this off to use that combo for gameplay.".as_ptr();
+                            }
+                        }
+                        Value::Float(get, _, min, max, step) => {
+                            desc.kind = 2;
+                            desc.float_value = get(current);
+                            desc.float_default = get(defaults);
+                            (desc.float_min, desc.float_max, desc.float_step) = (*min, *max, *step);
+                        }
+                        Value::List(get, _, _) => {
+                            desc.kind = 3;
+                            desc.int_value = get(current);
+                            desc.int_default = get(defaults);
+                            desc.options = options.as_ptr();
+                            desc.option_count = options.len() as u32;
+                        }
+                        Value::OpenRemapping => {
+                            desc.kind = 4;
+                            desc.help = c"Detect or browse controller buttons and combos without leaving Pause.".as_ptr();
+                        }
+                    }
+                    let mut row = 0;
+                    if add_row(api.ctx, section, &desc, &mut row) != OK { return None }
+                    rows.push((row, *value));
+                }
+            }
+            Some(rows)
+        })();
+        if let Some(rows) = rows { Some(Self { rows, ..page }) } else { page.destroy(); None }
+    }
+
+    fn sync(&mut self, settings: Settings) {
+        for (row, value) in &self.rows {
+            match value {
+                Value::Bool(get, _) => { self.api.set_int.map(|set| set(self.api.ctx, *row, get(settings).into())); }
+                Value::List(get, _, _) => { self.api.set_int.map(|set| set(self.api.ctx, *row, get(settings))); }
+                Value::Float(get, _, _, _, _) => { self.api.set_float.map(|set| set(self.api.ctx, *row, get(settings))); }
+                _ => {}
+            }
+        }
+    }
+
+    fn destroy(self) {
+        if let Some(destroy) = self.api.destroy { destroy(self.api.ctx, self.id); }
+    }
+}

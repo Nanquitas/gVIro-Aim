@@ -9,6 +9,9 @@ use std::time::Instant;
 
 use crate::{config, game, gyro, menu, steering, vodka};
 
+#[path = "vise_menu.rs"]
+pub(super) mod pause;
+
 const OK: i32 = 0;
 const ABI_MISMATCH: i32 = 2;
 const UNAVAILABLE: i32 = 7;
@@ -149,6 +152,7 @@ pub unsafe extern "C" fn vise_plugin_init(host: *const Host, info: *mut Info) ->
 #[unsafe(no_mangle)]
 pub extern "C" fn vise_plugin_shutdown(_host: *const Host) {
     HOST.store(ptr::null_mut(), Ordering::Release);
+    pause::shutdown();
     DRIVING.store(0, Ordering::Release);
     steering::update_context(false, false, true, Instant::now());
 }
@@ -164,6 +168,7 @@ fn tick() {
     }
     // SAFETY: this callback runs on VISE's script thread under the registration owner.
     let host = unsafe { &*host };
+    pause::register(host);
     if FIRST_TICK.swap(false, Ordering::AcqRel) {
         tracing::info!("GyroAim VISE steering tick active");
     }

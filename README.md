@@ -24,7 +24,7 @@ Verified against source for build `1.0.2.1` (`b99f876b...`, PE timestamp `1_794_
 
 Settings and remap rules below describe the Windows builds. See the PengVIn README for its installation, supported controllers, and differences.
 
-- **No hotkey conflicts:** `F4` and `RB + D-pad down` (`R1 + D-pad down`) are free on all three `GyroAim.dll` layers.
+- **Optional menu shortcuts:** disable `F4` or `RB + D-pad down` (`R1 + D-pad down`) if another mod or binding uses them.
 - **Standalone Windows build:** `GyroAim.dll` sends tilt steering via `XInputGetState`, which requires an XInput device or a wrapper such as DS4Windows or Steam Input. The overlay captures keyboard and XInput/SDL3 controller buttons. Native PlayStation HID buttons may still reach the game.
 
 ## Features
@@ -72,10 +72,14 @@ Settings and remap rules below describe the Windows builds. See the PengVIn READ
 
 1. Enable [VISE](https://github.com/letilav0/VISE) for the Native runner. Close the game before replacing the module.
 2. Copy `GyroAim.dll` to VISE's `plugins\` folder as `GyroAim.asi`. Move any existing `mods\GyroAim.dll` out of the loader's search path so only one copy starts.
-3. Keep `GyroAim.ini` and `GyroRemap.ini` in `mods\`. Enable **Gyro Steering** in the `F4` overlay or set `steering = true` in `GyroAim.ini`.
+3. Keep `GyroAim.ini` and `GyroRemap.ini` in `mods\`. Open **Pause → VISE Plugins → gVIro Aim → Steering** and enable **Gyro Steering**. Under **Other**, **Keyboard Menu Shortcut** and **Controller Menu Shortcut** independently control access to the standalone overlay.
 4. Connect your DualSense, take the driver's seat of a car, and tilt the controller. Check `mods\GyroAim.log` for `steering_output="VISE"` and the controller connection.
 
 VISE applies the tilt to the car's steering axis on the game script tick. Throttle and brake use their usual controls. Steering returns to the stick when the controller is centered or disconnects. The VISE build uses HID and SDL3 for controller input and leaves XInput-only remapping to the standalone build.
+
+The **Aiming** tab holds camera settings. Select **Remapping → Choose a Button or Combo** or **Other → Button Remapping** to open the picker over Pause. Use **Detect a two-button combo** or **Detect a single button**, or open **Browse buttons and combos** to choose manually. Pick when the binding applies. Use **Detect a keyboard key** and confirm the detected key to save, or open **Browse keyboard keys** to choose manually. **Unbound** removes the binding for the selected context directly. Press **Esc** or the controller's back button to go back. Use **Page Up / Page Down** to jump through the lists with a keyboard. Detection times out after ten seconds. Press **Esc** or click **Cancel capture** to stop it early.
+
+The dialog uses PlayStation, Xbox or Nintendo button names based on the controller, and shows keyboard or controller navigation hints. Bindings use USB or Bluetooth Sony HID inputs, including the DualSense Edge buttons exposed in full HID reports, and inputs from supported SDL controllers. Assign an existing gameplay keyboard key. The controller's usual actions can still occur alongside the key. Bindings are suspended in Pause and are independent of the legacy global `shift` modifier. Both editors use `GyroRemap.ini`.
 
 ## Configuration (`GyroAim.ini`)
 
@@ -84,7 +88,10 @@ Environment variables `LARP_DS_GYRO_*` override values from `GyroAim.ini` when s
 | Key | Env override | Default | Description |
 |---|---|---|---|
 | `enabled` | `LARP_DS_GYRO` | `true` | Enable or disable gyro aiming |
-| `menu_key` | `LARP_DS_GYRO_MENU_KEY` | `F4` | Hotkey to toggle live settings menu (`Shift+<key>` reloads INI; `F1`–`F12`, `Insert`, `Home`, `End`, `PgUp`, `PgDn`, `ScrollLock`, `Pause`, `0x..`, `none`). RB + D-pad down always works on a controller |
+| `menu_key` | `LARP_DS_GYRO_MENU_KEY` | `F4` | Keyboard shortcut for the standalone menu (`Shift+<key>` reloads INI; `F1`–`F12`, `Insert`, `Home`, `End`, `PgUp`, `PgDn`, `ScrollLock`, `Pause`, `0x..`, `none`). |
+| `keyboard_menu` | `LARP_DS_GYRO_KEYBOARD_MENU` | `true` | Enable the configured keyboard shortcut and its Shift reload. |
+| `controller_menu` | `LARP_DS_GYRO_CONTROLLER_MENU` | `true` | Enable the RB + D-pad Down shortcut. Disable it to free that combo for gameplay. |
+| `menu_ui` | `LARP_DS_GYRO_MENU_UI` | `auto` | Register the native Pause menu entry when VISE supports it. Set `standalone` to use the overlay. |
 | `check_updates` | `LARP_DS_GYRO_UPDATES` | `true` | Check GitHub once per session for a newer GyroAim release |
 | `sensitivity_x` | `LARP_DS_GYRO_X` | `100` | Horizontal sensitivity (`1`–`300`%) |
 | `sensitivity_y` | `LARP_DS_GYRO_Y` | `100` | Vertical sensitivity (`1`–`300`%) |
@@ -111,6 +118,8 @@ Environment variables `LARP_DS_GYRO_*` override values from `GyroAim.ini` when s
 ## Remapping (`GyroRemap.ini`)
 
 Experimental. Works with SDL3 gyro pads such as the 2026 Steam Controller while Steam Input is not running. DualShock 4 and DualSense are not supported here by `GyroAim.dll`; on PengVIn they are.
+
+In the standalone overlay, **Add a button combo** captures a held modifier and a second button from a supported SDL pad. Those rules share the global `shift` modifier. If a button is already configured as `shift`, hold it first. VODKA Continued Native's **F10 → Controller** still supports individual controller-to-controller assignments.
 
 ### In the game
 

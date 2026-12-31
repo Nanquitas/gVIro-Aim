@@ -98,12 +98,13 @@ pub fn reload() {
 
 /// A key press. `true` keeps it from the game.
 pub fn on_key(vk: u8, repeats: u16, modifiers: u8) -> bool {
-    let key = if config::current().menu_vk == Some(u32::from(vk)) && modifiers & MOD_SHIFT != 0 {
+    let menu_key_matches = config::current().menu_hotkey() == Some(u32::from(vk));
+    let key = if menu_key_matches && modifiers & MOD_SHIFT != 0 {
         if repeats > 0 {
             return true;
         }
         Key::Reload
-    } else if config::current().menu_vk == Some(u32::from(vk)) && !crate::pengvin::actions_registered() {
+    } else if menu_key_matches && !crate::pengvin::actions_registered() {
         if repeats > 0 {
             return true;
         }
@@ -140,7 +141,7 @@ pub fn step(now: Instant) {
     let mut state = PAD.lock().unwrap_or_else(PoisonError::into_inner);
     let pad = state.get_or_insert_default();
     let (pressed, repeated) = pad.repeater.update(buttons, now);
-    let combo = buttons & input::MENU_COMBO == input::MENU_COMBO;
+    let combo = config::current().controller_menu && buttons & input::MENU_COMBO == input::MENU_COMBO;
     if combo && !pad.combo {
         pad.quiet = true;
     }
@@ -391,7 +392,7 @@ fn draw_menu(p: &Painter, view: &View, width: f32, total: f32) {
 
     let footer = total - FOOTER_H;
     p.fill(0.0, footer, width, FOOTER_H, HEADER);
-    let key = config::format_vk(config::current().menu_vk);
+    let key = config::format_vk(config::current().menu_hotkey());
     let (keys, pad) = if view.remap {
         (
             format!("Keys   Up/Down select   Left/Right change / clear   Enter open   Esc back   {key} close"),
@@ -413,7 +414,7 @@ fn draw_notice(p: &Painter, text: &str) {
     p.fill(0.0, 0.0, NOTICE_W, NOTICE_H, HEADER);
     p.fill(0.0, 0.0, 5.0, NOTICE_H, GOOD);
     p.text(text, PAD_X, (6.0, 26.0), p.text_scale(16.0), inner, GOOD, LEFT);
-    let key = config::format_vk(config::current().menu_vk);
+    let key = config::format_vk(config::current().menu_hotkey());
     #[cfg(feature = "pengvin-update-check")]
     let hint = format!("Open GyroAim with {key} or RB + D-pad down, then press U / Y for the download page");
     #[cfg(not(feature = "pengvin-update-check"))]
