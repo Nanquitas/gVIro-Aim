@@ -8,17 +8,15 @@ https://github.com/user-attachments/assets/f190e0f2-e044-44b1-95f0-b73130ab2c6f
 
 ## Screenshots
 
-**VISE Settings → Steering.** Auto (Grip) shows both steering gestures in the help panel. The driving profile and its tuning stay on the same page.
+**VISE pause menu.** Open **Pause → VISE Plugins → gVIro Aim**. Select **Steering Mode** to see how Auto (Grip) blends the two steering gestures.
 
 ![Native Steering tab with Auto (Grip) selected and both diagrams visible](screenshots/vise-steering.jpg)
 
-**VISE Settings → Plane.** Roll and pitch have separate sensitivity, full-input angle, and inversion controls.
+[Plane](screenshots/vise-plane.jpg) · [Aiming](screenshots/vise-aiming.jpg) · [Other](screenshots/vise-other.jpg) · [Remapping](screenshots/vise-remapping.jpg)
 
-![Native Plane tab with the roll and pitch settings](screenshots/vise-plane.jpg)
+**Settings overlay.** The Windows and PengVIn overlays share the tab layout with the VISE pause page. Some controls depend on the build and runtime.
 
-**Standalone settings overlay**
-
-![GyroAim in-game live settings overlay](screenshots/overlay.jpg)
+![Windows settings overlay over the airport runway, with Steering, Plane, Aiming, Other and Remapping tabs](screenshots/overlay.jpg)
 
 ## Compatibility
 
@@ -57,12 +55,12 @@ Settings and remap rules below describe the Windows builds. See the PengVIn READ
 - **In-game live settings overlay (`F4` / **RB + D-pad down** / `Shift+F4`):**
   - Press **`F4`** (configurable via `menu_key`) or **RB + D-pad down** on a controller (R1 + D-pad down on PlayStation pads) to open the settings overlay. It is drawn over the game itself — no separate window, taskbar button or focus change, so fullscreen games are not minimised.
   - **Tab / Shift+Tab** and **LB / RB** switch settings tabs. Use the arrow keys or D-pad to select and change a setting, **Enter / A** to open a row, **R** to reload, and **Esc / B** to go back. Mouse clicks and scrolling also work on Windows. Settings apply immediately and save to `GyroAim.ini`.
-  - **Remapping** includes **Legacy Remapping Rules**, the existing editor for controller, mouse and trackpad rules. The Windows overlay also offers **Choose a Button or Combo**. Options that depend on the VISE runtime show **Requires VISE** when it is unavailable.
+  - **Remapping** includes **Legacy Remapping Rules**, the existing editor for controller, mouse and trackpad rules. The Windows overlay also offers **Choose a Button or Combo** for controller-to-keyboard bindings. Options that depend on the VISE runtime show **Requires VISE** when it is unavailable.
   - Press **`Shift+F4`** to reload `GyroAim.ini` without restarting.
 - **Update notice:** once per session GyroAim asks GitHub for the latest release. If a newer one is out, a notice pops up at the top of the game for a few seconds and the overlay header shows it; press `U` / `Y` in the overlay to open the download page. Turn it off with `check_updates = false`.
 - **Advanced DualSense / DS4 features (ported from `joisful/vodka-dualsense`):**
   - **Touchpad gate (`touch_gate`):** Enable gyro only while touching the DualSense or DualShock 4 touchpad, or use contact to pause gyro temporarily.
-  - **Gyro steering (`steering`):** Turn the controller like a wheel, with configurable sensitivity, deadzone, and lock angle. The gyro and gravity track the neutral grip so pointing the controller up or down does not reverse steering. It auto-recenters on vehicle entry and on a quick **two-finger touchpad tap**, and pauses gyro aiming while steering is live.
+  - **Gyro steering (`steering`):** Lower one grip with the controller flat, or turn the controller like a wheel when holding it upright. **Auto (Grip)** blends those gestures by default. Sensitivity, deadzone and full-input angle are configurable. Steering centers on vehicle entry and on a quick **two-finger touchpad tap**, and pauses gyro aiming while steering is live.
 
 - **Steam Controller & extra-button remapping (experimental, new in v0.3.0):**
   - Maps inputs XInput can't carry (2026 Steam Controller grips and trackpads, plus extra buttons on other non-Sony SDL3 gyro pads) to Xbox buttons, keyboard keys or mouse buttons
@@ -101,7 +99,7 @@ The ASI requires a runner with [VISE](https://github.com/letilav0/VISE) and a gy
 
 The VISE Settings page lives in Pause so each mod does not need its own menu shortcut. The keyboard and controller shortcuts remain optional ways to reach the standalone overlay.
 
-The **Steering** tab holds car sensitivity, deadzone, lock angle, inversion, response curve, and a separate smoothing setting. Turn the controller in the plane of its face, even when holding it flat. Tilting one side down or raising the controller is less likely to add steering. Gravity corrects a near-center angle while you raise the controller and preserves the angle of a held turn. On Native, smaller gyro movements are softened at parking and city speeds, while tight turns reach full lock with less rotation. This assist fades out by 34 km/h. The left stick is always available, and countersteering progressively hands control back to it. Throttle and brake use their usual controls.
+The **Steering** tab holds car sensitivity, deadzone, lock angle, inversion, response curve, and a separate smoothing setting. Gravity corrects a near-center angle while you raise the controller and preserves the angle of a held turn. On Native, smaller gyro movements are softened at parking and city speeds, while tight turns reach full lock with less rotation. This assist fades out by 34 km/h. The left stick is always available, and countersteering progressively hands control back to it. Throttle and brake use their usual controls.
 
 Choose **Custom**, **Responsive**, **Balanced**, or **Comfort** under **Steering Profile**. Custom starts with your existing settings. Each profile saves its own sensitivity, deadzone, lock angle, response curve, smoothing and high-speed softening. **Restore Selected Profile** returns that profile to its original values. For Custom, that means the factory values. Inversion, gyro activation and the touchpad gate are shared across profiles. Start with Balanced for general driving.
 
@@ -119,7 +117,7 @@ The Plane tab was checked in game and the flight input logic was covered by auto
 
 The **Aiming** tab holds camera settings. Select **Remapping → Choose a Button or Combo** or **Other → Button Remapping** to open the picker over Pause. Use **Detect a two-button combo** or **Detect a single button**, or open **Browse buttons and combos** to choose manually. Pick when the binding applies. Use **Detect a keyboard key** and confirm the detected key to save, or open **Browse keyboard keys** to choose manually. **Unbound** removes the binding for the selected context directly. Press **Esc** or the controller's back button to go back. Use **Page Up / Page Down** to jump through the lists with a keyboard. Detection times out after ten seconds. Press **Esc** or click **Cancel capture** to stop it early.
 
-The dialog uses PlayStation, Xbox or Nintendo button names based on the controller, and shows keyboard or controller navigation hints. Bindings use USB or Bluetooth Sony HID inputs, including the DualSense Edge buttons exposed in full HID reports, and inputs from supported SDL controllers. Assign an existing gameplay keyboard key. The controller's usual actions can still occur alongside the key. Bindings are suspended in Pause and are independent of the legacy global `shift` modifier. Both editors use `GyroRemap.ini`.
+The dialog uses PlayStation, Xbox or Nintendo button names based on the controller, and shows keyboard or controller navigation hints. On Windows, bindings work over Sony HID even when SDL3 is unavailable. They also work with supported SDL controllers. Assign an existing gameplay keyboard key. The controller's usual actions can still occur alongside the key. Bindings are suspended in Pause and each combo picks its own modifier. The selector adds or edits a `bind.*` entry in `GyroRemap.ini`, alongside any existing rules.
 
 I do not use remapping in regular play. The VISE picker opens, but saving a binding and exercising it end to end in game has not been verified on this branch. There may be regressions in that workflow.
 
@@ -173,13 +171,15 @@ Environment variables `LARP_DS_GYRO_*` override values from `GyroAim.ini` when s
 
 ## Remapping (`GyroRemap.ini`)
 
-Experimental. Works with SDL3 gyro pads such as the 2026 Steam Controller while Steam Input is not running. DualShock 4 and DualSense are not supported here by `GyroAim.dll`; on PengVIn they are.
+**Legacy Remapping Rules** is the existing rule editor. It supports context-specific controller, keyboard, mouse and trackpad outputs, including holds, toggles, and the shared `shift` layer. Existing rules use the same `GyroRemap.ini` syntax. On Windows these rules use supported SDL3 pads such as the 2026 Steam Controller with Steam Input disabled. PengVIn also supports DualShock 4 and DualSense here.
+
+On Windows, use **Choose a Button or Combo** for a direct controller-to-keyboard binding, including with a Sony HID pad. Its `bind.*` entries are independent of the legacy rules.
 
 In the standalone overlay, **Add a button combo** captures a held modifier and a second button from a supported SDL pad. Those rules share the global `shift` modifier. If a button is already configured as `shift`, hold it first. VODKA Continued Native's **F10 → Controller** still supports individual controller-to-controller assignments.
 
 ### In the game
 
-Open the overlay (`F4` or RB + D-pad down) and choose **Button Remapping** at the bottom. **Add a rule** waits for you to press the button, grip or trackpad you want to remap: click a trackpad to pick its click, or rest a finger on it to pick its touch. Then choose what it does and where it is active. Changes apply and save to `GyroRemap.ini` right away; your comments stay, and the previous file is kept as `GyroRemap.ini.bak`. Trackpad, mouse and haptic settings are in there too.
+Open the overlay (`F4` or RB + D-pad down) and choose **Remapping → Legacy Remapping Rules**. **Add a rule** waits for you to press the button, grip or trackpad you want to remap. Click a trackpad to pick its click, or rest a finger on it to pick its touch. Then choose what it does and where it is active. Changes apply and save to `GyroRemap.ini` right away. The file keeps your comments and saves the previous version as `GyroRemap.ini.bak`. Trackpad, mouse and haptic settings are in the same editor.
 
 The grips are listed as L4, L5, R4 and R5. The first time a Steam Controller connects and there is no `GyroRemap.ini`, one is created with a single rule: the left trackpad does nothing (its click would otherwise open the map). Delete that rule in the menu to get the map back.
 
