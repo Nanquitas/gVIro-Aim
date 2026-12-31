@@ -137,6 +137,12 @@ pub unsafe extern "C" fn vise_plugin_init(host: *const Host, info: *mut Info) ->
     if status != OK || !vodka::start_vise() {
         HOST.store(ptr::null_mut(), Ordering::Release);
         if status == OK {
+            if let Some(log) = api.log {
+                // SAFETY: the host table outlives this call, and VISE copies the text.
+                unsafe {
+                    log(api.ctx, 3, View::new("gVIro Aim: not started, another copy is already running. Remove mods\\GyroAim.dll to use the VISE version"));
+                }
+            }
             // SAFETY: this is the handle returned by the host above.
             unsafe { unregister(api.ctx, tick) };
         }

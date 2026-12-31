@@ -9,12 +9,13 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::atomic::AtomicUsize;
 use std::time::Duration;
 
-use windows_sys::Win32::Foundation::HMODULE;
+use windows_sys::Win32::Foundation::{ERROR_ALREADY_EXISTS, GetLastError, HMODULE};
 use windows_sys::Win32::System::LibraryLoader::{
     GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS, GET_MODULE_HANDLE_EX_FLAG_PIN, GetModuleFileNameW,
     GetModuleHandleExW,
 };
 use windows_sys::Win32::System::SystemServices::DLL_PROCESS_ATTACH;
+use windows_sys::Win32::System::Threading::{CreateMutexW, GetCurrentProcessId};
 
 use crate::{config, game, gyro, hid, hook, menu, remap, sdl, steering, update, xinput};
 
@@ -162,8 +163,36 @@ pub(super) fn start_vise() -> bool {
     start(MODULE.load(Ordering::Acquire))
 }
 
+/// Claims this process for one copy of the mod. The standalone DLL and the VISE
+/// ASI can both be installed, and two running copies would apply the gyro twice.
+fn claim_process(name: &str) -> bool {
+    let name: Vec<u16> = name.encode_utf16().chain(Some(0)).collect();
+    // SAFETY: the name is NUL-terminated. The handle stays open on purpose, so
+    // the claim lasts as long as the process.
+    unsafe { !CreateMutexW(std::ptr::null(), 0, name.as_ptr()).is_null() && GetLastError() != ERROR_ALREADY_EXISTS }
+}
+
+/// Releases before the claim existed only shipped as `GyroAim.dll`. One that is
+/// loaded without holding the claim is such a release, already running.
+#[cfg(feature = "vise")]
+fn older_dll_loaded() -> bool {
+    use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
+    // SAFETY: a lookup by name that takes no reference to the module.
+    unsafe { !GetModuleHandleW(windows_sys::w!("GyroAim.dll")).is_null() }
+}
+
+#[cfg(not(feature = "vise"))]
+fn older_dll_loaded() -> bool {
+    false
+}
+
 fn start(module: usize) -> bool {
     if module == 0 || STARTED.swap(true, Ordering::AcqRel) {
+        return false;
+    }
+    // SAFETY: no arguments, and it cannot fail.
+    let process = unsafe { GetCurrentProcessId() };
+    if !claim_process(&format!("Local\\gVIroAim-{process}")) || older_dll_loaded() {
         return false;
     }
     // The camera hook and worker threads stay in place until the process exits.
@@ -194,4 +223,17 @@ pub extern "system" fn DllMain(module: HMODULE, reason: u32, _reserved: *mut c_v
         }
     }
     1
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_the_first_copy_claims_the_process() {
+        let name = format!("Local\\gVIroAim-test-{}", std::process::id());
+        assert!(claim_process(&name));
+        assert!(!claim_process(&name));
+        assert!(claim_process(&format!("{name}-other")));
+    }
 }
