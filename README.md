@@ -92,7 +92,7 @@ The script produces `target\dist\windows\standalone\GyroAim.dll` and `target\dis
 
 The ASI requires a runner with [VISE](https://github.com/letilav0/VISE) and a gyro-capable controller. The plugin checks the VISE host interfaces and the supported title build's vehicle input handler. The documented setup was tested only with the **Native** renderer in [VODKA Continued](https://git.gtahub.st/ClemEsBot1/vodka-continued) 1.1.6 beta 1 and VISE 1.2.2. The standalone DLL needs neither VISE nor the Native renderer.
 
-1. Close the game. Copy the `GyroAim.asi` from the VISE build to the active VISE installation's `plugins\` folder. When migrating from the standalone build, move `mods\GyroAim.dll` out of the loader's search path so only the ASI loads.
+1. Close the game. Download `GyroAim-VISE-<version>-win64.zip` from the release page and copy `GyroAim.asi` to the active VISE installation's `plugins\` folder. When migrating from the standalone build, move `mods\GyroAim.dll` out of the loader's search path so only the ASI loads.
 2. Keep any existing `GyroAim.ini` and `GyroRemap.ini` in the runner's `mods\` directory. The plugin creates a default `GyroAim.ini` if none exists. If the renderer has built-in gyro aiming enabled, turn it off to avoid double input.
 3. Launch the runner with VISE enabled. Open **Pause → VISE Plugins → gVIro Aim**. Enable **Gyro Steering** in **Steering**, or **Gyro Flight** in **Plane**. Under **Other**, **Keyboard Menu Shortcut** and **Controller Menu Shortcut** independently control the fallback overlay.
 4. Take the driver's seat of a car or the pilot's seat of a fixed-wing plane. Check `mods\GyroAim.log` for `steering_output="VISE"` and the controller connection if the gyro does not respond.
