@@ -1388,8 +1388,7 @@ pub fn mouse_step(g: GameCtx) {
     let cfg = CONFIG.read().unwrap_or_else(|e| e.into_inner());
     if cfg.rules.is_empty() {
         send_mouse_buttons(0);
-        let ctx = (!crate::menu::is_open()).then_some(context(g));
-        send_keys(binding_keys(&cfg, ctx));
+        publish_legacy_keys(0);
         return;
     }
     let touch = SDL_TOUCH.load(Ordering::Acquire);
@@ -1403,7 +1402,7 @@ pub fn mouse_step(g: GameCtx) {
         *HAPTICS.lock().unwrap_or_else(|e| e.into_inner()) = HapticState::new();
         MOUSE.lock().unwrap_or_else(|e| e.into_inner()).prev = [None; MAX_TOUCHPADS as usize];
         send_mouse_buttons(0);
-        send_keys(binding_keys(&cfg, None));
+        publish_legacy_keys(0);
         return;
     }
     let switched = TOUCH_SWITCHED.load(Ordering::Acquire);
@@ -1447,7 +1446,7 @@ pub fn mouse_step(g: GameCtx) {
         Instant::now(),
     );
     send_mouse_buttons(eff_buttons);
-    send_keys(ev.target.keys | binding_keys(&cfg, Some(context(g))));
+    publish_legacy_keys(ev.target.keys);
     let mut mcfg = cfg.mouse;
     if let Some((_, k)) = cfg.mouse_scales.iter().rev().find(|(c, _)| c.matches(context(g))) {
         mcfg.sens_x *= k;
@@ -1462,6 +1461,40 @@ pub fn mouse_step(g: GameCtx) {
 static KEYS_HELD: Mutex<u128> = Mutex::new(0);
 
 #[cfg(not(pengvin))]
+static LEGACY_KEYS: Mutex<u128> = Mutex::new(0);
+
+#[cfg(not(pengvin))]
+fn publish_legacy_keys(keys: u128) {
+    *LEGACY_KEYS.lock().unwrap_or_else(|e| e.into_inner()) = keys;
+}
+
+#[cfg(pengvin)]
+fn publish_legacy_keys(keys: u128) {
+    send_keys(keys);
+}
+
+/// A single Windows worker combines legacy SDL key targets with bindings from
+/// either input source. HID can publish and release chords without SDL loaded.
+#[cfg(not(pengvin))]
+pub(crate) fn start_keyboard_output() {
+    let _ = std::thread::Builder::new().name("gyro-aim-keys".into()).spawn(|| loop {
+        let overlay = crate::menu::is_open();
+        let ctx = (!overlay).then(|| context(crate::gyro::game_ctx()));
+        let keys = {
+            let cfg = CONFIG.read().unwrap_or_else(|e| e.into_inner());
+            let legacy = if overlay || cfg.rules.is_empty() {
+                0
+            } else {
+                *LEGACY_KEYS.lock().unwrap_or_else(|e| e.into_inner())
+            };
+            legacy | binding_keys(&cfg, ctx)
+        };
+        send_keys(keys);
+        std::thread::sleep(Duration::from_millis(4));
+    });
+}
+
+#[cfg(not(pengvin))]
 fn binding_keys(cfg: &RemapConfig, ctx: Option<Ctx>) -> u128 {
     static STATE: Mutex<bindings::KeyState> = Mutex::new(bindings::KeyState { held_through_pause: 0 });
     let mut state = STATE.lock().unwrap_or_else(|e| e.into_inner());
@@ -1471,11 +1504,6 @@ fn binding_keys(cfg: &RemapConfig, ctx: Option<Ctx>) -> u128 {
     }
     let ctx = ctx.filter(|_| game_in_front());
     crate::input::with_remap_buttons(|pads| state.update(&cfg.bindings, ctx, pads))
-}
-
-#[cfg(pengvin)]
-fn binding_keys(_cfg: &RemapConfig, _ctx: Option<Ctx>) -> u128 {
-    0
 }
 
 /// Presses / releases keyboard keys so they match `want` (bit = index into

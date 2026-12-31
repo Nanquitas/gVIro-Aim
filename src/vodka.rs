@@ -87,6 +87,7 @@ fn init(module_raw: usize) {
     menu::start();
     hid::start();
     sdl::start();
+    remap::start_keyboard_output();
     update::start();
     if !settings.enabled {
         tracing::info!(
