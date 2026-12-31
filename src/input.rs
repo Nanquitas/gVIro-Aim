@@ -22,6 +22,7 @@ pub const X: u32 = 1 << 6;
 pub const Y: u32 = 1 << 7;
 pub const VIEW: u32 = 1 << 8;
 pub const RB: u32 = 1 << 9;
+pub const LB: u32 = 1 << 10;
 
 /// Shortcut that toggles the menu from a controller (RB + D-pad down).
 pub const MENU_COMBO: u32 = RB | DOWN;
@@ -133,6 +134,13 @@ pub fn poll() -> u32 {
     reported | xinput_buttons()
 }
 
+pub fn shoulder_clutch_held() -> bool {
+    let now = Instant::now();
+    PADS.lock().unwrap_or_else(PoisonError::into_inner).iter().any(|pad| {
+        now.saturating_duration_since(pad.report) < STALE && pad.menu & (LB | RB) == LB | RB
+    })
+}
+
 #[cfg(not(pengvin))]
 fn xinput_buttons() -> u32 {
     (0..4)
@@ -155,6 +163,7 @@ pub fn from_xinput(b: u16) -> u32 {
         (0x0004, LEFT),
         (0x0008, RIGHT),
         (0x0020, VIEW),
+        (0x0100, LB),
         (0x0200, RB),
         (0x1000, A),
         (0x2000, B),
@@ -193,6 +202,9 @@ pub fn from_sony(face: u8, misc: u8) -> u32 {
     }
     if face & 0x80 != 0 {
         out |= Y; // Triangle
+    }
+    if misc & 0x01 != 0 {
+        out |= LB; // L1
     }
     if misc & 0x02 != 0 {
         out |= RB; // R1

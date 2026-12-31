@@ -933,7 +933,9 @@ impl Tracker {
         if !ctx.in_driving_seat {
             self.driving_toggle_on = false;
         }
-        if ctx.paused || !self.settings.enabled || (self.settings.touch_gate && !ctx.touched) {
+        if ctx.paused || !self.settings.enabled || !self.settings.touch_gate.allows(ctx.touched)
+            || (self.settings.shoulder_clutch && crate::input::shoulder_clutch_held())
+        {
             return false;
         }
         if ctx.in_driving_seat && ctx.steering_live {
@@ -1245,7 +1247,7 @@ mod tests {
     fn touch_gate_and_steering_suspend_gyro_aiming() {
         let mut pad = Tracker::new(
             ImuCalibration::default(),
-            Settings { touch_gate: true, ..raw_settings() },
+            Settings { touch_gate: crate::config::TouchGate::WhileTouched, ..raw_settings() },
         );
         let t0 = Instant::now();
         let r = dualsense_usb(0, -160);

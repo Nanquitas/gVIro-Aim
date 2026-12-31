@@ -10,8 +10,9 @@ use std::time::{Duration, Instant};
 use windows_sys::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
 use windows_sys::core::w;
 
-use crate::config::{self, ActivationMode, DrivingMode, GyroSpace, Settings};
+use crate::config::{self, ActivationMode, DrivingMode, GyroSpace, Settings, SteeringMode, SteeringProfile, TouchGate};
 use crate::menu;
+
 use super::{Handle, Host, OK, View};
 
 type Id = u32;
@@ -94,6 +95,7 @@ enum Value {
     Bool(fn(Settings) -> bool, fn(&mut Settings, bool)),
     Float(fn(Settings) -> f32, fn(&mut Settings, f32), f32, f32, f32),
     List(fn(Settings) -> i32, fn(&mut Settings, i32), &'static [&'static CStr]),
+    RestoreSteeringProfile,
     OpenRemapping,
 }
 
@@ -108,15 +110,47 @@ macro_rules! slider {
         Value::Float(|s| s.$($field).+, |s, value| s.$($field).+ = value, $min, $max, $step)
     };
 }
+macro_rules! touch_gate {
+    ($($field:ident).+) => {
+        Value::List(
+            |s| s.$($field).+ as i32,
+            |s, value| s.$($field).+ = TouchGate::Off.cycle(value),
+            &[c"Off", c"Enable on Touch", c"Pause on Touch"],
+        )
+    };
+}
+macro_rules! steering_slider {
+    ($field:ident, $min:literal, $max:literal, $step:literal) => {
+        Value::Float(|s| s.steering_tuning().$field, |s, value| s.steering_tuning_mut().$field = value, $min, $max, $step)
+    };
+}
 
 static TABS: &[Tab] = &[
     (c"Steering", c"Car Steering", &[
         (c"Gyro Steering", switch!(steering)),
-        (c"Steering Sensitivity", slider!(steering_sensitivity, 0.2, 5.0, 0.1)),
-        (c"Steering Deadzone (degrees)", slider!(steering_deadzone_deg, 0.0, 15.0, 0.5)),
-        (c"Steering Lock (degrees)", slider!(steering_lock_deg, 10.0, 90.0, 1.0)),
+        (c"Steering Mode", Value::List(
+            |s| s.steering_mode as i32,
+            |s, value| s.steering_mode = SteeringMode::from_index(value),
+            &[c"Wheel (A)", c"Side Tilt (B)", c"Auto (Grip)"],
+        )),
+        (c"Steering Profile", Value::List(
+            |s| s.steering_profile as i32,
+            |s, value| s.steering_profile = SteeringProfile::from_index(value),
+            &[c"Custom", c"Responsive", c"Balanced", c"Comfort"],
+        )),
+        (c"Restore Selected Profile", Value::RestoreSteeringProfile),
+        (c"Steering Sensitivity", steering_slider!(sensitivity, 0.2, 5.0, 0.1)),
+        (c"Steering Deadzone (degrees)", steering_slider!(deadzone_deg, 0.0, 15.0, 0.5)),
+        (c"Steering Lock (degrees)", steering_slider!(lock_deg, 10.0, 90.0, 1.0)),
         (c"Invert Steering", switch!(steering_invert)),
-        (c"Steering Response Curve", slider!(steering_expo, 0.0, 1.0, 0.05)),
+        (c"Steering Response Curve", steering_slider!(expo, 0.0, 1.0, 0.05)),
+        (c"Steering Smoothing (ms)", steering_slider!(smoothing_ms, 0.0, 100.0, 5.0)),
+        (c"High-Speed Center Softening (%)", Value::Float(
+            |s| s.steering_tuning().speed_softening * 100.0,
+            |s, value| s.steering_tuning_mut().speed_softening = value / 100.0,
+            0.0, 80.0, 5.0,
+        )),
+        (c"Steering Touchpad Gate", touch_gate!(steering_touch_gate)),
     ]),
     (c"Plane", c"Gyro Flight Controls", &[
         (c"Gyro Flight", switch!(plane.enabled)),
@@ -127,6 +161,7 @@ static TABS: &[Tab] = &[
         (c"Full Pitch Input (degrees)", slider!(plane.pitch_lock_deg, 10.0, 90.0, 1.0)),
         (c"Invert Roll", switch!(plane.invert_roll)),
         (c"Invert Pitch", switch!(plane.invert_pitch)),
+        (c"Touchpad Gate", touch_gate!(plane.touch_gate)),
     ]),
     (c"Aiming", c"Camera", &[
         (c"Gyro Aiming", switch!(enabled)),
@@ -144,9 +179,10 @@ static TABS: &[Tab] = &[
         (c"Deadzone (deg/s)", slider!(deadzone_dps, 0.0, 5.0, 0.1)),
         (c"Acceleration", slider!(accel_max, 1.0, 4.0, 0.1)),
         (c"Auto Calibrate", switch!(auto_calibrate)),
-        (c"Touchpad Gate", switch!(touch_gate)),
+        (c"Touchpad Gate", touch_gate!(touch_gate)),
     ]),
     (c"Other", c"Tools", &[
+        (c"Hold L1 + R1 / LB + RB to Pause Gyro", switch!(shoulder_clutch)),
         (c"Button Remapping", Value::OpenRemapping),
         (c"Keyboard Menu Shortcut", Value::Bool(|s| s.menu_hotkey().is_some(), Settings::set_keyboard_menu)),
         (c"Controller Menu Shortcut", switch!(controller_menu)),
@@ -156,6 +192,53 @@ static TABS: &[Tab] = &[
         (c"Choose a Button or Combo", Value::OpenRemapping),
     ]),
 ];
+
+fn row_help(label: &CStr) -> &'static CStr {
+    match label.to_bytes() {
+        b"Gyro Steering" => c"Use motion to steer from the driver's seat. If the car pulls to one side, use Steering Touchpad Gate to pause gyro and set a new center.",
+        b"Steering Mode" => c"Wheel (A): turn the controller like a wheel. Side Tilt (B): lower one grip and raise the other. Auto (Grip): use B flat or triggers-down, then blend to A as you raise the controller.",
+        b"Steering Touchpad Gate" => c"With a supported touchpad, Pause on Touch is the default. Touch to pause gyro. Hold the controller straight and release to recenter. The left stick still works. A quick two-finger tap resets center in any gate mode.",
+        b"Steering Profile" => c"Balanced is a starting point. Responsive turns quicker. Comfort softens small corrections. Custom starts with your existing settings. Each profile saves its own tuning.",
+        b"Restore Selected Profile" => c"Restore the selected preset's sliders. Custom goes back to factory values. Other profiles and shared controls keep their settings.",
+        b"Steering Sensitivity" => c"Scales how much steering the same tilt gives you. Start at 1.0. Raise it for quicker turns and lower it for finer control.",
+        b"Steering Deadzone (degrees)" => c"Controller tilt ignored around center. Raise it if the car wanders with steady hands. Lower it if fine corrections are hard to make. Try 1.5 to 2 degrees.",
+        b"Steering Lock (degrees)" => c"Controller tilt needed for full steering at sensitivity 1.0. A larger angle makes steering less abrupt. Try 45 degrees.",
+        b"Invert Steering" => c"Reverse the direction of gyro steering. The left stick keeps its usual direction.",
+        b"Steering Response Curve" => c"Higher values soften small movements around center while keeping full steering at the end. Try 0.55 for precise corrections.",
+        b"Steering Smoothing (ms)" => c"Time in milliseconds used to smooth gyro steering. Higher values reduce jitters and add lag. Zero disables smoothing. Try 20 ms.",
+        b"High-Speed Center Softening (%)" => c"Reduces small gyro corrections by up to this percentage. It starts at 25 km/h, reaches the setting at 100 km/h and stays there at any higher speed. Try 25%.",
+        b"Touchpad Gate" => c"Off ignores touch. Enable on Touch uses gyro while your finger rests on the pad. Pause on Touch temporarily releases gyro while you touch it.",
+        b"Gyro Flight" => c"Tilt the controller to roll and pitch from the pilot seat of a fixed-wing plane. Your grip on entry sets the neutral position.",
+        b"Roll Sensitivity" => c"Higher values make the wings bank more for the same sideways tilt.",
+        b"Pitch Sensitivity" => c"Higher values move the nose more when you raise or lower the trigger edge.",
+        b"Flight Deadzone (degrees)" => c"Ignore small movements around the neutral grip on both flight axes. Increase it if the plane responds to hand tremor.",
+        b"Full Roll Input (degrees)" => c"Sideways tilt needed to reach full roll at sensitivity 1.0.",
+        b"Full Pitch Input (degrees)" => c"Forward or backward tilt needed to reach full pitch at sensitivity 1.0.",
+        b"Invert Roll" => c"Reverse the gyro direction for banking.",
+        b"Invert Pitch" => c"Reverse the gyro direction for raising and lowering the nose.",
+        b"Gyro Aiming" => c"Allow gyro to move the camera when your chosen activation condition is met.",
+        b"Horizontal Sensitivity" => c"Sets how far the camera turns left or right for the same controller movement.",
+        b"Vertical Sensitivity" => c"Sets how far the camera moves up or down for the same controller movement.",
+        b"Sniper Horizontal" => c"Horizontal gyro sensitivity while using a sniper rifle.",
+        b"Sniper Vertical" => c"Vertical gyro sensitivity while using a sniper rifle.",
+        b"Invert Horizontal" => c"Reverse horizontal gyro aiming.",
+        b"Invert Vertical" => c"Reverse vertical gyro aiming.",
+        b"Activation" => c"Choose when gyro aiming is active, such as while holding L2 or whenever a weapon is held.",
+        b"Camera Gyro in Vehicles" => c"Choose how to activate camera gyro as a driver. Gyro Steering and Gyro Flight use their own settings.",
+        b"Gyro Space" => c"Choose the reference for aiming motion. Player Space follows your grip, World Space follows gravity, and Local Pad uses fixed controller axes.",
+        b"Smoothing (ms)" => c"Filter camera movements over this time. Increase it for steadier aim or lower it for a faster response.",
+        b"Stabilization (deg/s)" => c"Reduces the effect of very slow camera movement to steady fine aim.",
+        b"Deadzone (deg/s)" => c"Ignore gyro rotation slower than this rate when aiming.",
+        b"Acceleration" => c"Controls how much faster controller motions increase camera sensitivity.",
+        b"Auto Calibrate" => c"Learn the gyro's resting sensor drift when the controller is still.",
+        b"Hold L1 + R1 / LB + RB to Pause Gyro" => c"Temporarily suspend aiming, steering and flight gyro while you hold both shoulder buttons.",
+        b"Keyboard Menu Shortcut" => c"Enable the configured menu key (F4 by default), including its Shift reload shortcut.",
+        b"Controller Menu Shortcut" => c"Enable R1 / RB + D-pad Down for the standalone menu. Turn this off to use that combo for gameplay.",
+        b"Check for Updates" => c"Check GitHub once per session for a newer gVIro Aim release.",
+        b"Button Remapping" | b"Choose a Button or Combo" => c"Detect or browse controller buttons and combos without leaving Pause.",
+        _ => c"",
+    }
+}
 
 struct Route {
     ctx: usize,
@@ -186,6 +269,7 @@ static NEXT_REGISTER: Mutex<Option<Instant>> = Mutex::new(None);
 pub(super) fn shutdown() {
     // VISE releases its tables on shutdown. Stop the window timer from calling into them.
     *PAGE.lock().unwrap_or_else(|e| e.into_inner()) = None;
+
     menu::close_binding_picker();
 }
 
@@ -298,15 +382,23 @@ pub(crate) fn poll() {
     let before = config::current();
     let mut after = before;
     let mut go_to_remap = false;
+    let mut restore_profile = false;
     for (row, value) in &page.rows {
         let Some((integer, float)) = read_row(api, *row) else { continue };
         match value {
             Value::Bool(_, set) => set(&mut after, integer != 0),
             Value::Float(_, set, min, max, _) if float.is_finite() => set(&mut after, float.clamp(*min, *max)),
             Value::List(_, set, options) if (0..options.len() as i32).contains(&integer) => set(&mut after, integer),
+            Value::RestoreSteeringProfile => restore_profile = true,
             Value::OpenRemapping => go_to_remap = true,
             _ => {}
         }
+    }
+    if restore_profile {
+        after.reset_steering_profile();
+    }
+    if open != 0 && (restore_profile || after.steering_profile != before.steering_profile) {
+        page.sync(after);
     }
     if open != 0 && go_to_remap {
         page.picker_active = menu::open_binding_picker();
@@ -321,8 +413,12 @@ pub(crate) fn poll() {
     drop(state);
     if after != before {
         config::update_and_save(after);
+        if after.steering_mode != before.steering_mode {
+            tracing::info!(mode = ?after.steering_mode, "GyroAim changed the Native steering mode");
+        }
         tracing::info!("GyroAim applied changes from the native Settings page");
     }
+
 }
 
 fn read_row(api: GameUi, row: Id) -> Option<(i32, f32)> {
@@ -357,26 +453,17 @@ impl Page {
                     let mut desc: RowDesc = unsafe { std::mem::zeroed() };
                     desc.size = size_of::<RowDesc>() as u32;
                     desc.label = label.as_ptr();
+                    desc.help = row_help(label).as_ptr();
                     match value {
                         Value::Bool(get, _) => {
                             desc.int_value = i32::from(get(current));
                             desc.int_default = i32::from(get(defaults));
-                            if *label == c"Keyboard Menu Shortcut" {
-                                desc.help = c"Enable the configured menu key (F4 by default), including its Shift reload shortcut.".as_ptr();
-                            } else if *label == c"Controller Menu Shortcut" {
-                                desc.help = c"Enable R1 / RB + D-pad Down for the standalone menu. Turn this off to use that combo for gameplay.".as_ptr();
-                            } else if *label == c"Gyro Flight" {
-                                desc.help = c"Control plane roll and pitch by tilting the controller from the pilot seat.".as_ptr();
-                            }
                         }
                         Value::Float(get, _, min, max, step) => {
                             desc.kind = 2;
                             desc.float_value = get(current);
                             desc.float_default = get(defaults);
                             (desc.float_min, desc.float_max, desc.float_step) = (*min, *max, *step);
-                            if *label == c"Steering Response Curve" {
-                                desc.help = c"Higher values soften small movements around the steering center.".as_ptr();
-                            }
                         }
                         Value::List(get, _, _) => {
                             desc.kind = 3;
@@ -385,9 +472,8 @@ impl Page {
                             desc.options = options.as_ptr();
                             desc.option_count = options.len() as u32;
                         }
-                        Value::OpenRemapping => {
+                        Value::OpenRemapping | Value::RestoreSteeringProfile => {
                             desc.kind = 4;
-                            desc.help = c"Detect or browse controller buttons and combos without leaving Pause.".as_ptr();
                         }
                     }
                     let mut row = 0;

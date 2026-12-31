@@ -208,10 +208,10 @@ pub fn item_row(settings: &Settings, index: usize) -> (&'static str, String) {
         12 => ("Deadzone", format!("{:.1} deg/s", settings.deadzone_dps)),
         13 => ("Acceleration", format!("{:.2}x", settings.accel_max)),
         14 => ("Auto Calibrate", on_off(settings.auto_calibrate)),
-        15 => ("Touchpad Gate", on_off(settings.touch_gate)),
+        15 => ("Touchpad Gate", settings.touch_gate.label().to_string()),
         16 => ("Gyro Steering", on_off(settings.steering)),
-        17 => ("Steering Sens", format!("{:.2}x", settings.steering_sensitivity)),
-        18 => ("Steering Deadzone", format!("{:.1} deg", settings.steering_deadzone_deg)),
+        17 => ("Steering Sens", format!("{:.2}x", settings.steering_tuning().sensitivity)),
+        18 => ("Steering Deadzone", format!("{:.1} deg", settings.steering_tuning().deadzone_deg)),
         #[cfg(any(not(pengvin), feature = "pengvin-update-check"))]
         19 => ("Check for Updates", on_off(settings.check_updates)),
         #[cfg(all(pengvin, not(feature = "pengvin-update-check")))]
@@ -247,10 +247,10 @@ pub fn adjust_item(settings: &mut Settings, index: usize, dir: i32) {
         12 => settings.deadzone_dps = step_f(settings.deadzone_dps, 0.1, 0.0, 5.0),
         13 => settings.accel_max = step_f(settings.accel_max, 0.1, 1.0, 4.0),
         14 => settings.auto_calibrate = !settings.auto_calibrate,
-        15 => settings.touch_gate = !settings.touch_gate,
+        15 => settings.touch_gate = settings.touch_gate.cycle(dir),
         16 => settings.steering = !settings.steering,
-        17 => settings.steering_sensitivity = step_f(settings.steering_sensitivity, 0.1, 0.2, 5.0),
-        18 => settings.steering_deadzone_deg = step_f(settings.steering_deadzone_deg, 0.5, 0.0, 15.0),
+        17 => settings.steering_tuning_mut().sensitivity = step_f(settings.steering_tuning().sensitivity, 0.1, 0.2, 5.0),
+        18 => settings.steering_tuning_mut().deadzone_deg = step_f(settings.steering_tuning().deadzone_deg, 0.5, 0.0, 15.0),
         #[cfg(any(not(pengvin), feature = "pengvin-update-check"))]
         19 => settings.check_updates = !settings.check_updates,
         _ => {}
@@ -288,7 +288,7 @@ mod tests {
         adjust_item(&mut s, 7, 1);
         assert_eq!(s.activation, crate::config::ActivationMode::WeaponHeld);
         adjust_item(&mut s, 15, 1);
-        assert!(s.touch_gate);
+        assert_eq!(s.touch_gate, crate::config::TouchGate::WhileTouched);
         adjust_item(&mut s, 16, 1);
         assert!(s.steering);
         adjust_item(&mut s, 19, 1);

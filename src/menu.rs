@@ -327,7 +327,7 @@ fn tick() {
                 activation = ?reloaded.activation,
                 driving = ?reloaded.driving,
                 space = ?reloaded.space,
-                touch_gate = reloaded.touch_gate,
+                touch_gate = ?reloaded.touch_gate,
                 steering = reloaded.steering,
                 "GyroAim reloaded settings from GyroAim.ini"
             );

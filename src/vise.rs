@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! Steering through VISE's script tick, independently of Windows' XInput devices.
+//! Vehicle context through VISE's script tick, independent of XInput.
 
 use std::ffi::c_void;
 use std::mem::size_of;
@@ -20,16 +20,14 @@ const PLAYER_PED: u64 = 0x6471_F11F_F69D_8A77;
 const VEHICLE_IN_USE: u64 = 0xE5D1_5782_9F6B_52FE;
 const PED_IN_SEAT: u64 = 0x8F49_AC99_44BF_22DD;
 const ENTITY_MODEL: u64 = 0x6DEF_2C9A_2589_560C;
+const ENTITY_SPEED: u64 = 0x5ACC_207E_0494_5AEF;
 const IS_CAR: u64 = 0x5385_2E42_645E_00E9;
 const IS_PLANE: u64 = 0x5350_7852_9427_C5E3;
 const PHONE_ACTIVE: u64 = 0x7030_AF24_5D52_AA90;
-const SET_VEHICLE_INPUT_FLOAT: u64 = 0x67EC_BD98_2B3D_09A5;
-const STEERING_INPUT: u64 = 0x74D5_E091;
 
 static HOST: AtomicPtr<Host> = AtomicPtr::new(ptr::null_mut());
 static DRIVING: AtomicU8 = AtomicU8::new(0);
 static FIRST_TICK: AtomicBool = AtomicBool::new(true);
-static OUTPUTS: AtomicU8 = AtomicU8::new(0);
 
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -200,36 +198,24 @@ fn tick() {
 
     let player = host.call(PLAYER_PED, [], 2).unwrap_or_default();
     let player = [player[0], player[1]];
-    let plane_enabled = settings.plane.enabled && hook::install_plane_input();
-    let vehicle = driver_vehicle(host, player, settings.steering, plane_enabled);
+    let stick_available = hook::install_vehicle_stick();
+    let vehicle = driver_vehicle(host, player, settings.steering && stick_available, settings.plane.enabled && stick_available);
     let mode = vehicle.map(|(_, mode)| mode);
     let driving = mode.is_some();
     let state = mode.map_or(1, |mode| 1 + mode as u8);
     let previous = DRIVING.swap(state, Ordering::AcqRel);
     if state != previous && (driving || previous >= 2) {
         tracing::info!(driving, ?mode, "GyroAim VISE driver seat changed");
-        OUTPUTS.store(0, Ordering::Relaxed);
     }
     let phone_open = driving && host.call(PHONE_ACTIVE, player, 1).is_some_and(|ret| ret[0] & 0xFF != 0);
+    let soften = settings.steering_tuning().speed_softening;
+    let car = vehicle.filter(|(_, mode)| *mode == VehicleMode::Car).map(|(car, _)| car);
+    let speed = car.filter(|_| !phone_open)
+        .and_then(|car| host.call(ENTITY_SPEED, car, 1))
+        .map(|ret| f32::from_bits(ret[0] as u32))
+        .filter(|value| value.is_finite() && *value >= 0.0);
+    hook::update_steering_speed(speed, soften);
     steering::update_vehicle(mode, phone_open, now);
-
-    if let Some((car, VehicleMode::Car)) = vehicle && !phone_open {
-        send_car(host, car);
-    }
-}
-
-fn send_car(host: &Host, car: [u64; 2]) {
-    // The Native vehicle control uses negative values for right steering.
-    let steer = -steering::current_value();
-    if !steer.is_finite() || steer == 0.0 {
-        return;
-    }
-    // Override only this analog input for the current car, leaving the game's throttle and brake in charge.
-    let sent = host.call(SET_VEHICLE_INPUT_FLOAT, [car[0], car[1], STEERING_INPUT, u64::from(steer.to_bits()), 0], 0).is_some();
-    let outcome = if !sent { 4 } else if steer < 0.0 { 1 } else { 2 };
-    if OUTPUTS.fetch_or(outcome, Ordering::Relaxed) & outcome == 0 {
-        tracing::info!(steer, sent, "GyroAim VISE vehicle steering input submitted");
-    }
 }
 
 fn driver_vehicle(host: &Host, player: [u64; 2], car_enabled: bool, plane_enabled: bool) -> Option<([u64; 2], VehicleMode)> {

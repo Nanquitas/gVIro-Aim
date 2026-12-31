@@ -65,7 +65,7 @@ fn init(module_raw: usize, vise: bool) {
         deadzone_dps = settings.deadzone_dps,
         accel = settings.accel_max,
         auto_calibrate = settings.auto_calibrate,
-        touch_gate = settings.touch_gate,
+        touch_gate = ?settings.touch_gate,
         steering = settings.steering,
         plane = settings.plane.enabled,
         steering_output = if vise { "VISE" } else { "XInput" },

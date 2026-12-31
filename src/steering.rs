@@ -1,8 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! Gravity-based gyro steering wheel (ported from `joisful/vodka-dualsense`).
-//! Tracks the direction of the neutral grip with gyro and gravity. Turning
-//! about the controller face steers while pitching about the neutral grip
-//! leaves the steering angle unchanged.
+//! Tracks rotation about the controller face and uses gravity to correct drift
+//! when the controller returns to a steady, upright grip.
 //! Recenters automatically when entering a driving seat and on a two-finger
 //! touchpad tap.
 
@@ -10,11 +9,12 @@ use std::sync::atomic::{AtomicU8, AtomicU32, Ordering};
 use std::sync::{LazyLock, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
-use crate::config::{PlaneSettings, Settings};
+use crate::config::{PlaneSettings, Settings, SteeringMode, TouchGate};
 use crate::touchpad::{TouchPackets, TwoFingerTap};
 
 const SETTLE_S: f32 = 0.4;
 const STALE: Duration = Duration::from_millis(250);
+const CAR_REPORT_GAP: Duration = Duration::from_millis(125);
 const OUT_RESET: Duration = Duration::from_millis(500);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -30,12 +30,15 @@ static LAST_SEAT_MODE: AtomicU8 = AtomicU8::new(0);
 static LEFT_SEAT: LazyLock<Mutex<Option<(u8, Instant)>>> = LazyLock::new(Mutex::default);
 static PADS: LazyLock<Mutex<Vec<Sample>>> = LazyLock::new(Mutex::default);
 
-struct Sample {
-    id: u64,
+#[derive(Clone, Copy)]
+pub(crate) struct Sample {
+    pub id: u64,
     generation: u32,
-    car: f32,
+    pub car: f32,
+    #[cfg(not(pengvin))]
+    pub recenter_count: u32,
     plane: [f32; 2],
-    at: Instant,
+    pub at: Instant,
 }
 
 /// Whether steering is actively controlling a vehicle (gyro aiming should pause).
@@ -93,6 +96,11 @@ pub fn current_value() -> f32 {
     latest(VehicleMode::Car, |sample| sample.car)
 }
 
+#[cfg(not(pengvin))]
+pub(crate) fn current_car_sample() -> Option<Sample> {
+    latest(VehicleMode::Car, |sample| Some(*sample))
+}
+
 pub fn current_plane() -> [f32; 2] {
     latest(VehicleMode::Plane, |sample| sample.plane)
 }
@@ -101,10 +109,11 @@ fn latest<T: Default>(mode: VehicleMode, read: impl FnOnce(&Sample) -> T) -> T {
     if !is_active(mode) { return T::default(); }
     let generation = RECENTER_GEN.load(Ordering::Acquire);
     let now = Instant::now();
+    let stale = match mode { VehicleMode::Car => CAR_REPORT_GAP, VehicleMode::Plane => STALE };
     PADS.lock()
         .unwrap_or_else(PoisonError::into_inner)
         .iter()
-        .filter(|p| p.generation == generation && now.saturating_duration_since(p.at) < STALE)
+        .filter(|p| p.generation == generation && now.saturating_duration_since(p.at) < stale)
         .max_by_key(|p| p.at)
         .map_or_else(T::default, read)
 }
@@ -116,12 +125,278 @@ pub fn wheel_curve(tilt_deg: f32, deadzone_deg: f32, lock_deg: f32, sensitivity:
     (past * sensitivity / span).clamp(-1.0, 1.0)
 }
 
+#[derive(Clone, Copy)]
+struct GravityReference {
+    bank_deg: f32,
+    normal: f32,
+}
+
+impl GravityReference {
+    fn from_up(up: [f32; 3]) -> Option<Self> {
+        (up[0].hypot(up[1]) >= 0.82).then(|| Self {
+            bank_deg: (-up[0]).atan2(up[1]).to_degrees(),
+            normal: up[2],
+        })
+    }
+}
+
+struct WheelRoll {
+    angle_deg: f32,
+    gravity: Option<GravityReference>,
+    neutral_lateral: Option<f32>,
+    steady_s: f32,
+    center_s: f32,
+    large_center_s: f32,
+    previous_center: Option<f32>,
+    auto_wheel: f32,
+    side_sign: f32,
+}
+
+impl WheelRoll {
+    fn recenter(up: Option<[f32; 3]>) -> Self {
+        Self {
+            angle_deg: 0.0,
+            gravity: up.and_then(GravityReference::from_up),
+            neutral_lateral: up.map(|up| up[0]),
+            steady_s: 0.0,
+            center_s: 0.0,
+            large_center_s: 0.0,
+            previous_center: None,
+            auto_wheel: up.and_then(wheel_weight).unwrap_or(1.0),
+            // On Sony pads, the button face is up in the usual flat grip
+            // when the measured up vector has a negative Z component.
+            side_sign: up.filter(|up| up[2].abs() >= 0.45).map_or(-1.0, |up| up[2].signum()),
+        }
+    }
+
+    fn update(&mut self, mode: SteeringMode, up: [f32; 3], gyro_dps: [f32; 3], dt_s: f32, gravity_reliable: bool) {
+        let [pitch, side_tilt, twist] = gyro_dps;
+        // Use the incremental twist around the face. The twist of the whole
+        // relative pose can change when combining two tilts, even if neither
+        // was a steering motion. In a flat grip, also discount the small
+        // face component that often accompanies tipping one side of the pad.
+        let swing = pitch.hypot(side_tilt);
+        let flat = ((0.75 - up[0].hypot(up[1])) / 0.45).clamp(0.0, 1.0);
+        let bleed = ((swing - 15.0) / 45.0).clamp(0.0, 1.0)
+            * (1.0 - (twist.abs() / (0.50 * swing.max(1.0))).clamp(0.0, 1.0));
+        let wheel_rate = -twist * (1.0 - flat * bleed);
+        let steering_rate = if mode == SteeringMode::Wheel {
+            wheel_rate
+        } else {
+            if gravity_reliable && up[2].abs() >= 0.65 && side_tilt.abs() < 25.0 {
+                self.side_sign = up[2].signum();
+            }
+            if mode == SteeringMode::Auto && let Some(target) = wheel_weight(up) {
+                self.auto_wheel += (target - self.auto_wheel) * (1.0 - (-dt_s / 0.12).exp());
+            }
+            let a = self.wheel_share(mode);
+            let b = side_tilt * self.side_sign;
+            // Mix angular increments around A and B. Blending two separately
+            // integrated angles would jump when the grip changes mid-turn.
+            b + a * (wheel_rate - b)
+        };
+        self.angle_deg = (self.angle_deg + steering_rate * dt_s).clamp(-180.0, 180.0);
+
+        if mode != SteeringMode::Wheel {
+            self.correct_lateral(mode, up, gyro_dps, steering_rate, dt_s, gravity_reliable);
+            return;
+        }
+
+        let Some(measured) = GravityReference::from_up(up) else {
+            self.steady_s = 0.0;
+            self.center_s = 0.0;
+            self.large_center_s = 0.0;
+            self.previous_center = None;
+            return;
+        };
+        let steady_grip = gravity_reliable && dot(gyro_dps, gyro_dps) <= 36.0;
+        self.steady_s = if steady_grip { self.steady_s + dt_s } else { 0.0 };
+
+        // A pitch motion can keep the lateral component of gravity near the
+        // calibrated center even while the total angular speed is high.
+        // Check that the inferred roll is staying near center before allowing
+        // a faster correction. A turn held off-center uses the usual path.
+        let center = self.projected_bank(measured, up);
+        let quiet_roll = center.zip(self.previous_center).is_some_and(|(now, last)| {
+            signed_angle(now - last).abs() <= 38.0 * dt_s
+        });
+        self.previous_center = center;
+        if self.recover_large_offset(center, dt_s, gravity_reliable && quiet_roll && wheel_rate.abs() <= 9.0) {
+            return;
+        }
+        let recovery = center.filter(|target| {
+            gravity_reliable && quiet_roll && gyro_dps[2].abs() < 33.0
+                && target.abs() <= 7.0 && signed_angle(target - self.angle_deg).abs() <= 40.0
+        });
+        if let Some(target) = self.ready_center(recovery, dt_s) {
+            self.correct_toward(target, dt_s, 0.15, 85.0);
+            return;
+        }
+
+        if !steady_grip {
+            return;
+        }
+        if self.steady_s < 0.16 {
+            return;
+        }
+        let Some(target) = self.gravity_target(measured, up) else {
+            return;
+        };
+        self.correct_toward(target, dt_s, 0.35, 30.0);
+    }
+
+    fn correct_lateral(
+        &mut self, mode: SteeringMode, up: [f32; 3], gyro_dps: [f32; 3], steering_rate: f32,
+        dt_s: f32, gravity_reliable: bool,
+    ) {
+        // The left-right component of gravity is invariant under pure pitch
+        // about axis C. In B-only mode gravity cannot see a twist about B
+        // when the trigger edge is nearly vertical.
+        let a = self.wheel_share(mode);
+        let lateral_projection = a * up[1] + (1.0 - a) * self.side_sign * up[2];
+        let observable = up[0].abs() < 0.96 && lateral_projection >= 0.62;
+        let Some(neutral) = self.neutral_lateral.filter(|_| observable) else {
+            self.steady_s = 0.0;
+            self.center_s = 0.0;
+            self.large_center_s = 0.0;
+            self.previous_center = None;
+            return;
+        };
+        let target = (neutral.clamp(-1.0, 1.0).asin() - up[0].asin()).to_degrees();
+        let quiet_roll = self.previous_center.is_some_and(|last| (target - last).abs() <= 38.0 * dt_s);
+        self.previous_center = Some(target);
+        let steady_grip = gravity_reliable && dot(gyro_dps, gyro_dps) <= 36.0;
+        self.steady_s = if steady_grip { self.steady_s + dt_s } else { 0.0 };
+        if self.recover_large_offset(Some(target), dt_s, gravity_reliable && quiet_roll && steering_rate.abs() <= 9.0) {
+            return;
+        }
+        let near_center = gravity_reliable && quiet_roll && steering_rate.abs() < 33.0
+            && target.abs() <= 7.0 && (target - self.angle_deg).abs() <= 40.0;
+        if let Some(target) = self.ready_center(near_center.then_some(target), dt_s) {
+            self.correct_toward(target, dt_s, 0.15, 85.0);
+        } else if steady_grip && self.steady_s >= 0.16 && (target - self.angle_deg).abs() <= 12.0 {
+            self.correct_toward(target, dt_s, 0.35, 30.0);
+        }
+    }
+
+    fn ready_center(&mut self, target: Option<f32>, dt_s: f32) -> Option<f32> {
+        self.center_s = if target.is_some() {
+            (self.center_s + dt_s).min(0.10)
+        } else {
+            (self.center_s - 3.0 * dt_s).max(0.0)
+        };
+        target.filter(|_| self.center_s >= 0.085)
+    }
+
+    fn recover_large_offset(&mut self, target: Option<f32>, dt_s: f32, quiet: bool) -> bool {
+        let Some(target) = target.filter(|target| quiet && target.abs() <= 6.0) else {
+            self.large_center_s = 0.0;
+            return false;
+        };
+        self.large_center_s = (self.large_center_s + dt_s).min(0.25);
+        let error = target - self.angle_deg;
+        if self.large_center_s < 0.24 || error.abs() <= 22.0 {
+            return false;
+        }
+        // The observable grip is close to the calibrated neutral. Recover
+        // even at lock, using the signed steering offset instead of wrapping
+        // the angle onto the other side of a full turn.
+        self.apply_correction(error, dt_s, 0.22, 100.0);
+        true
+    }
+
+    fn wheel_share(&self, mode: SteeringMode) -> f32 {
+        match mode {
+            SteeringMode::Wheel => 1.0,
+            SteeringMode::SideTilt => 0.0,
+            SteeringMode::Auto => self.auto_wheel,
+        }
+    }
+
+    fn correct_toward(&mut self, target: f32, dt_s: f32, time_constant: f32, max_rate: f32) {
+        let error = signed_angle(target - self.angle_deg);
+        // An inverted or folded-over grip can have an ambiguous horizon.
+        if error.abs() < 90.0 {
+            self.apply_correction(error, dt_s, time_constant, max_rate);
+        }
+    }
+
+    fn apply_correction(&mut self, error: f32, dt_s: f32, time_constant: f32, max_rate: f32) {
+        let correction = error * (1.0 - (-dt_s / time_constant).exp());
+        let step_deg = correction.clamp(-max_rate * dt_s, max_rate * dt_s);
+        self.angle_deg += step_deg;
+    }
+
+    fn projected_bank(&self, measured: GravityReference, up: [f32; 3]) -> Option<f32> {
+        if up[1] <= 0.0 {
+            return None;
+        }
+        if let Some(reference) = self.gravity
+            && (measured.normal - reference.normal).abs() <= 0.20
+        {
+            return Some(signed_angle(measured.bank_deg - reference.bank_deg));
+        }
+        let neutral_lateral = self.neutral_lateral?;
+        let in_face = up[0].hypot(up[1]);
+        (neutral_lateral.abs() < in_face).then(|| {
+            let neutral_bank = (-neutral_lateral / in_face).asin().to_degrees();
+            signed_angle(measured.bank_deg - neutral_bank)
+        })
+    }
+
+    fn gravity_target(&mut self, measured: GravityReference, up: [f32; 3]) -> Option<f32> {
+        if let Some(reference) = self.gravity {
+            if (measured.normal - reference.normal).abs() <= 0.20 {
+                return Some(signed_angle(measured.bank_deg - reference.bank_deg));
+            }
+        }
+
+        // Pitching around the left-to-right grip axis preserves the lateral
+        // gravity component at neutral, even when the initial grip was flat.
+        // Away from center a combination of pitch and bank is ambiguous.
+        const NEAR_CENTER_DEG: f32 = 7.0;
+        const MAX_DRIFT_DEG: f32 = 18.0;
+        let neutral_lateral = self.neutral_lateral?;
+        let in_face = up[0].hypot(up[1]);
+        if up[1] <= 0.0 || neutral_lateral.abs() >= in_face || self.angle_deg.abs() > MAX_DRIFT_DEG {
+            return None;
+        }
+        let neutral_bank = (-neutral_lateral / in_face).asin().to_degrees();
+        let target = signed_angle(measured.bank_deg - neutral_bank);
+        if target.abs() > NEAR_CENTER_DEG {
+            return None;
+        }
+        self.gravity.get_or_insert(GravityReference { bank_deg: neutral_bank, normal: measured.normal });
+        Some(target)
+    }
+}
+
+/// Ignore lateral bank when estimating pitch. The trigger edge is high when
+/// the controller's Y axis points up, and low when it points down.
+fn wheel_weight(up: [f32; 3]) -> Option<f32> {
+    let vertical = up[1].hypot(up[2]);
+    (vertical >= 0.25).then(|| {
+        let raised = (up[1] / vertical).max(0.0);
+        // B below about 38 degrees from flat, A within 23 degrees of upright.
+        let t = ((raised - 0.62) / 0.30).clamp(0.0, 1.0);
+        t * t * (3.0 - 2.0 * t)
+    })
+}
+
+fn signed_angle(degrees: f32) -> f32 {
+    (degrees + 180.0).rem_euclid(360.0) - 180.0
+}
+
 /// Per-controller gravity-fused tilt tracker.
 pub struct Tilt {
     up: Option<[f32; 3]>,
     neutral_right: Option<[f32; 3]>,
     neutral_top: [f32; 3],
-    angle_deg: f32,
+    wheel: WheelRoll,
+    mode: SteeringMode,
+    recenter_for_mode: bool,
+    last_fresh_report: Option<Instant>,
+    plane_roll_deg: f32,
     pitch_deg: f32,
     seen_gen: u32,
     tap: TwoFingerTap,
@@ -131,40 +406,68 @@ pub struct Tilt {
     inverted: bool,
     expo: f32,
     enabled: bool,
+    touch_gate: TouchGate,
+    smoothing_ms: f32,
+    smoothed_car: f32,
+    was_clutched: bool,
+    pose_valid: bool,
+    recenter_count: u32,
+    touched: bool,
+    shoulder_clutch: bool,
     plane: PlaneSettings,
 }
 
 impl Tilt {
     pub fn from_settings(s: Settings) -> Self {
+        let tuning = s.steering_tuning();
         Self {
             up: None,
             neutral_right: None,
             neutral_top: [0.0, 1.0, 0.0],
-            angle_deg: 0.0,
+            wheel: WheelRoll::recenter(None),
+            mode: s.steering_mode,
+            recenter_for_mode: false,
+            last_fresh_report: None,
+            plane_roll_deg: 0.0,
             pitch_deg: 0.0,
             seen_gen: RECENTER_GEN.load(Ordering::Acquire),
             tap: TwoFingerTap::default(),
-            deadzone_deg: s.steering_deadzone_deg,
-            lock_deg: s.steering_lock_deg,
-            sensitivity: s.steering_sensitivity,
+            deadzone_deg: tuning.deadzone_deg,
+            lock_deg: tuning.lock_deg,
+            sensitivity: tuning.sensitivity,
             inverted: s.steering_invert,
-            expo: s.steering_expo,
+            expo: tuning.expo,
             enabled: s.steering,
+            touch_gate: s.steering_touch_gate,
+            smoothing_ms: tuning.smoothing_ms,
+            smoothed_car: 0.0,
+            was_clutched: false,
+            pose_valid: false,
+            recenter_count: 0,
+            touched: false,
+            shoulder_clutch: s.shoulder_clutch,
             plane: s.plane,
         }
     }
 
     pub fn set_settings(&mut self, s: Settings) {
-        self.deadzone_deg = s.steering_deadzone_deg;
-        self.lock_deg = s.steering_lock_deg;
-        self.sensitivity = s.steering_sensitivity;
+        let tuning = s.steering_tuning();
+        self.recenter_for_mode |= self.mode != s.steering_mode;
+        self.mode = s.steering_mode;
+        self.deadzone_deg = tuning.deadzone_deg;
+        self.lock_deg = tuning.lock_deg;
+        self.sensitivity = tuning.sensitivity;
         self.inverted = s.steering_invert;
-        self.expo = s.steering_expo;
+        self.expo = tuning.expo;
         self.enabled = s.steering;
+        self.touch_gate = s.steering_touch_gate;
+        self.smoothing_ms = tuning.smoothing_ms;
+        self.shoulder_clutch = s.shoulder_clutch;
         self.plane = s.plane;
         if !self.enabled && !self.plane.enabled {
             self.up = None;
             self.neutral_right = None;
+            self.last_fresh_report = None;
         }
     }
 
@@ -181,19 +484,55 @@ impl Tilt {
         if !self.enabled && !self.plane.enabled {
             return;
         }
+        if !self.accept_report(now, dt_s) {
+            forget(id);
+            return;
+        }
         let tapped = self.tap.update(touch, clicked, now) && is_live();
-        if !self.update_pose(gyro_dps, accel_g, dt_s) {
+        if !touch.as_slice().is_empty() {
+            self.touched = touch.any_touch();
+        }
+        let shoulder_clutch = self.shoulder_clutch && crate::input::shoulder_clutch_held();
+        let car_allowed = !shoulder_clutch && self.touch_gate.allows(self.touched);
+        let plane_allowed = !shoulder_clutch && self.plane.touch_gate.allows(self.touched);
+        let clutched = (is_active(VehicleMode::Car) && !car_allowed)
+            || (is_active(VehicleMode::Plane) && !plane_allowed);
+        self.pose_valid = self.update_pose(gyro_dps, accel_g, dt_s);
+        if !self.pose_valid {
+            forget(id);
             return;
         }
         let recenter_gen = RECENTER_GEN.load(Ordering::Acquire);
-        if tapped || recenter_gen != self.seen_gen || self.neutral_right.is_none() {
+        if tapped || recenter_gen != self.seen_gen || self.neutral_right.is_none()
+            || (self.was_clutched && !clutched)
+        {
             self.seen_gen = recenter_gen;
             self.recenter();
             if tapped {
                 tracing::info!("GyroAim recentered gyro steering (two-finger touchpad tap)");
             }
+        } else if self.recenter_for_mode {
+            self.recenter_wheel();
         }
-        let sample = Sample { id, generation: recenter_gen, car: self.car_input(), plane: self.plane_inputs(), at: now };
+        self.was_clutched = clutched;
+        let car = self.car_input();
+        self.smoothed_car = if !car_allowed {
+            0.0
+        } else if self.smoothing_ms == 0.0 {
+            car
+        } else {
+            let weight = 1.0 - (-1000.0 * dt_s / self.smoothing_ms).exp();
+            self.smoothed_car + weight * (car - self.smoothed_car)
+        };
+        let sample = Sample {
+            id,
+            generation: recenter_gen,
+            car: self.smoothed_car,
+            #[cfg(not(pengvin))]
+            recenter_count: self.recenter_count,
+            plane: if plane_allowed { self.plane_inputs() } else { [0.0; 2] },
+            at: now,
+        };
         let mut pads = PADS.lock().unwrap_or_else(PoisonError::into_inner);
         match pads.iter_mut().find(|p| p.id == id) {
             Some(entry) => *entry = sample,
@@ -202,22 +541,47 @@ impl Tilt {
     }
 
     fn car_input(&self) -> f32 {
-        let linear = wheel_curve(self.angle_deg, self.deadzone_deg, self.lock_deg, self.sensitivity);
+        let linear = wheel_curve(self.wheel.angle_deg, self.deadzone_deg, self.lock_deg, self.sensitivity);
         invert(linear + self.expo * (linear * linear * linear - linear), self.inverted)
     }
 
     fn plane_inputs(&self) -> [f32; 2] {
         let plane = self.plane;
-        let roll = wheel_curve(self.angle_deg, plane.deadzone_deg, plane.roll_lock_deg, plane.roll_sensitivity);
+        let roll = wheel_curve(self.plane_roll_deg, plane.deadzone_deg, plane.roll_lock_deg, plane.roll_sensitivity);
         let pitch = wheel_curve(self.pitch_deg, plane.deadzone_deg, plane.pitch_lock_deg, plane.pitch_sensitivity);
         [invert(roll, plane.invert_roll), invert(pitch, plane.invert_pitch)]
     }
 
     fn recenter(&mut self) {
+        self.recenter_wheel();
         self.neutral_right = Some([1.0, 0.0, 0.0]);
         self.neutral_top = [0.0, 1.0, 0.0];
-        self.angle_deg = 0.0;
+        self.plane_roll_deg = 0.0;
         self.pitch_deg = 0.0;
+    }
+
+    fn recenter_wheel(&mut self) {
+        self.recenter_count = self.recenter_count.wrapping_add(1);
+        self.recenter_for_mode = false;
+        self.wheel = WheelRoll::recenter(self.up);
+        self.smoothed_car = 0.0;
+    }
+
+    fn accept_report(&mut self, now: Instant, dt_s: f32) -> bool {
+        let resumed = self.last_fresh_report.is_some_and(|last| now.saturating_duration_since(last) >= CAR_REPORT_GAP);
+        if dt_s > 0.0 {
+            self.last_fresh_report = Some(now);
+        }
+        if resumed && self.enabled && !is_active(VehicleMode::Plane) {
+            if dt_s == 0.0 {
+                return false; // A duplicate report cannot revive stale steering.
+            }
+            // After a real HID gap, establish the neutral from the first
+            // reliable attitude instead of integrating across missing motion.
+            self.up = None;
+            self.neutral_right = None;
+        }
+        true
     }
 
     fn update_pose(&mut self, gyro_dps: [f32; 3], accel_g: [f32; 3], dt_s: f32) -> bool {
@@ -242,9 +606,17 @@ impl Tilt {
         // second-order rotation step to keep pitch and roll axes consistent.
         let step = gyro_dps.map(|rate| -rate.to_radians() * dt_s);
         let predicted = unit(rotate_step(up, step));
+        let mut gravity_reliable = false;
         let up = if steady {
-            let share = 1.0 - (-dt_s / SETTLE_S).exp();
-            unit(std::array::from_fn(|i| predicted[i] + (accel_g[i] / force - predicted[i]) * share))
+            let measured = accel_g.map(|a| a / force);
+            // A quick lift or drop changes apparent gravity. Trust the gyro
+            // more when the acceleration magnitude or direction disagrees.
+            let magnitude_confidence = ((0.25 - (force - 1.0).abs()) / 0.20).clamp(0.0, 1.0);
+            let alignment = dot(predicted, measured);
+            gravity_reliable = (force - 1.0).abs() < 0.08 && alignment >= 0.99;
+            let direction_confidence = ((alignment - 0.93) / 0.06).clamp(0.05, 1.0);
+            let share = (1.0 - (-dt_s / SETTLE_S).exp()) * magnitude_confidence * direction_confidence;
+            unit(std::array::from_fn(|i| predicted[i] + (measured[i] - predicted[i]) * share))
         } else {
             predicted
         };
@@ -257,15 +629,14 @@ impl Tilt {
             let right = rotate_step(rotate_step(right, step), correction);
             let right = unit(right);
             self.neutral_right = Some(right);
-            // The component in the controller face measures wheel rotation.
-            // Preserve the last angle if the reference points through the face.
-            if right[0].hypot(right[1]) > 0.1 {
-                self.angle_deg = right[1].atan2(right[0]).to_degrees();
-            }
+            let top = rotate_step(rotate_step(self.neutral_top, step), correction);
+            let lateral = dot(top, right);
+            self.neutral_top = unit(std::array::from_fn(|i| top[i] - lateral * right[i]));
+            self.wheel.update(self.mode, up, gyro_dps, dt_s, gravity_reliable);
             if self.plane.enabled {
-                let top = rotate_step(rotate_step(self.neutral_top, step), correction);
-                let lateral = dot(top, right);
-                self.neutral_top = unit(std::array::from_fn(|i| top[i] - lateral * right[i]));
+                if right[0].hypot(right[1]) > 0.1 {
+                    self.plane_roll_deg = right[1].atan2(right[0]).to_degrees();
+                }
                 let normal = cross(right, self.neutral_top);
                 if self.neutral_top[2].hypot(normal[2]) > 0.1 {
                     self.pitch_deg = (-self.neutral_top[2]).atan2(normal[2]).to_degrees();
@@ -329,9 +700,106 @@ mod tests {
                     let roll = direction * 0.25 * step as f32;
                     assert!(tilt.update_pose([0.0, 0.0, -direction * 125.0], gravity(roll, pitch), 0.002));
                 }
-                assert!((tilt.angle_deg - direction * 25.0).abs() < 0.1, "pitch {pitch}: {}", tilt.angle_deg);
+                assert!((tilt.wheel.angle_deg - direction * 25.0).abs() < 0.1, "pitch {pitch}: {}", tilt.wheel.angle_deg);
             }
         }
+    }
+
+    #[test]
+    fn side_tilt_steers_with_b_while_wheel_steers_with_a() {
+        for pitch in [85.0, 115.0] {
+            for direction in [-1.0, 1.0] {
+                let mut side = Tilt::from_settings(Settings { steering_mode: SteeringMode::SideTilt, ..Settings::default() });
+                let mut auto = Tilt::from_settings(Settings { steering_mode: SteeringMode::Auto, ..Settings::default() });
+                let mut wheel = Tilt::from_settings(Settings::default());
+                for tilt in [&mut side, &mut auto, &mut wheel] {
+                    assert!(tilt.update_pose([0.0; 3], gravity(0.0, pitch), 0.0));
+                    tilt.recenter();
+                    rotate_wheel(tilt, [0.0, -100.0 * direction, 0.0], 100);
+                }
+                assert!((side.wheel.angle_deg - 20.0 * direction).abs() < 0.05);
+                assert!((auto.wheel.angle_deg - 20.0 * direction).abs() < 0.05);
+                assert!(wheel.wheel.angle_deg.abs() < 0.05);
+            }
+        }
+    }
+
+    #[test]
+    fn auto_changes_axes_when_raised_without_changing_a_held_turn() {
+        let mut tilt = Tilt::from_settings(Settings { steering_mode: SteeringMode::Auto, ..Settings::default() });
+        assert!(tilt.update_pose([0.0; 3], gravity(0.0, 90.0), 0.0));
+        tilt.recenter();
+        rotate_wheel(&mut tilt, [0.0, -100.0, 0.0], 100);
+        assert!((tilt.wheel.angle_deg - 20.0).abs() < 0.05);
+
+        let mut previous = 0.0;
+        let mut blended = false;
+        for _ in 0..300 {
+            rotate_wheel(&mut tilt, [-150.0, 0.0, 0.0], 1);
+            assert!((tilt.wheel.angle_deg - 20.0).abs() < 0.05);
+            let weight = tilt.wheel.auto_wheel;
+            assert!(weight >= previous && weight - previous < 0.02);
+            blended |= (0.25..0.75).contains(&weight);
+            previous = weight;
+        }
+        rotate_wheel(&mut tilt, [0.0; 3], 350);
+        assert!(blended && tilt.wheel.auto_wheel > 0.99);
+        rotate_wheel(&mut tilt, [0.0, 0.0, -100.0], 50);
+        assert!((tilt.wheel.angle_deg - 30.0).abs() < 0.1);
+    }
+
+    #[test]
+    fn observable_neutral_recovers_a_saturated_offset_in_both_directions() {
+        for (mode, pitch) in [(SteeringMode::Wheel, 0.0), (SteeringMode::SideTilt, 90.0), (SteeringMode::Auto, 25.0)] {
+            for drift in [-115.0, -55.0, 55.0, 115.0] {
+                let mut tilt = Tilt::from_settings(Settings { steering_mode: mode, ..Settings::default() });
+                let up = gravity(0.0, pitch);
+                assert!(tilt.update_pose([0.0; 3], up, 0.0));
+                tilt.recenter();
+                tilt.wheel.angle_deg = drift;
+                let mut previous = drift;
+                for _ in 0..1_350 {
+                    assert!(tilt.update_pose([0.0; 3], up, 0.002));
+                    let angle = tilt.wheel.angle_deg;
+                    assert!((angle - previous).abs() <= 0.201, "recovery must ramp");
+                    assert!(angle.abs() <= previous.abs() + 0.001);
+                    previous = angle;
+                }
+                assert!(tilt.wheel.angle_deg.abs() < 1.0, "residual in {mode:?}: {previous}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_held_side_tilt_is_preserved_when_its_axis_is_aligned_with_gravity() {
+        for (mode, pitch) in [(SteeringMode::SideTilt, 0.0), (SteeringMode::Auto, 180.0)] {
+            let mut tilt = Tilt::from_settings(Settings { steering_mode: mode, ..Settings::default() });
+            let up = gravity(0.0, pitch);
+            assert!(tilt.update_pose([0.0; 3], up, 0.0));
+            tilt.recenter();
+            rotate_wheel(&mut tilt, [0.0, -135.0, 0.0], 200);
+            let held = tilt.wheel.angle_deg;
+            for _ in 0..600 {
+                assert!(tilt.update_pose([0.0; 3], up, 0.002));
+            }
+            assert!((held - 54.0).abs() < 0.1);
+            assert!((tilt.wheel.angle_deg - held).abs() < 0.05);
+        }
+    }
+
+    #[test]
+    fn a_hid_gap_discards_duplicates_and_recenters_on_fresh_input() {
+        let mut tilt = upright_wheel();
+        let start = Instant::now();
+        let contact = TouchPackets::default();
+        assert!(tilt.accept_report(start, 0.001));
+        tilt.wheel.angle_deg = 57.0;
+        let late = start + Duration::from_millis(220);
+        assert!(!tilt.accept_report(late, 0.0));
+        tilt.update(734, [0.0; 3], gravity(3.0, 10.0), 0.001, &contact, false, late);
+        assert_eq!(tilt.wheel.angle_deg, 0.0);
+        assert_eq!(tilt.last_fresh_report, Some(late));
+        forget(734);
     }
 
     #[test]
@@ -342,7 +810,7 @@ mod tests {
         for step in 1..=100 {
             assert!(tilt.update_pose([125.0, 0.0, 0.0], gravity(0.0, -70.0 + 0.25 * step as f32), 0.002));
         }
-        assert!(tilt.angle_deg.abs() < 0.01);
+        assert!(tilt.wheel.angle_deg.abs() < 0.01);
         for step in 1..=100 {
             assert!(tilt.update_pose([0.0, 0.0, -125.0], gravity(0.25 * step as f32, -45.0), 0.002));
         }
@@ -350,9 +818,133 @@ mod tests {
         for step in 1..=560 {
             assert!(tilt.update_pose([125.0 * cos, 125.0 * sin, 0.0], gravity(25.0, -45.0 + 0.25 * step as f32), 0.002));
         }
-        assert!((tilt.angle_deg - 25.0).abs() < 0.1);
+        assert!((tilt.wheel.angle_deg - 25.0).abs() < 0.1);
         tilt.recenter();
-        assert_eq!(tilt.angle_deg, 0.0);
+        assert_eq!(tilt.wheel.angle_deg, 0.0);
+    }
+
+    #[test]
+    fn a_quick_pitch_around_the_controller_axis_keeps_an_existing_turn() {
+        let mut tilt = upright_wheel();
+        rotate_wheel(&mut tilt, [0.0, 0.0, -250.0], 50);
+        let dt = 0.002;
+        for _ in 0..50 {
+            rotate_wheel(&mut tilt, [650.0, 0.0, 0.0], 1);
+            assert!((tilt.wheel.angle_deg - 25.0).abs() < 0.02, "steering was {}", tilt.wheel.angle_deg);
+        }
+        let up = tilt.up.unwrap();
+        assert!(tilt.update_pose([0.0; 3], up, dt));
+        rotate_wheel(&mut tilt, [0.0, 0.0, -80.0], 20);
+        assert!((tilt.wheel.angle_deg - 28.2).abs() < 0.02);
+    }
+
+    fn upright_wheel() -> Tilt {
+        let mut tilt = Tilt::from_settings(Settings { steering: true, ..Settings::default() });
+        assert!(tilt.update_pose([0.0; 3], gravity(0.0, 0.0), 0.0));
+        tilt.recenter();
+        tilt
+    }
+
+    fn rotate_wheel(tilt: &mut Tilt, rate: [f32; 3], samples: usize) {
+        let dt = 0.002;
+        let step = rate.map(|rate| -rate.to_radians() * dt);
+        let mut up = tilt.up.unwrap();
+        for _ in 0..samples {
+            up = unit(rotate_step(up, step));
+            assert!(tilt.update_pose(rate, up, dt));
+        }
+    }
+
+    #[test]
+    fn upright_wheel_ignores_a_swivel_followed_by_a_lift() {
+        let mut tilt = upright_wheel();
+        rotate_wheel(&mut tilt, [0.0, -100.0, 0.0], 150);
+        rotate_wheel(&mut tilt, [-100.0, 0.0, 0.0], 150);
+        assert!(tilt.wheel.angle_deg.abs() < 0.05);
+        rotate_wheel(&mut tilt, [0.0, 0.0, -100.0], 100);
+        assert!((tilt.wheel.angle_deg - 20.0).abs() < 0.05);
+    }
+
+    #[test]
+    fn steady_gravity_removes_drift_without_recentering_a_held_turn() {
+        for expected in [0.0, 23.0, -23.0] {
+            let mut tilt = upright_wheel();
+            rotate_wheel(&mut tilt, [0.0, 0.0, -expected * 5.0], 100);
+            tilt.wheel.angle_deg += 9.0;
+            let up = tilt.up.unwrap();
+            // A translation cannot be trusted as the new static reference.
+            for _ in 0..200 {
+                assert!(tilt.update_pose([0.0; 3], up.map(|v| v * 1.3), 0.002));
+            }
+            assert!((tilt.wheel.angle_deg - expected - 9.0).abs() < 0.05);
+            for _ in 0..1000 {
+                assert!(tilt.update_pose([0.0; 3], up, 0.002));
+            }
+            assert!((tilt.wheel.angle_deg - expected).abs() < 0.06);
+        }
+    }
+
+    #[test]
+    fn a_straight_upright_wheel_recenters_even_if_the_grip_pitch_changed() {
+        let mut tilt = upright_wheel();
+        rotate_wheel(&mut tilt, [100.0, 0.0, 0.0], 125);
+        tilt.wheel.angle_deg = 8.0;
+        for _ in 0..750 {
+            assert!(tilt.update_pose([0.0; 3], gravity(0.0, 25.0), 0.002));
+        }
+        assert!(tilt.wheel.angle_deg.abs() < 0.4);
+    }
+
+    #[test]
+    fn drift_correction_at_a_new_pitch_keeps_a_small_intentional_turn() {
+        let mut tilt = upright_wheel();
+        rotate_wheel(&mut tilt, [100.0, 0.0, 0.0], 125);
+        rotate_wheel(&mut tilt, [0.0, 0.0, -50.0], 50);
+        tilt.wheel.angle_deg += 6.0;
+        for _ in 0..750 {
+            assert!(tilt.update_pose([0.0; 3], gravity(5.0, 25.0), 0.002));
+        }
+        assert!((tilt.wheel.angle_deg - 5.0).abs() < 0.4);
+    }
+
+    #[test]
+    fn returning_from_a_flat_grip_does_not_calibrate_in_steering_drift() {
+        let mut tilt = Tilt::from_settings(Settings::default());
+        assert!(tilt.update_pose([0.0; 3], gravity(0.0, 90.0), 0.0));
+        tilt.recenter();
+        rotate_wheel(&mut tilt, [-100.0, 0.0, 0.0], 450);
+        tilt.wheel.angle_deg = -8.0;
+        for _ in 0..750 {
+            assert!(tilt.update_pose([0.0; 3], gravity(0.0, 0.0), 0.002));
+        }
+        assert!(tilt.wheel.angle_deg.abs() < 0.4);
+    }
+
+    #[test]
+    fn pitch_motion_allows_drift_recovery_after_raising_a_flat_grip() {
+        let mut tilt = Tilt::from_settings(Settings::default());
+        assert!(tilt.update_pose([0.0; 3], gravity(0.0, 65.0), 0.0));
+        tilt.recenter();
+        rotate_wheel(&mut tilt, [-100.0, 0.0, 0.0], 200);
+        tilt.wheel.angle_deg = 22.0;
+        rotate_wheel(&mut tilt, [-35.0, 0.0, 0.0], 220);
+        assert!(tilt.wheel.angle_deg.abs() < 4.0, "residual {}", tilt.wheel.angle_deg);
+        assert_eq!(tilt.wheel.steady_s, 0.0, "pitch never stopped");
+    }
+
+    #[test]
+    fn combined_pitch_and_side_tilt_do_not_steer_a_flat_controller() {
+        for side in [-1.0, 1.0] {
+            let mut tilt = Tilt::from_settings(Settings::default());
+            assert!(tilt.update_pose([0.0; 3], gravity(0.0, 87.0), 0.0));
+            tilt.recenter();
+            rotate_wheel(&mut tilt, [0.0, 200.0 * side, 4.0 * side], 60);
+            rotate_wheel(&mut tilt, [180.0, 0.0, 0.0], 38);
+            assert!(tilt.wheel.angle_deg.abs() < 0.2, "swing leaked into steering");
+            let angle = tilt.wheel.angle_deg;
+            rotate_wheel(&mut tilt, [0.0, 0.0, -180.0 * side], 40);
+            assert!((tilt.wheel.angle_deg - angle - 14.4 * side).abs() < 0.05);
+        }
     }
 
     #[test]

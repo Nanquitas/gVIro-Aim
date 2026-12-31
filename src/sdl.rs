@@ -33,7 +33,8 @@ const SDL_GAMEPAD_AXIS_LEFT_TRIGGER: i32 = 4;
 const SDL_BUTTON_SCAN: i32 = 26;
 
 /// `SDL_GamepadButton` values (positional, so `WEST` is X on an Xbox layout).
-const SDL_MENU_BUTTONS: [(i32, u32); 10] = [
+const SDL_MENU_BUTTONS: [(i32, u32); 11] = [
+    (9, input::LB),     // LEFT_SHOULDER
     (10, input::RB),    // RIGHT_SHOULDER
     (0, input::A),      // SOUTH
     (1, input::B),      // EAST

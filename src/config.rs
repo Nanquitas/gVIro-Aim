@@ -167,6 +167,157 @@ impl DrivingMode {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum TouchGate {
+    #[default]
+    Off,
+    WhileTouched,
+    PauseWhileTouched,
+}
+
+impl TouchGate {
+    pub fn parse(raw: &str) -> Self {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "while_touched" => Self::WhileTouched,
+            "pause_while_touched" => Self::PauseWhileTouched,
+            value if parse_bool(value) == Some(true) => Self::WhileTouched,
+            _ => Self::Off,
+        }
+    }
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Off => "false",
+            Self::WhileTouched => "true",
+            Self::PauseWhileTouched => "pause_while_touched",
+        }
+    }
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Off => "Off",
+            Self::WhileTouched => "Enable on Touch",
+            Self::PauseWhileTouched => "Pause on Touch",
+        }
+    }
+
+    pub fn cycle(self, direction: i32) -> Self {
+        const MODES: [TouchGate; 3] = [TouchGate::Off, TouchGate::WhileTouched, TouchGate::PauseWhileTouched];
+        MODES[(self as usize + direction.rem_euclid(3) as usize) % MODES.len()]
+    }
+
+    pub fn allows(self, touched: bool) -> bool {
+        match self {
+            Self::Off => true,
+            Self::WhileTouched => touched,
+            Self::PauseWhileTouched => !touched,
+        }
+    }
+}
+
+impl From<bool> for TouchGate {
+    fn from(enabled: bool) -> Self {
+        if enabled { Self::WhileTouched } else { Self::Off }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum SteeringMode {
+    #[default]
+    Wheel,
+    SideTilt,
+    Auto,
+}
+
+impl SteeringMode {
+    const ALL: [Self; 3] = [Self::Wheel, Self::SideTilt, Self::Auto];
+
+    pub fn from_index(index: i32) -> Self {
+        Self::ALL.get(index as usize).copied().unwrap_or_default()
+    }
+
+    fn key(self) -> &'static str {
+        match self {
+            Self::Wheel => "wheel",
+            Self::SideTilt => "side_tilt",
+            Self::Auto => "auto",
+        }
+    }
+
+    fn parse(value: &str) -> Self {
+        Self::ALL.into_iter().find(|mode| value.eq_ignore_ascii_case(mode.key())).unwrap_or_default()
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum SteeringProfile {
+    #[default]
+    Custom,
+    Responsive,
+    Balanced,
+    Comfort,
+}
+
+impl SteeringProfile {
+    const ALL: [Self; 4] = [Self::Custom, Self::Responsive, Self::Balanced, Self::Comfort];
+
+    pub fn from_index(index: i32) -> Self {
+        Self::ALL.get(index as usize).copied().unwrap_or_default()
+    }
+
+    fn key(self) -> &'static str {
+        match self {
+            Self::Custom => "custom",
+            Self::Responsive => "responsive",
+            Self::Balanced => "balanced",
+            Self::Comfort => "comfort",
+        }
+    }
+
+    fn tuning(self) -> SteeringTuning {
+        let (sensitivity, deadzone_deg, lock_deg, expo, smoothing_ms, speed_softening) = match self {
+            Self::Custom => (DEFAULT_STEERING_SENS, DEFAULT_STEERING_DEADZONE_DEG, DEFAULT_STEERING_LOCK_DEG, 0.0, 20.0, 0.0),
+            Self::Responsive => (1.1, 1.0, 40.0, 0.25, 10.0, 0.10),
+            Self::Balanced => (1.0, 1.5, 45.0, 0.55, 20.0, 0.25),
+            Self::Comfort => (1.0, 2.0, 50.0, 0.65, 30.0, 0.40),
+        };
+        SteeringTuning { sensitivity, deadzone_deg, lock_deg, expo, smoothing_ms, speed_softening }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SteeringTuning {
+    pub sensitivity: f32,
+    pub deadzone_deg: f32,
+    pub lock_deg: f32,
+    pub expo: f32,
+    pub smoothing_ms: f32,
+    pub speed_softening: f32,
+}
+
+// Each field keeps its original unprefixed INI key in Custom.
+const STEERING_KEYS: [[&str; 6]; 4] = [
+    ["steering_sensitivity", "steering_deadzone_deg", "steering_lock_deg", "steering_expo", "steering_smoothing_ms", "steering_speed_softening"],
+    ["steering_responsive_sensitivity", "steering_responsive_deadzone_deg", "steering_responsive_lock_deg", "steering_responsive_expo", "steering_responsive_smoothing_ms", "steering_responsive_speed_softening"],
+    ["steering_balanced_sensitivity", "steering_balanced_deadzone_deg", "steering_balanced_lock_deg", "steering_balanced_expo", "steering_balanced_smoothing_ms", "steering_balanced_speed_softening"],
+    ["steering_comfort_sensitivity", "steering_comfort_deadzone_deg", "steering_comfort_lock_deg", "steering_comfort_expo", "steering_comfort_smoothing_ms", "steering_comfort_speed_softening"],
+];
+const STEERING_ENV: [&str; 6] = [
+    "LARP_DS_GYRO_STEERING_SENS", "LARP_DS_GYRO_STEERING_DEADZONE", "LARP_DS_GYRO_STEERING_LOCK",
+    "LARP_DS_GYRO_STEERING_EXPO", "LARP_DS_GYRO_STEERING_SMOOTHING", "LARP_DS_GYRO_STEERING_SPEED_SOFTENING",
+];
+const STEERING_RANGES: [(f32, f32); 6] = [(0.2, 5.0), (0.0, 15.0), (10.0, 90.0), (0.0, 1.0), (0.0, 100.0), (0.0, 0.8)];
+
+impl SteeringTuning {
+    fn values(self) -> [f32; 6] {
+        [self.sensitivity, self.deadzone_deg, self.lock_deg, self.expo, self.smoothing_ms, self.speed_softening]
+    }
+
+    fn from_values([sensitivity, deadzone_deg, lock_deg, expo, smoothing_ms, speed_softening]: [f32; 6]) -> Self {
+        Self { sensitivity, deadzone_deg, lock_deg, expo, smoothing_ms, speed_softening }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Settings {
     pub enabled: bool,
@@ -186,15 +337,15 @@ pub struct Settings {
     pub space: GyroSpace,
     pub driving: DrivingMode,
     pub auto_calibrate: bool,
-    /// Only turn camera while a finger touches the DualSense / DualShock 4 touchpad (ratcheting).
-    pub touch_gate: bool,
+    pub touch_gate: TouchGate,
+    pub shoulder_clutch: bool,
     /// Tilt-based gyro steering wheel while driving (auto-recenters on entry & 2-finger tap).
     pub steering: bool,
-    pub steering_sensitivity: f32,
-    pub steering_deadzone_deg: f32,
-    pub steering_lock_deg: f32,
+    pub steering_mode: SteeringMode,
+    pub steering_profile: SteeringProfile,
+    pub steering_profiles: [SteeringTuning; 4],
     pub steering_invert: bool,
-    pub steering_expo: f32,
+    pub steering_touch_gate: TouchGate,
     pub plane: PlaneSettings,
     /// Virtual-key code to toggle the live settings menu (`None` = disabled). Default: `VK_F4` (`0x73`).
     pub menu_vk: Option<u32>,
@@ -218,6 +369,7 @@ pub struct PlaneSettings {
     pub pitch_lock_deg: f32,
     pub invert_roll: bool,
     pub invert_pitch: bool,
+    pub touch_gate: TouchGate,
 }
 
 impl Default for PlaneSettings {
@@ -231,6 +383,7 @@ impl Default for PlaneSettings {
             pitch_lock_deg: DEFAULT_PLANE_PITCH_LOCK_DEG,
             invert_roll: false,
             invert_pitch: false,
+            touch_gate: TouchGate::Off,
         }
     }
 }
@@ -377,6 +530,80 @@ impl Settings {
     }
 }
 
+#[test]
+fn steering_mode_round_trips_independently_of_the_tuning_profile() {
+    let text = "steering_profile = balanced\nsteering_balanced_smoothing_ms = 31\n";
+    let mut settings = Settings::parse_with_env(text, |_| None);
+    let tuning = settings.steering_tuning();
+    assert_eq!(settings.steering_mode, SteeringMode::Wheel);
+    for mode in [SteeringMode::SideTilt, SteeringMode::Auto] {
+        settings.steering_mode = mode;
+        let rendered = settings.render_ini(text, |_| None);
+        let loaded = Settings::parse_with_env(&rendered, |_| None);
+        assert_eq!(loaded.steering_mode, mode);
+        assert_eq!(loaded.steering_profile, SteeringProfile::Balanced);
+        assert_eq!(loaded.steering_tuning(), tuning);
+    }
+}
+
+#[test]
+fn touch_gates_round_trip_independently_and_accept_legacy_booleans() {
+    let old = Settings::parse_with_env("touch_gate = true\n", |_| None);
+    assert_eq!(old.touch_gate, TouchGate::WhileTouched);
+    assert_eq!(old.steering_touch_gate, TouchGate::PauseWhileTouched);
+    let explicitly_off = Settings::parse_with_env("steering_touch_gate = false\n", |_| None);
+    assert_eq!(explicitly_off.steering_touch_gate, TouchGate::Off);
+    assert_eq!(old.plane.touch_gate, TouchGate::Off);
+    let settings = Settings::parse_with_env(
+        "touch_gate = true\nsteering_touch_gate = pause_while_touched\nplane_touch_gate = false\n",
+        |_| None,
+    );
+    assert!(settings.touch_gate.allows(true));
+    assert!(!settings.touch_gate.allows(false));
+    assert!(!settings.steering_touch_gate.allows(true));
+    assert!(settings.steering_touch_gate.allows(false));
+    let saved = settings.render_ini("touch_gate = true\n", |_| None);
+    assert_eq!(Settings::parse_with_env(&saved, |_| None), settings);
+}
+
+#[test]
+fn profiles_preserve_legacy_custom_edits_and_restore_only_the_selected_profile() {
+    let existing = "steering_expo = 0.30\nsteering_sensitivity = 1.40\nsteering_touch_gate = pause_while_touched\n";
+    let mut settings = Settings::parse_with_env(existing, |_| None);
+    assert_eq!(settings.steering_profile, SteeringProfile::Custom);
+    assert_eq!(settings.steering_tuning().sensitivity, 1.4);
+    settings.steering_profile = SteeringProfile::Responsive;
+    settings.steering_tuning_mut().smoothing_ms = 25.0;
+    settings.steering_profile = SteeringProfile::Comfort;
+    settings.steering_tuning_mut().speed_softening = 0.55;
+
+    let saved = settings.render_ini(existing, |_| None);
+    let mut loaded = Settings::parse_with_env(&saved, |_| None);
+    assert_eq!(loaded.steering_profile, SteeringProfile::Comfort);
+    assert_eq!(loaded.steering_tuning().speed_softening, 0.55);
+    loaded.reset_steering_profile();
+    assert_eq!(loaded.steering_tuning(), SteeringProfile::Comfort.tuning());
+    loaded.steering_profile = SteeringProfile::Responsive;
+    assert_eq!(loaded.steering_tuning().smoothing_ms, 25.0);
+    loaded.steering_profile = SteeringProfile::Custom;
+    assert_eq!(loaded.steering_tuning().sensitivity, 1.4);
+    assert_eq!(loaded.steering_tuning().expo, 0.3);
+    assert_eq!(loaded.steering_touch_gate, TouchGate::PauseWhileTouched);
+}
+
+#[test]
+fn changing_profile_does_not_save_a_temporary_tuning_override() {
+    let existing = "steering_profile = balanced\nsteering_balanced_smoothing_ms = 30\n";
+    let env = |key: &str| (key == "LARP_DS_GYRO_STEERING_SMOOTHING").then(|| "65".into());
+    let mut settings = Settings::parse_with_env(existing, env);
+    assert_eq!(settings.steering_tuning().smoothing_ms, 65.0);
+    settings.steering_profile = SteeringProfile::Comfort;
+    let saved = settings.render_ini(existing, env);
+    let mut restored = Settings::parse_with_env(&saved, |_| None);
+    assert_eq!(restored.steering_profile, SteeringProfile::Comfort);
+    restored.steering_profile = SteeringProfile::Balanced;
+    assert_eq!(restored.steering_tuning().smoothing_ms, 30.0);
+}
 impl Default for Settings {
     fn default() -> Self {
         Self {
@@ -395,13 +622,14 @@ impl Default for Settings {
             space: GyroSpace::Player,
             driving: DrivingMode::R3Toggle,
             auto_calibrate: true,
-            touch_gate: false,
+            touch_gate: TouchGate::Off,
+            shoulder_clutch: false,
             steering: false,
-            steering_sensitivity: DEFAULT_STEERING_SENS,
-            steering_deadzone_deg: DEFAULT_STEERING_DEADZONE_DEG,
-            steering_lock_deg: DEFAULT_STEERING_LOCK_DEG,
+            steering_mode: SteeringMode::Wheel,
+            steering_profile: SteeringProfile::Custom,
+            steering_profiles: SteeringProfile::ALL.map(SteeringProfile::tuning),
             steering_invert: false,
-            steering_expo: 0.0,
+            steering_touch_gate: TouchGate::PauseWhileTouched,
             plane: PlaneSettings::default(),
             menu_vk: Some(DEFAULT_MENU_VK),
             keyboard_menu: true,
@@ -413,6 +641,18 @@ impl Default for Settings {
 }
 
 impl Settings {
+    pub fn steering_tuning(&self) -> SteeringTuning {
+        self.steering_profiles[self.steering_profile as usize]
+    }
+
+    pub fn steering_tuning_mut(&mut self) -> &mut SteeringTuning {
+        &mut self.steering_profiles[self.steering_profile as usize]
+    }
+
+    pub fn reset_steering_profile(&mut self) {
+        *self.steering_tuning_mut() = self.steering_profile.tuning();
+    }
+
     pub fn load(ini_path: &Path) -> Self {
         *INI_PATH.write().unwrap_or_else(|e| e.into_inner()) = Some(ini_path.to_path_buf());
         if !ini_path.exists() {
@@ -449,12 +689,20 @@ impl Settings {
         keep_file_value!(
             enabled, gain_x, gain_y, sniper_gain_x, sniper_gain_y, smoothing_ms, tightening_dps,
             deadzone_dps, accel_max,
-            accel_min_dps, accel_max_dps, activation, space, driving, auto_calibrate, touch_gate,
-            steering, steering_sensitivity, steering_deadzone_deg, steering_lock_deg, steering_invert, steering_expo,
+            accel_min_dps, accel_max_dps, activation, space, driving, auto_calibrate, touch_gate, shoulder_clutch,
+            steering, steering_invert, steering_touch_gate, steering_profile,
             plane.enabled, plane.roll_sensitivity, plane.pitch_sensitivity, plane.deadzone_deg,
-            plane.roll_lock_deg, plane.pitch_lock_deg, plane.invert_roll, plane.invert_pitch, menu_vk,
+            plane.roll_lock_deg, plane.pitch_lock_deg, plane.invert_roll, plane.invert_pitch, plane.touch_gate, menu_vk,
             keyboard_menu, controller_menu, native_menu, check_updates,
         );
+        for index in 0..SteeringProfile::ALL.len() {
+            let file = file.steering_profiles[index].values();
+            let loaded = loaded.steering_profiles[index].values();
+            let current = out.steering_profiles[index].values();
+            out.steering_profiles[index] = SteeringTuning::from_values(std::array::from_fn(|i| {
+                if current[i] == loaded[i] { file[i] } else { current[i] }
+            }));
+        }
 
         let values = out.ini_values();
         let mut written = vec![false; values.len()];
@@ -488,7 +736,7 @@ impl Settings {
     }
 
     fn ini_values(&self) -> Vec<(&'static str, String)> {
-        vec![
+        let mut values = vec![
             ("enabled", self.enabled.to_string()),
             ("menu_key", format_vk(self.menu_vk)),
             ("keyboard_menu", self.keyboard_menu.to_string()),
@@ -511,13 +759,13 @@ impl Settings {
             ("accel_min_dps", format!("{:.1}", self.accel_min_dps)),
             ("accel_max_dps", format!("{:.1}", self.accel_max_dps)),
             ("auto_calibrate", self.auto_calibrate.to_string()),
-            ("touch_gate", self.touch_gate.to_string()),
+            ("touch_gate", self.touch_gate.as_str().into()),
+            ("shoulder_clutch", self.shoulder_clutch.to_string()),
             ("steering", self.steering.to_string()),
-            ("steering_sensitivity", format!("{:.2}", self.steering_sensitivity)),
-            ("steering_deadzone_deg", format!("{:.1}", self.steering_deadzone_deg)),
-            ("steering_lock_deg", format!("{:.1}", self.steering_lock_deg)),
+            ("steering_mode", self.steering_mode.key().into()),
+            ("steering_profile", self.steering_profile.key().into()),
             ("steering_invert", self.steering_invert.to_string()),
-            ("steering_expo", format!("{:.2}", self.steering_expo)),
+            ("steering_touch_gate", self.steering_touch_gate.as_str().into()),
             ("plane", self.plane.enabled.to_string()),
             ("plane_roll_sensitivity", format!("{:.2}", self.plane.roll_sensitivity)),
             ("plane_pitch_sensitivity", format!("{:.2}", self.plane.pitch_sensitivity)),
@@ -526,7 +774,12 @@ impl Settings {
             ("plane_pitch_lock_deg", format!("{:.1}", self.plane.pitch_lock_deg)),
             ("plane_invert_roll", self.plane.invert_roll.to_string()),
             ("plane_invert_pitch", self.plane.invert_pitch.to_string()),
-        ]
+            ("plane_touch_gate", self.plane.touch_gate.as_str().into()),
+        ];
+        for (keys, tuning) in STEERING_KEYS.into_iter().zip(self.steering_profiles) {
+            values.extend(keys.into_iter().zip(tuning.values().map(|value| format!("{value:.2}"))));
+        }
+        values
     }
 
     pub fn parse_with_env(ini: &str, env: impl Fn(&str) -> Option<String>) -> Self {
@@ -580,13 +833,29 @@ impl Settings {
             .map(|v| DrivingMode::parse(&v))
             .unwrap_or_default();
         let auto_calibrate = get_bool("auto_calibrate", "LARP_DS_GYRO_AUTOCAL", true);
-        let touch_gate = get_bool("touch_gate", "LARP_DS_GYRO_TOUCH", false);
+        let get_touch_gate = |key, env_key| get(key, env_key).map_or_else(TouchGate::default, |value| TouchGate::parse(&value));
+        let touch_gate = get_touch_gate("touch_gate", "LARP_DS_GYRO_TOUCH");
+        let shoulder_clutch = get_bool("shoulder_clutch", "LARP_DS_GYRO_SHOULDER_CLUTCH", false);
         let steering = get_bool("steering", "LARP_DS_GYRO_STEERING", false);
-        let steering_sensitivity = get_f32("steering_sensitivity", "LARP_DS_GYRO_STEERING_SENS", DEFAULT_STEERING_SENS, 0.2, 5.0);
-        let steering_deadzone_deg = get_f32("steering_deadzone_deg", "LARP_DS_GYRO_STEERING_DEADZONE", DEFAULT_STEERING_DEADZONE_DEG, 0.0, 15.0);
-        let steering_lock_deg = get_f32("steering_lock_deg", "LARP_DS_GYRO_STEERING_LOCK", DEFAULT_STEERING_LOCK_DEG, 10.0, 90.0);
+        let steering_mode = map.get("steering_mode").map_or_else(SteeringMode::default, |value| SteeringMode::parse(value));
+        let steering_profile = map.get("steering_profile").and_then(|value| {
+            SteeringProfile::ALL.into_iter().find(|profile| value.eq_ignore_ascii_case(profile.key()))
+        }).unwrap_or_default();
+        let steering_profiles = SteeringProfile::ALL.map(|profile| {
+            let defaults = profile.tuning().values();
+            SteeringTuning::from_values(std::array::from_fn(|i| {
+                let key = STEERING_KEYS[profile as usize][i];
+                let value = if profile == steering_profile { get(key, STEERING_ENV[i]) } else { map.get(key).cloned() };
+                let (min, max) = STEERING_RANGES[i];
+                value.and_then(|v| v.trim().parse::<f32>().ok())
+                    .filter(|number| number.is_finite())
+                    .unwrap_or(defaults[i])
+                    .clamp(min, max)
+            }))
+        });
         let steering_invert = get_bool("steering_invert", "LARP_DS_GYRO_STEERING_INVERT", false);
-        let steering_expo = get_f32("steering_expo", "LARP_DS_GYRO_STEERING_EXPO", 0.0, 0.0, 1.0);
+        let steering_touch_gate = get("steering_touch_gate", "LARP_DS_GYRO_STEERING_TOUCH")
+            .map_or(TouchGate::PauseWhileTouched, |value| TouchGate::parse(&value));
         let plane = PlaneSettings {
             enabled: get_bool("plane", "LARP_DS_GYRO_PLANE", false),
             roll_sensitivity: get_f32("plane_roll_sensitivity", "LARP_DS_GYRO_PLANE_ROLL_SENS", 1.0, 0.2, 5.0),
@@ -596,6 +865,7 @@ impl Settings {
             pitch_lock_deg: get_f32("plane_pitch_lock_deg", "LARP_DS_GYRO_PLANE_PITCH_LOCK", DEFAULT_PLANE_PITCH_LOCK_DEG, 10.0, 90.0),
             invert_roll: get_bool("plane_invert_roll", "LARP_DS_GYRO_PLANE_INVERT_ROLL", false),
             invert_pitch: get_bool("plane_invert_pitch", "LARP_DS_GYRO_PLANE_INVERT_PITCH", false),
+            touch_gate: get_touch_gate("plane_touch_gate", "LARP_DS_GYRO_PLANE_TOUCH"),
         };
         let menu_vk = get("menu_key", "LARP_DS_GYRO_MENU_KEY")
             .map(|v| parse_vk(&v))
@@ -623,12 +893,13 @@ impl Settings {
             driving,
             auto_calibrate,
             touch_gate,
+            shoulder_clutch,
             steering,
-            steering_sensitivity,
-            steering_deadzone_deg,
-            steering_lock_deg,
+            steering_mode,
+            steering_profile,
+            steering_profiles,
             steering_invert,
-            steering_expo,
+            steering_touch_gate,
             plane,
             menu_vk,
             keyboard_menu,
@@ -669,7 +940,7 @@ mod host_config {
 
     use crate::pengvin::abi::{self, Config, ConfigId, Utf8};
 
-    use super::{ActivationMode, DrivingMode, GyroSpace, Settings, mutate_live, update_and_save};
+    use super::{ActivationMode, DrivingMode, GyroSpace, Settings, SteeringTuning, TouchGate, mutate_live, update_and_save};
 
     const ACTIVATION_OPTIONS: [Utf8; 4] = [
         Utf8::new("Hold L2"),
@@ -876,19 +1147,19 @@ mod host_config {
         guard(|| mutate_and_persist(|s| s.auto_calibrate = v));
     }
     unsafe extern "C" fn on_touch_gate(_: usize, _: ConfigId, v: bool) {
-        guard(|| mutate_and_persist(|s| s.touch_gate = v));
+        guard(|| mutate_and_persist(|s| s.touch_gate = v.into()));
     }
     unsafe extern "C" fn on_steering(_: usize, _: ConfigId, v: bool) {
         guard(|| mutate_and_persist(|s| s.steering = v));
     }
     unsafe extern "C" fn on_steering_sens(_: usize, _: ConfigId, v: f64) {
-        guard(|| mutate_and_persist(|s| s.steering_sensitivity = (v as f32).clamp(0.2, 5.0)));
+        guard(|| mutate_and_persist(|s| s.steering_tuning_mut().sensitivity = (v as f32).clamp(0.2, 5.0)));
     }
     unsafe extern "C" fn on_steering_dz(_: usize, _: ConfigId, v: f64) {
-        guard(|| mutate_and_persist(|s| s.steering_deadzone_deg = (v as f32).clamp(0.0, 15.0)));
+        guard(|| mutate_and_persist(|s| s.steering_tuning_mut().deadzone_deg = (v as f32).clamp(0.0, 15.0)));
     }
     unsafe extern "C" fn on_steering_lock(_: usize, _: ConfigId, v: f64) {
-        guard(|| mutate_and_persist(|s| s.steering_lock_deg = (v as f32).clamp(10.0, 90.0)));
+        guard(|| mutate_and_persist(|s| s.steering_tuning_mut().lock_deg = (v as f32).clamp(10.0, 90.0)));
     }
     unsafe extern "C" fn on_recenter_button(_: usize, _: ConfigId) {
         guard(crate::steering::request_recenter);
@@ -914,6 +1185,7 @@ mod host_config {
             return super::current();
         };
         let d = Settings::default();
+        let tuning = d.steering_tuning();
         let ids = ConfigIds {
             enabled: cfg.register_bool(
                 "enabled",
@@ -1088,7 +1360,7 @@ mod host_config {
                 "touch_gate",
                 "Touchpad Ratcheting",
                 "Only aim while a finger touches the DualSense or DualShock 4 touchpad.",
-                d.touch_gate,
+                d.touch_gate == TouchGate::WhileTouched,
                 Some(on_touch_gate),
                 0,
             ),
@@ -1104,7 +1376,7 @@ mod host_config {
                 "steering_sensitivity",
                 "Steering Sensitivity",
                 "Tilt steering sensitivity multiplier.",
-                f64::from(d.steering_sensitivity),
+                f64::from(tuning.sensitivity),
                 0.2,
                 5.0,
                 0.1,
@@ -1115,7 +1387,7 @@ mod host_config {
                 "steering_deadzone_deg",
                 "Steering Deadzone (deg)",
                 "Center tilt deadzone in degrees for steering.",
-                f64::from(d.steering_deadzone_deg),
+                f64::from(tuning.deadzone_deg),
                 0.0,
                 15.0,
                 0.5,
@@ -1126,7 +1398,7 @@ mod host_config {
                 "steering_lock_deg",
                 "Steering Lock Angle (deg)",
                 "Tilt angle in degrees for full steering lock.",
-                f64::from(d.steering_lock_deg),
+                f64::from(tuning.lock_deg),
                 10.0,
                 90.0,
                 5.0,
@@ -1178,6 +1450,7 @@ mod host_config {
     }
 
     fn host_has_saved_settings(cfg: Config, ids: ConfigIds, d: Settings) -> bool {
+        let tuning = d.steering_tuning();
         ids.enabled.is_some_and(|id| cfg.get_bool(id) != d.enabled)
             || ids.sensitivity_x.is_some_and(|id| cfg.get_int(id) != i64::from(d.sens_x_pct()))
             || ids.sensitivity_y.is_some_and(|id| cfg.get_int(id) != i64::from(d.sens_y_pct()))
@@ -1199,17 +1472,17 @@ mod host_config {
             || ids.accel_min_dps.is_some_and(|id| cfg.get_float(id) != f64::from(d.accel_min_dps))
             || ids.accel_max_dps.is_some_and(|id| cfg.get_float(id) != f64::from(d.accel_max_dps))
             || ids.auto_calibrate.is_some_and(|id| cfg.get_bool(id) != d.auto_calibrate)
-            || ids.touch_gate.is_some_and(|id| cfg.get_bool(id) != d.touch_gate)
+            || ids.touch_gate.is_some_and(|id| cfg.get_bool(id) != (d.touch_gate == TouchGate::WhileTouched))
             || ids.steering.is_some_and(|id| cfg.get_bool(id) != d.steering)
             || ids
                 .steering_sensitivity
-                .is_some_and(|id| cfg.get_float(id) != f64::from(d.steering_sensitivity))
+                .is_some_and(|id| cfg.get_float(id) != f64::from(tuning.sensitivity))
             || ids
                 .steering_deadzone_deg
-                .is_some_and(|id| cfg.get_float(id) != f64::from(d.steering_deadzone_deg))
+                .is_some_and(|id| cfg.get_float(id) != f64::from(tuning.deadzone_deg))
             || ids
                 .steering_lock_deg
-                .is_some_and(|id| cfg.get_float(id) != f64::from(d.steering_lock_deg))
+                .is_some_and(|id| cfg.get_float(id) != f64::from(tuning.lock_deg))
     }
 
     fn read_host(cfg: Config, ids: ConfigIds, d: Settings) -> Settings {
@@ -1260,14 +1533,16 @@ mod host_config {
             s.auto_calibrate = cfg.get_bool(id);
         }
         if let Some(id) = ids.touch_gate {
-            s.touch_gate = cfg.get_bool(id);
+            s.touch_gate = cfg.get_bool(id).into();
         }
         if let Some(id) = ids.steering {
             s.steering = cfg.get_bool(id);
         }
-        s.steering_sensitivity = f32_field(ids.steering_sensitivity, d.steering_sensitivity, 0.2, 5.0);
-        s.steering_deadzone_deg = f32_field(ids.steering_deadzone_deg, d.steering_deadzone_deg, 0.0, 15.0);
-        s.steering_lock_deg = f32_field(ids.steering_lock_deg, d.steering_lock_deg, 10.0, 90.0);
+        let defaults = d.steering_tuning();
+        let tuning = s.steering_tuning_mut();
+        tuning.sensitivity = f32_field(ids.steering_sensitivity, defaults.sensitivity, 0.2, 5.0);
+        tuning.deadzone_deg = f32_field(ids.steering_deadzone_deg, defaults.deadzone_deg, 0.0, 15.0);
+        tuning.lock_deg = f32_field(ids.steering_lock_deg, defaults.lock_deg, 10.0, 90.0);
         s
     }
 
@@ -1299,12 +1574,20 @@ mod host_config {
             auto_calibrate,
             touch_gate,
             steering,
-            steering_sensitivity,
-            steering_deadzone_deg,
-            steering_lock_deg,
+            steering_invert,
+            steering_touch_gate,
+            shoulder_clutch,
             menu_vk,
+            keyboard_menu,
+            controller_menu,
             check_updates,
         );
+        let values = s.steering_tuning().values();
+        let overrides = env.steering_tuning().values();
+        let defaults = d.steering_tuning().values();
+        *s.steering_tuning_mut() = SteeringTuning::from_values(std::array::from_fn(|i| {
+            if overrides[i] != defaults[i] { overrides[i] } else { values[i] }
+        }));
     }
 
     /// Pushes every registered setting to the host (used when seeding a new
@@ -1365,19 +1648,20 @@ mod host_config {
             cfg.set_bool(id, s.auto_calibrate);
         }
         if let Some(id) = ids.touch_gate {
-            cfg.set_bool(id, s.touch_gate);
+            cfg.set_bool(id, s.touch_gate == TouchGate::WhileTouched);
         }
         if let Some(id) = ids.steering {
             cfg.set_bool(id, s.steering);
         }
+        let tuning = s.steering_tuning();
         if let Some(id) = ids.steering_sensitivity {
-            cfg.set_float(id, f64::from(s.steering_sensitivity));
+            cfg.set_float(id, f64::from(tuning.sensitivity));
         }
         if let Some(id) = ids.steering_deadzone_deg {
-            cfg.set_float(id, f64::from(s.steering_deadzone_deg));
+            cfg.set_float(id, f64::from(tuning.deadzone_deg));
         }
         if let Some(id) = ids.steering_lock_deg {
-            cfg.set_float(id, f64::from(s.steering_lock_deg));
+            cfg.set_float(id, f64::from(tuning.lock_deg));
         }
     }
 
@@ -1387,6 +1671,10 @@ mod host_config {
         let Some((cfg, ids)) = binding() else {
             return;
         };
+        let new_tuning = new.steering_tuning();
+        let old_tuning = old.steering_tuning();
+        let new_touch_gate = new.touch_gate == TouchGate::WhileTouched;
+        let old_touch_gate = old.touch_gate == TouchGate::WhileTouched;
         macro_rules! changed {
             ($($id:ident => ($cmp:expr, $set:ident, $val:expr)),* $(,)?) => {$(
                 if $cmp
@@ -1414,11 +1702,11 @@ mod host_config {
             accel_min_dps => (new.accel_min_dps != old.accel_min_dps, set_float, f64::from(new.accel_min_dps)),
             accel_max_dps => (new.accel_max_dps != old.accel_max_dps, set_float, f64::from(new.accel_max_dps)),
             auto_calibrate => (new.auto_calibrate != old.auto_calibrate, set_bool, new.auto_calibrate),
-            touch_gate => (new.touch_gate != old.touch_gate, set_bool, new.touch_gate),
+            touch_gate => (new_touch_gate != old_touch_gate, set_bool, new_touch_gate),
             steering => (new.steering != old.steering, set_bool, new.steering),
-            steering_sensitivity => (new.steering_sensitivity != old.steering_sensitivity, set_float, f64::from(new.steering_sensitivity)),
-            steering_deadzone_deg => (new.steering_deadzone_deg != old.steering_deadzone_deg, set_float, f64::from(new.steering_deadzone_deg)),
-            steering_lock_deg => (new.steering_lock_deg != old.steering_lock_deg, set_float, f64::from(new.steering_lock_deg)),
+            steering_sensitivity => (new_tuning.sensitivity != old_tuning.sensitivity, set_float, f64::from(new_tuning.sensitivity)),
+            steering_deadzone_deg => (new_tuning.deadzone_deg != old_tuning.deadzone_deg, set_float, f64::from(new_tuning.deadzone_deg)),
+            steering_lock_deg => (new_tuning.lock_deg != old_tuning.lock_deg, set_float, f64::from(new_tuning.lock_deg)),
         );
     }
 }
@@ -1505,7 +1793,7 @@ mod tests {
         let saved = settings.render_ini(ini, |_| None);
         let restored = Settings::parse_with_env(&saved, |_| None);
         assert_eq!(restored, settings);
-        assert_eq!(restored.steering_sensitivity, 2.30);
+        assert_eq!(restored.steering_tuning().sensitivity, 2.30);
     }
 
     #[test]
