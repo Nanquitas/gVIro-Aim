@@ -202,6 +202,20 @@ impl WheelRoll {
         }
     }
 
+    fn reacquire(&mut self, up: [f32; 3]) {
+        if let Some(neutral) = self.neutral_lateral {
+            self.angle_deg = (neutral.clamp(-1.0, 1.0).asin() - up[0].clamp(-1.0, 1.0).asin()).to_degrees();
+        }
+        self.steady_s = 0.0;
+        self.center_s = 0.0;
+        self.large_center_s = 0.0;
+        self.previous_center = None;
+        self.correction = Correction::NoReference;
+        if let Some(weight) = wheel_weight(up) {
+            self.auto_wheel = weight;
+        }
+    }
+
     fn update(&mut self, mode: SteeringMode, up: [f32; 3], gyro_dps: [f32; 3], dt_s: f32, gravity_reliable: bool) {
         let [pitch, side_tilt, twist] = gyro_dps;
         // Use the incremental twist around the face. The twist of the whole
@@ -445,6 +459,7 @@ pub struct Tilt {
     mode: SteeringMode,
     recenter_for_mode: bool,
     last_fresh_report: Option<Instant>,
+    reacquire_pending: bool,
     plane_roll_deg: f32,
     pitch_deg: f32,
     seen_gen: u32,
@@ -477,6 +492,7 @@ impl Tilt {
             mode: s.steering_mode,
             recenter_for_mode: false,
             last_fresh_report: None,
+            reacquire_pending: false,
             plane_roll_deg: 0.0,
             pitch_deg: 0.0,
             seen_gen: RECENTER_GEN.load(Ordering::Acquire),
@@ -517,6 +533,7 @@ impl Tilt {
             self.up = None;
             self.neutral_right = None;
             self.last_fresh_report = None;
+            self.reacquire_pending = false;
         }
     }
 
@@ -546,6 +563,7 @@ impl Tilt {
         let plane_allowed = !shoulder_clutch && self.plane.touch_gate.allows(self.touched);
         let clutched = (is_active(VehicleMode::Car) && !car_allowed)
             || (is_active(VehicleMode::Plane) && !plane_allowed);
+        let reacquire = self.reacquire_pending;
         self.pose_valid = self.update_pose(gyro_dps, accel_g, dt_s);
         if !self.pose_valid {
             forget(id);
@@ -567,7 +585,7 @@ impl Tilt {
         let car = self.car_input();
         self.smoothed_car = if !car_allowed {
             0.0
-        } else if self.smoothing_ms == 0.0 {
+        } else if self.smoothing_ms == 0.0 || reacquire {
             car
         } else {
             let weight = 1.0 - (-1000.0 * dt_s / self.smoothing_ms).exp();
@@ -612,8 +630,14 @@ impl Tilt {
     fn recenter_wheel(&mut self) {
         self.recenter_count = self.recenter_count.wrapping_add(1);
         self.recenter_for_mode = false;
+        self.reacquire_pending = false;
         self.wheel = WheelRoll::recenter(self.up);
         self.smoothed_car = 0.0;
+    }
+
+    fn begin_reacquire(&mut self) {
+        self.up = None;
+        self.reacquire_pending = self.neutral_right.is_some();
     }
 
     fn accept_report(&mut self, now: Instant, dt_s: f32) -> bool {
@@ -625,10 +649,9 @@ impl Tilt {
             if dt_s == 0.0 {
                 return false; // A duplicate report cannot revive stale steering.
             }
-            // After a real HID gap, establish the neutral from the first
-            // reliable attitude instead of integrating across missing motion.
-            self.up = None;
-            self.neutral_right = None;
+            // After a real HID gap, reacquire the attitude from the first
+            // steady accelerometer reading while keeping the calibrated neutral.
+            self.begin_reacquire();
         }
         true
     }
@@ -638,7 +661,12 @@ impl Tilt {
         let steady = (0.7..1.3).contains(&force);
         let Some(up) = self.up else {
             if steady {
-                self.up = Some(accel_g.map(|a| a / force));
+                let measured = accel_g.map(|a| a / force);
+                self.up = Some(measured);
+                if self.reacquire_pending {
+                    self.reacquire_pending = false;
+                    self.wheel.reacquire(measured);
+                }
             }
             return steady;
         };
@@ -646,9 +674,15 @@ impl Tilt {
             self.wheel.correction = Correction::DuplicateSample;
             return true; // Duplicate sensor timestamp.
         }
-        if !(0.0..=0.1).contains(&dt_s) || !gyro_dps.iter().all(|v| v.is_finite()) {
-            self.up = None;
-            self.neutral_right = None;
+        let finite_gyro = gyro_dps.iter().all(|v| v.is_finite());
+        if !(0.0..=0.1).contains(&dt_s) || !finite_gyro {
+            if dt_s.is_finite() && dt_s > 0.1 && finite_gyro && self.enabled && !is_active(VehicleMode::Plane) {
+                self.begin_reacquire();
+            } else {
+                self.up = None;
+                self.neutral_right = None;
+                self.reacquire_pending = false;
+            }
             self.wheel.correction = Correction::NoReference;
             return false;
         }
@@ -859,18 +893,162 @@ mod tests {
     }
 
     #[test]
-    fn a_hid_gap_discards_duplicates_and_recenters_on_fresh_input() {
+    fn a_hid_gap_discards_duplicates_and_reacquires_on_fresh_input() {
         let mut tilt = upright_wheel();
         let start = Instant::now();
         let contact = TouchPackets::default();
         assert!(tilt.accept_report(start, 0.001));
+        let recenter_count = tilt.recenter_count;
         tilt.wheel.angle_deg = 57.0;
         let late = start + Duration::from_millis(220);
         assert!(!tilt.accept_report(late, 0.0));
-        tilt.update(734, [0.0; 3], gravity(3.0, 10.0), 0.001, &contact, false, late);
-        assert_eq!(tilt.wheel.angle_deg, 0.0);
+        let fresh = gravity(3.0, 10.0);
+        tilt.update(734, [0.0; 3], fresh, 0.001, &contact, false, late);
+        let expected = (-unit(fresh)[0]).asin().to_degrees();
+        assert!((tilt.wheel.angle_deg - expected).abs() < 0.05);
+        assert_eq!(tilt.recenter_count, recenter_count);
+        assert!(tilt.neutral_right.is_some());
         assert_eq!(tilt.last_fresh_report, Some(late));
         forget(734);
+    }
+
+    #[test]
+    fn a_25_degree_turn_survives_a_hid_gap_and_returns_to_zero_when_levelled() {
+        let contact = TouchPackets::default();
+        for (id, settings, start_up, turn_rate) in [
+            (735, Settings { steering: true, ..Settings::default() }, gravity(0.0, 90.0), [0.0, -100.0, 0.0]),
+            (736, wheel_settings(), gravity(0.0, 0.0), [0.0, 0.0, -100.0]),
+        ] {
+            let mut tilt = Tilt::from_settings(settings);
+            let mut now = Instant::now();
+            let mut up = start_up;
+            tilt.update(id, [0.0; 3], up, 0.002, &contact, false, now);
+            drive_update(&mut tilt, id, turn_rate, &mut up, 125, &mut now);
+            drive_update(&mut tilt, id, [0.0; 3], &mut up, 100, &mut now);
+            let pre_output = tilt.smoothed_car;
+            let recenter_count = tilt.recenter_count;
+            assert!(tilt.wheel.steady_s > 0.1);
+            assert!(tilt.wheel.previous_center.is_some());
+
+            now += Duration::from_millis(150);
+            tilt.update(id, [0.0; 3], up, 0.002, &contact, false, now);
+            assert!(tilt.pose_valid);
+            assert!(!tilt.reacquire_pending);
+            assert!((tilt.wheel.angle_deg - 25.0).abs() < 0.05);
+            assert!((tilt.smoothed_car - pre_output).abs() < 0.05);
+            assert_eq!(tilt.wheel.steady_s, 0.0);
+            assert_eq!(tilt.wheel.center_s, 0.0);
+            assert_eq!(tilt.wheel.large_center_s, 0.0);
+            assert!(tilt.wheel.previous_center.is_none());
+            assert_eq!(tilt.recenter_count, recenter_count);
+            assert!(tilt.neutral_right.is_some());
+
+            drive_update(&mut tilt, id, turn_rate.map(|rate| -rate), &mut up, 125, &mut now);
+            drive_update(&mut tilt, id, [0.0; 3], &mut up, 100, &mut now);
+            assert!(tilt.wheel.angle_deg.abs() < 0.05);
+            assert!(tilt.smoothed_car.abs() < 0.05);
+            forget(id);
+        }
+    }
+
+    #[test]
+    fn moving_the_controller_during_a_hid_gap_reacquires_the_new_angle() {
+        let mut tilt = Tilt::from_settings(Settings { steering: true, ..Settings::default() });
+        let mut now = Instant::now();
+        let mut up = gravity(0.0, 90.0);
+        let contact = TouchPackets::default();
+        tilt.update(737, [0.0; 3], up, 0.002, &contact, false, now);
+        drive_update(&mut tilt, 737, [0.0, -100.0, 0.0], &mut up, 125, &mut now);
+        drive_update(&mut tilt, 737, [0.0; 3], &mut up, 100, &mut now);
+        assert!(tilt.wheel.auto_wheel < 0.01);
+        let recenter_count = tilt.recenter_count;
+        assert!(tilt.smoothed_car > 0.4);
+
+        now += Duration::from_millis(150);
+        // Unsteady reading right after the gap must wait without emitting output.
+        tilt.update(737, [0.0; 3], [0.0, 2.0, 0.0], 0.002, &contact, false, now);
+        assert!(!tilt.pose_valid);
+        assert!(tilt.reacquire_pending);
+        assert!(tilt.up.is_none());
+
+        let moved = gravity(-20.0, 0.0);
+        let expected_car = wheel_curve(-20.0, tilt.deadzone_deg, tilt.lock_deg, tilt.sensitivity);
+        now += Duration::from_millis(2);
+        tilt.update(737, [300.0; 3], moved, 0.002, &contact, false, now);
+        assert!(tilt.pose_valid);
+        assert!(!tilt.reacquire_pending);
+        assert!((tilt.wheel.angle_deg + 20.0).abs() < 0.05);
+        assert!((tilt.smoothed_car - expected_car).abs() < 1e-4);
+        assert!(tilt.wheel.auto_wheel > 0.99);
+        assert_eq!(tilt.recenter_count, recenter_count);
+        forget(737);
+    }
+
+    #[test]
+    fn a_recenter_gen_change_during_a_hid_gap_still_recenters() {
+        let mut tilt = upright_wheel();
+        let start = Instant::now();
+        let contact = TouchPackets::default();
+        tilt.update(738, [0.0; 3], gravity(0.0, 0.0), 0.002, &contact, false, start);
+        let recenter_count = tilt.recenter_count;
+        // Simulate a RECENTER_GEN increment without mutating the shared static.
+        tilt.seen_gen = tilt.seen_gen.wrapping_sub(1);
+        let tilted = gravity(25.0, 0.0);
+        tilt.update(738, [0.0; 3], tilted, 0.002, &contact, false, start + Duration::from_millis(150));
+        assert!(tilt.pose_valid);
+        assert!(!tilt.reacquire_pending);
+        assert_eq!(tilt.wheel.angle_deg, 0.0);
+        assert_eq!(tilt.smoothed_car, 0.0);
+        assert_eq!(tilt.recenter_count, recenter_count + 1);
+        assert!((tilt.wheel.neutral_lateral.unwrap() - tilted[0]).abs() < 1e-5);
+        forget(738);
+    }
+
+    #[test]
+    fn a_dt_over_point_one_keeps_the_steering_center() {
+        let mut tilt = upright_wheel();
+        let mut now = Instant::now();
+        let mut up = gravity(0.0, 0.0);
+        let contact = TouchPackets::default();
+        tilt.update(739, [0.0; 3], up, 0.002, &contact, false, now);
+        drive_update(&mut tilt, 739, [0.0, 0.0, -100.0], &mut up, 125, &mut now);
+        drive_update(&mut tilt, 739, [0.0; 3], &mut up, 100, &mut now);
+        let pre_output = tilt.smoothed_car;
+        let recenter_count = tilt.recenter_count;
+        let neutral_right = tilt.neutral_right;
+        let neutral_top = tilt.neutral_top;
+        assert!(tilt.wheel.gravity.is_some());
+
+        now += Duration::from_millis(110);
+        tilt.update(739, [500.0; 3], up, 0.11, &contact, false, now);
+        assert!(!tilt.pose_valid);
+        assert!(tilt.reacquire_pending);
+        assert!(tilt.up.is_none());
+        assert_eq!(tilt.neutral_right, neutral_right);
+        assert_eq!(tilt.neutral_top, neutral_top);
+
+        now += Duration::from_millis(2);
+        tilt.update(739, [0.0; 3], up, 0.002, &contact, false, now);
+        assert!(tilt.pose_valid);
+        assert!(!tilt.reacquire_pending);
+        assert!((tilt.wheel.angle_deg - 25.0).abs() < 0.05);
+        assert!((tilt.smoothed_car - pre_output).abs() < 0.05);
+        assert_eq!(tilt.recenter_count, recenter_count);
+        assert_eq!(tilt.neutral_right, neutral_right);
+        assert!(tilt.wheel.gravity.is_some());
+        forget(739);
+    }
+
+    fn drive_update(tilt: &mut Tilt, id: u64, rate: [f32; 3], up: &mut [f32; 3], samples: usize, now: &mut Instant) {
+        let contact = TouchPackets::default();
+        let dt = 0.002;
+        let step = rate.map(|rate| -rate.to_radians() * dt);
+        for _ in 0..samples {
+            *up = unit(rotate_step(*up, step));
+            *now += Duration::from_millis(2);
+            tilt.update(id, rate, *up, dt, &contact, false, *now);
+            assert!(tilt.pose_valid);
+        }
     }
 
     #[test]
