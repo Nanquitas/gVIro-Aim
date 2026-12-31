@@ -22,7 +22,7 @@ sensitivity_y = 100
 invert_x = false
 invert_y = false
 
-# Sensitivity while aiming (L2 / LT) with a sniper rifle, in percent (1 - 300).
+# Sensitivity while aiming (L2 / LT) with a sniper rifle or binoculars, in percent (1 - 300).
 # Lower it for finer control through the scope. Without these lines, snipers use
 # the sensitivity above.
 sniper_sensitivity_x = 100
