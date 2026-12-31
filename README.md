@@ -17,14 +17,15 @@ Verified against source for build `1.0.2.1` (`b99f876b...`, PE timestamp `1_794_
 | Layer | Status | Notes |
 |---|---|---|
 | **VODKA** | Supported | Drop into `mods\`. Disable built-in `LARP_DS_GYRO=1` if your build includes it so turns don't double up. |
+| **VODKA Continued Native + VISE** | Tested with VISE 1.2.1 | Install as `GyroAim.asi` in VISE's `plugins\` folder. Tilt steering in cars uses the game’s analog steering input directly and works with a DualSense over USB without an XInput device. |
 | **Larp More Better** (`v0.6.3`) | Supported | Drop into `<larp-root>\mods`, `<exe-dir>\mods`, or `%LOCALAPPDATA%\larp\mods`. Loads after the title image is ready and chains cleanly with `mousehook`. |
 | **Tequila** (`main`) | Supported | Drop into `mods\` beside the exe (or `LARP_MODS_DIR`). Chains cleanly with `mouselook`. |
 | **PengVIn** (native Linux) | New, not yet tried in game | Uses its own package, `GyroAim-PengVIn-<version>-linux-x86_64.zip`, not `GyroAim.dll`. Same settings, overlay and remapping. See [pengvin/README.md](pengvin/README.md). |
 
-Settings and remap rules below apply to every layer. The rest describes the Windows `GyroAim.dll`; for installing, controllers and differences on PengVIn see its own README.
+Settings and remap rules below describe the Windows builds. See the PengVIn README for its installation, supported controllers, and differences.
 
 - **No hotkey conflicts:** `F4` and `RB + D-pad down` (`R1 + D-pad down`) are free on all three `GyroAim.dll` layers.
-- **Known caveats:** Tilt steering injects via `XInputGetState` (`xinput1_4.dll` / `xinput9_1_0.dll` / `xinput1_3.dll`), so it requires XInput (Xbox / DS4Windows / Steam Input). While the overlay is open, keyboard keys (`WH_KEYBOARD_LL`) and XInput / SDL3 controller buttons are held back from the game; native PlayStation HID buttons may still pass through.
+- **Standalone Windows build:** `GyroAim.dll` sends tilt steering via `XInputGetState`, which requires an XInput device or a wrapper such as DS4Windows or Steam Input. The overlay captures keyboard and XInput/SDL3 controller buttons. Native PlayStation HID buttons may still reach the game.
 
 ## Features
 
@@ -51,7 +52,7 @@ Settings and remap rules below apply to every layer. The rest describes the Wind
 - **Update notice:** once per session GyroAim asks GitHub for the latest release. If a newer one is out, a notice pops up at the top of the game for a few seconds and the overlay header shows it; press `U` / `Y` in the overlay to open the download page. Turn it off with `check_updates = false`.
 - **Advanced DualSense / DS4 features (ported from `joisful/vodka-dualsense`):**
   - **Touchpad-touch gating / ratcheting (`touch_gate`):** Only turn the camera while at least one finger touches the DualSense or DualShock 4 touchpad — lift your thumb to reposition cleanly
-  - **Gravity-based gyro steering (`steering`):** Pitch-invariant tilt steering wheel while driving, with configurable sensitivity, deadzone, and lock angle; auto-recenters on vehicle entry and on a quick **two-finger touchpad tap**, and pauses gyro aiming while steering is live (injected via `XInputGetState` in `xinput1_4.dll` / `xinput9_1_0.dll` / `xinput1_3.dll` without patching game memory)
+  - **Gravity-based gyro steering (`steering`):** Pitch-invariant tilt steering with configurable sensitivity, deadzone, and lock angle. It auto-recenters on vehicle entry and on a quick **two-finger touchpad tap**, and pauses gyro aiming while steering is live.
 
 - **Steam Controller & extra-button remapping (experimental, new in v0.3.0):**
   - Maps inputs XInput can't carry (2026 Steam Controller grips and trackpads, plus extra buttons on other non-Sony SDL3 gyro pads) to Xbox buttons, keyboard keys or mouse buttons
@@ -66,6 +67,15 @@ Settings and remap rules below apply to every layer. The rest describes the Wind
 3. Launch the game normally and press **`F4`** or **RB + D-pad down** (`R1 + D-pad down`) to open the overlay. Check `mods\GyroAim.log` for connection and hook diagnostics.
 
 > **Note:** If you are running a VODKA build with built-in gyro aiming (`LARP_DS_GYRO=1`), turn one of them off so gyro turns are not applied twice.
+
+### VODKA Continued Native with VISE
+
+1. Enable [VISE](https://github.com/letilav0/VISE) for the Native runner. Close the game before replacing the module.
+2. Copy `GyroAim.dll` to VISE's `plugins\` folder as `GyroAim.asi`. Move any existing `mods\GyroAim.dll` out of the loader's search path so only one copy starts.
+3. Keep `GyroAim.ini` and `GyroRemap.ini` in `mods\`. Enable **Gyro Steering** in the `F4` overlay or set `steering = true` in `GyroAim.ini`.
+4. Connect your DualSense, take the driver's seat of a car, and tilt the controller. Check `mods\GyroAim.log` for `steering_output="VISE"` and the controller connection.
+
+VISE applies the tilt to the car's steering axis on the game script tick. Throttle and brake use their usual controls. Steering returns to the stick when the controller is centered or disconnects. The VISE build uses HID and SDL3 for controller input and leaves XInput-only remapping to the standalone build.
 
 ## Configuration (`GyroAim.ini`)
 
@@ -93,7 +103,7 @@ Environment variables `LARP_DS_GYRO_*` override values from `GyroAim.ini` when s
 | `accel_max_dps` | `LARP_DS_GYRO_ACCEL_MAX` | `75.0` | Speed where acceleration peaks (deg/s) |
 | `auto_calibrate` | `LARP_DS_GYRO_AUTOCAL` | `true` | Learn rest gyro bias automatically while inactive |
 | `touch_gate` | `LARP_DS_GYRO_TOUCH` | `false` | Only aim while a finger touches the DualSense/DS4 touchpad (ratcheting) |
-| `steering` | `LARP_DS_GYRO_STEERING` | `false` | Tilt-based gyro steering while driving (via `XInputGetState`; requires XInput / DS4Windows / Steam Input) |
+| `steering` | `LARP_DS_GYRO_STEERING` | `false` | Tilt-based gyro steering while driving. On Windows, the standalone DLL uses XInput and the VISE ASI uses the car's steering axis. |
 | `steering_sensitivity` | `LARP_DS_GYRO_STEERING_SENS` | `1.0` | Steering sensitivity multiplier (`0.2`–`5.0`) |
 | `steering_deadzone_deg` | `LARP_DS_GYRO_STEERING_DEADZONE` | `1.5` | Steering tilt deadzone in degrees (`0.0`–`15.0`) |
 | `steering_lock_deg` | `LARP_DS_GYRO_STEERING_LOCK` | `45.0` | Tilt angle in degrees for full steering lock (`10.0`–`90.0`) |

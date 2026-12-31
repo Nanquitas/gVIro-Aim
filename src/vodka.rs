@@ -4,7 +4,7 @@
 use std::ffi::c_void;
 use std::path::PathBuf;
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::Duration;
 
 use windows_sys::Win32::Foundation::HMODULE;
@@ -18,19 +18,33 @@ use crate::{config, game, gyro, hid, hook, menu, remap, sdl, steering, update, x
 
 const NAME: &str = "GyroAim";
 static STARTED: AtomicBool = AtomicBool::new(false);
+static MODULE: AtomicUsize = AtomicUsize::new(0);
 
-fn mod_dir(module: HMODULE) -> Option<PathBuf> {
+fn module_path(module: HMODULE) -> Option<PathBuf> {
     let mut buf = [0u16; 2048];
     let n = unsafe { GetModuleFileNameW(module, buf.as_mut_ptr(), buf.len() as u32) } as usize;
     if n == 0 || n >= buf.len() {
         return None;
     }
     use std::os::windows::ffi::OsStringExt;
-    Some(PathBuf::from(std::ffi::OsString::from_wide(&buf[..n])).parent()?.to_path_buf())
+    Some(PathBuf::from(std::ffi::OsString::from_wide(&buf[..n])))
 }
 
-fn init(module_raw: usize) {
-    let dir = mod_dir(module_raw as HMODULE).unwrap_or_else(|| PathBuf::from("."));
+fn settings_dir(module: HMODULE, vise: bool) -> Option<PathBuf> {
+    if vise {
+        // VISE loads the ASI from plugins, but the standalone mod's existing settings live in mods.
+        return std::env::var_os("LARP_MODS_DIR")
+            .filter(|dir| !dir.is_empty())
+            .map(PathBuf::from)
+            .or_else(|| std::env::var_os("VODKA_NATIVE_VISE_DIR").filter(|dir| !dir.is_empty()).map(|dir| PathBuf::from(dir).join("mods")))
+            .or_else(|| std::env::var_os("VODKA_NATIVE_INSTALL_DIR").filter(|dir| !dir.is_empty()).map(|dir| PathBuf::from(dir).join("mods")))
+            .or_else(|| module_path(module)?.parent()?.parent().map(|root| root.join("mods")));
+    }
+    Some(module_path(module)?.parent()?.to_path_buf())
+}
+
+fn init(module_raw: usize, vise: bool) {
+    let dir = settings_dir(module_raw as HMODULE, vise).unwrap_or_else(|| PathBuf::from("."));
     if let Ok(file) = std::fs::File::create(dir.join(format!("{NAME}.log"))) {
         let _ = tracing_subscriber::fmt()
             .with_writer(Mutex::new(file))
@@ -53,6 +67,7 @@ fn init(module_raw: usize) {
         auto_calibrate = settings.auto_calibrate,
         touch_gate = settings.touch_gate,
         steering = settings.steering,
+        steering_output = if vise { "VISE" } else { "XInput" },
         menu_key = %config::format_vk(settings.menu_vk),
         "{NAME} initialized"
     );
@@ -90,7 +105,7 @@ fn init(module_raw: usize) {
     }
 
     // The game may load XInput after the camera hook is in: keep trying.
-    let mut xinput_hooked = xinput::install_xinput_hook();
+    let mut xinput_hooked = !vise && xinput::install_xinput_hook();
     let mut last_xinput_try = std::time::Instant::now();
     let mut last_remap_check = std::time::Instant::now();
     let mut last_ctx: Option<(bool, bool, bool, bool, bool)> = None;
@@ -98,7 +113,7 @@ fn init(module_raw: usize) {
     let mut last_stats = std::time::Instant::now();
 
     loop {
-        if !xinput_hooked && last_xinput_try.elapsed() >= Duration::from_secs(2) {
+        if !vise && !xinput_hooked && last_xinput_try.elapsed() >= Duration::from_secs(2) {
             last_xinput_try = std::time::Instant::now();
             xinput_hooked = xinput::install_xinput_hook();
         }
@@ -123,32 +138,49 @@ fn init(module_raw: usize) {
             last_probe = std::time::Instant::now();
             game::probe_hud_changes();
         }
-        if last_stats.elapsed() >= Duration::from_secs(15) {
+        if !vise && last_stats.elapsed() >= Duration::from_secs(15) {
             last_stats = std::time::Instant::now();
             tracing::info!(calls = ?xinput::xinput_call_counts(), "GyroAim XInputGetState calls per slot");
         }
-        steering::update_context(cur.steering, driving, blocked, std::time::Instant::now());
+        if !vise {
+            steering::update_context(cur.steering, driving, blocked, std::time::Instant::now());
+        }
         std::thread::sleep(Duration::from_millis(4));
     }
+}
+
+pub(super) fn start_vise() -> bool {
+    start(MODULE.load(Ordering::Acquire), true)
+}
+
+fn start(module: usize, vise: bool) -> bool {
+    if module == 0 || STARTED.swap(true, Ordering::AcqRel) {
+        return false;
+    }
+    // The camera hook and worker threads stay in place until the process exits.
+    let mut pinned: HMODULE = std::ptr::null_mut();
+    unsafe {
+        let _ = GetModuleHandleExW(
+            GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_PIN,
+            module as *const u16,
+            &mut pinned,
+        );
+    }
+    std::thread::Builder::new()
+        .name("gyro-aim-init".into())
+        .spawn(move || init(module, vise))
+        .is_ok()
 }
 
 #[unsafe(no_mangle)]
 #[allow(non_snake_case)]
 pub extern "system" fn DllMain(module: HMODULE, reason: u32, _reserved: *mut c_void) -> i32 {
-    if reason == DLL_PROCESS_ATTACH && !STARTED.swap(true, Ordering::AcqRel) {
-        // Pin the module because our MinHook detour stays installed for process lifetime.
-        let mut pinned: HMODULE = std::ptr::null_mut();
-        unsafe {
-            let _ = GetModuleHandleExW(
-                GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_PIN,
-                module as *const u16,
-                &mut pinned,
-            );
+    if reason == DLL_PROCESS_ATTACH {
+        MODULE.store(module as usize, Ordering::Release);
+        // The ASI is started by VISE only after its script callback is registered.
+        if module_path(module).and_then(|path| path.extension()?.to_str().map(|ext| ext.eq_ignore_ascii_case("dll"))) == Some(true) {
+            let _ = start(module as usize, false);
         }
-        let raw = module as usize;
-        let _ = std::thread::Builder::new()
-            .name("gyro-aim-init".into())
-            .spawn(move || init(raw));
     }
     1
 }

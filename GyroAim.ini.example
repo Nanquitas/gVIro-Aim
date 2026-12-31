@@ -1,4 +1,4 @@
-# GyroAim configuration (place beside GyroAim.dll in VODKA's mods/ folder).
+# GyroAim configuration for the standalone DLL or VISE ASI. Place in the mods/ folder.
 # Environment variables LARP_DS_GYRO_* override values in this file when set.
 
 [gyro]
@@ -61,7 +61,8 @@ touch_gate = false
 # Gravity-based gyro steering wheel while driving (true / false)
 # Tilting the controller left/right steers; auto-recenters on entering a vehicle
 # and on a quick two-finger tap on the touchpad. Suspends gyro aiming while driving.
-# Requires XInput (Xbox / DS4Windows / Steam Input) to inject steering via xinput1_4.dll.
+# GyroAim.dll uses XInput (Xbox, DS4Windows, or Steam Input).
+# GyroAim.asi uses VISE for steering in cars without an XInput controller.
 steering = false
 steering_sensitivity = 1.0
 steering_deadzone_deg = 1.5
