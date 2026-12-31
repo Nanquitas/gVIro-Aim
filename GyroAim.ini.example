@@ -75,7 +75,7 @@ shoulder_clutch = false
 steering = false
 # wheel = rotate the face (A), side_tilt = lower one grip (B),
 # auto = B when flat or triggers-down, blending to A when upright.
-steering_mode = wheel
+steering_mode = auto
 # The existing steering sliders belong to Custom. Choose responsive,
 # balanced, or comfort to use a separately stored tuning profile.
 steering_profile = custom
@@ -88,7 +88,7 @@ steering_smoothing_ms = 20.0
 steering_speed_softening = 0.0
 # Touchpad gates accept false, true (enable on touch), or pause_while_touched.
 # Touch to let the stick take over, then release in your neutral grip to recenter.
-steering_touch_gate = pause_while_touched
+steering_touch_gate = false
 
 # Airplane roll and pitch from the gyro, available through VISE on Windows.
 # The pilot-seat grip sets the neutral position. Throttle and rudder stay on their usual controls.

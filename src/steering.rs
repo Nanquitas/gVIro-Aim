@@ -761,7 +761,7 @@ mod tests {
 
     #[test]
     fn steering_sign_is_the_same_when_pointing_up_flat_or_down() {
-        let s = Settings { steering: true, ..Settings::default() };
+        let s = wheel_settings();
         for pitch in [-105.0, -55.0, 0.0, 55.0, 90.0, 105.0] {
             for direction in [-1.0, 1.0] {
                 let mut tilt = Tilt::from_settings(s);
@@ -782,7 +782,7 @@ mod tests {
             for direction in [-1.0, 1.0] {
                 let mut side = Tilt::from_settings(Settings { steering_mode: SteeringMode::SideTilt, ..Settings::default() });
                 let mut auto = Tilt::from_settings(Settings { steering_mode: SteeringMode::Auto, ..Settings::default() });
-                let mut wheel = Tilt::from_settings(Settings::default());
+                let mut wheel = Tilt::from_settings(wheel_settings());
                 for tilt in [&mut side, &mut auto, &mut wheel] {
                     assert!(tilt.update_pose([0.0; 3], gravity(0.0, pitch), 0.0));
                     tilt.recenter();
@@ -797,7 +797,7 @@ mod tests {
 
     #[test]
     fn auto_changes_axes_when_raised_without_changing_a_held_turn() {
-        let mut tilt = Tilt::from_settings(Settings { steering_mode: SteeringMode::Auto, ..Settings::default() });
+        let mut tilt = Tilt::from_settings(Settings::default());
         assert!(tilt.update_pose([0.0; 3], gravity(0.0, 90.0), 0.0));
         tilt.recenter();
         rotate_wheel(&mut tilt, [0.0, -100.0, 0.0], 100);
@@ -875,7 +875,7 @@ mod tests {
 
     #[test]
     fn pitching_the_grip_leaves_steering_unchanged() {
-        let mut tilt = Tilt::from_settings(Settings::default());
+        let mut tilt = Tilt::from_settings(wheel_settings());
         assert!(tilt.update_pose([0.0; 3], gravity(0.0, -70.0), 0.0));
         tilt.recenter();
         for step in 1..=100 {
@@ -909,8 +909,12 @@ mod tests {
         assert!((tilt.wheel.angle_deg - 28.2).abs() < 0.02);
     }
 
+    fn wheel_settings() -> Settings {
+        Settings { steering: true, steering_mode: SteeringMode::Wheel, ..Settings::default() }
+    }
+
     fn upright_wheel() -> Tilt {
-        let mut tilt = Tilt::from_settings(Settings { steering: true, ..Settings::default() });
+        let mut tilt = Tilt::from_settings(wheel_settings());
         assert!(tilt.update_pose([0.0; 3], gravity(0.0, 0.0), 0.0));
         tilt.recenter();
         tilt
@@ -980,7 +984,7 @@ mod tests {
 
     #[test]
     fn returning_from_a_flat_grip_does_not_calibrate_in_steering_drift() {
-        let mut tilt = Tilt::from_settings(Settings::default());
+        let mut tilt = Tilt::from_settings(wheel_settings());
         assert!(tilt.update_pose([0.0; 3], gravity(0.0, 90.0), 0.0));
         tilt.recenter();
         rotate_wheel(&mut tilt, [-100.0, 0.0, 0.0], 450);
@@ -993,7 +997,7 @@ mod tests {
 
     #[test]
     fn pitch_motion_allows_drift_recovery_after_raising_a_flat_grip() {
-        let mut tilt = Tilt::from_settings(Settings::default());
+        let mut tilt = Tilt::from_settings(wheel_settings());
         assert!(tilt.update_pose([0.0; 3], gravity(0.0, 65.0), 0.0));
         tilt.recenter();
         rotate_wheel(&mut tilt, [-100.0, 0.0, 0.0], 200);
@@ -1006,7 +1010,7 @@ mod tests {
     #[test]
     fn combined_pitch_and_side_tilt_do_not_steer_a_flat_controller() {
         for side in [-1.0, 1.0] {
-            let mut tilt = Tilt::from_settings(Settings::default());
+            let mut tilt = Tilt::from_settings(wheel_settings());
             assert!(tilt.update_pose([0.0; 3], gravity(0.0, 87.0), 0.0));
             tilt.recenter();
             rotate_wheel(&mut tilt, [0.0, 200.0 * side, 4.0 * side], 60);

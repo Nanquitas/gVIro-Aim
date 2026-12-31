@@ -223,9 +223,9 @@ impl From<bool> for TouchGate {
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum SteeringMode {
-    #[default]
     Wheel,
     SideTilt,
+    #[default]
     Auto,
 }
 
@@ -535,8 +535,8 @@ fn steering_mode_round_trips_independently_of_the_tuning_profile() {
     let text = "steering_profile = balanced\nsteering_balanced_smoothing_ms = 31\n";
     let mut settings = Settings::parse_with_env(text, |_| None);
     let tuning = settings.steering_tuning();
-    assert_eq!(settings.steering_mode, SteeringMode::Wheel);
-    for mode in [SteeringMode::SideTilt, SteeringMode::Auto] {
+    assert_eq!(settings.steering_mode, SteeringMode::Auto);
+    for mode in [SteeringMode::Wheel, SteeringMode::SideTilt, SteeringMode::Auto] {
         settings.steering_mode = mode;
         let rendered = settings.render_ini(text, |_| None);
         let loaded = Settings::parse_with_env(&rendered, |_| None);
@@ -550,7 +550,7 @@ fn steering_mode_round_trips_independently_of_the_tuning_profile() {
 fn touch_gates_round_trip_independently_and_accept_legacy_booleans() {
     let old = Settings::parse_with_env("touch_gate = true\n", |_| None);
     assert_eq!(old.touch_gate, TouchGate::WhileTouched);
-    assert_eq!(old.steering_touch_gate, TouchGate::PauseWhileTouched);
+    assert_eq!(old.steering_touch_gate, TouchGate::Off);
     let explicitly_off = Settings::parse_with_env("steering_touch_gate = false\n", |_| None);
     assert_eq!(explicitly_off.steering_touch_gate, TouchGate::Off);
     assert_eq!(old.plane.touch_gate, TouchGate::Off);
@@ -625,11 +625,11 @@ impl Default for Settings {
             touch_gate: TouchGate::Off,
             shoulder_clutch: false,
             steering: false,
-            steering_mode: SteeringMode::Wheel,
+            steering_mode: SteeringMode::default(),
             steering_profile: SteeringProfile::Custom,
             steering_profiles: SteeringProfile::ALL.map(SteeringProfile::tuning),
             steering_invert: false,
-            steering_touch_gate: TouchGate::PauseWhileTouched,
+            steering_touch_gate: TouchGate::Off,
             plane: PlaneSettings::default(),
             menu_vk: Some(DEFAULT_MENU_VK),
             keyboard_menu: true,
@@ -854,8 +854,7 @@ impl Settings {
             }))
         });
         let steering_invert = get_bool("steering_invert", "LARP_DS_GYRO_STEERING_INVERT", false);
-        let steering_touch_gate = get("steering_touch_gate", "LARP_DS_GYRO_STEERING_TOUCH")
-            .map_or(TouchGate::PauseWhileTouched, |value| TouchGate::parse(&value));
+        let steering_touch_gate = get_touch_gate("steering_touch_gate", "LARP_DS_GYRO_STEERING_TOUCH");
         let plane = PlaneSettings {
             enabled: get_bool("plane", "LARP_DS_GYRO_PLANE", false),
             roll_sensitivity: get_f32("plane_roll_sensitivity", "LARP_DS_GYRO_PLANE_ROLL_SENS", 1.0, 0.2, 5.0),

@@ -209,7 +209,7 @@ fn row_help(label: &CStr) -> &'static CStr {
     match label.to_bytes() {
         b"Gyro Steering" => c"Use motion to steer from the driver's seat. If the car pulls to one side, use Steering Touchpad Gate to pause gyro and set a new center.",
         b"Steering Mode" => c"Wheel (A): turn the controller like a wheel. Side Tilt (B): lower one grip and raise the other. Auto (Grip): use B flat or triggers-down, then blend to A as you raise the controller.",
-        b"Steering Touchpad Gate" => c"With a supported touchpad, Pause on Touch is the default. Touch to pause gyro. Hold the controller straight and release to recenter. The left stick still works. A quick two-finger tap resets center in any gate mode.",
+        b"Steering Touchpad Gate" => c"Off leaves steering active while you touch the pad. Enable Pause on Touch to pause gyro, hold the controller straight and release to recenter. The left stick still works. A quick two-finger tap resets center in any gate mode.",
         b"Steering Profile" => c"Balanced is a starting point. Responsive turns quicker. Comfort softens small corrections. Custom starts with your existing settings. Each profile saves its own tuning.",
         b"Restore Selected Profile" => c"Restore the selected preset's sliders. Custom goes back to factory values. Other profiles and shared controls keep their settings.",
         b"Steering Sensitivity" => c"Scales how much steering the same tilt gives you. Start at 1.0. Raise it for quicker turns and lower it for finer control.",
