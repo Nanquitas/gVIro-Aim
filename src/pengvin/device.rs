@@ -25,6 +25,10 @@ const WAIT_MS: i32 = 4;
 const QUIET: Duration = Duration::from_millis(250);
 /// How often to ask a Steam Controller for motion while it sends none.
 const ASK_FOR_MOTION_EVERY: Duration = Duration::from_secs(3);
+/// How long a Steam Controller's hardware timestamp must stand still before asking for its IMU again.
+const IMU_STALL_BEFORE_ASK: Duration = Duration::from_millis(64);
+/// How often to ask again while the hardware timestamp stands still.
+const REWAKE_IMU_EVERY: Duration = Duration::from_millis(250);
 /// How often to verify PengVIn still holds a `hid-steam` client node.
 const STEAM_HOST_CHECK_EVERY: Duration = Duration::from_millis(200);
 const GRAVITY: f32 = 9.80665;
@@ -208,6 +212,8 @@ enum Raw {
     Steam {
         clock: SteamClock,
         asked: Option<Instant>,
+        /// When the hardware timestamp was first seen standing still, if it is.
+        stalled_since: Option<Instant>,
         warned_ts_fallback: bool,
         prev_imu: Option<Instant>,
     },
@@ -311,6 +317,7 @@ impl Device {
                 Raw::Steam {
                     clock: SteamClock::default(),
                     asked: None,
+                    stalled_since: None,
                     warned_ts_fallback: false,
                     prev_imu: None,
                 },
@@ -600,7 +607,7 @@ impl Device {
                     tracing::warn!(pad = %self.name(), "{warn}");
                 }
             }
-            Raw::Steam { clock, asked, warned_ts_fallback, prev_imu } => {
+            Raw::Steam { clock, asked, stalled_since, warned_ts_fallback, prev_imu } => {
                 let Some(r) = steam::parse(report) else {
                     return;
                 };
@@ -618,12 +625,19 @@ impl Device {
                         *warned_ts_fallback = true;
                         tracing::warn!(pad = %self.name(), "{warn}");
                     }
-                } else if asked.is_none_or(|t| sample_now.saturating_duration_since(t) >= ASK_FOR_MOTION_EVERY) {
-                    *asked = Some(sample_now);
-                    let mut data = [0u8; 64];
-                    data[..steam::ENABLE_IMU.len()].copy_from_slice(&steam::ENABLE_IMU);
-                    // SAFETY: the request says how long `data` is.
-                    let _ = unsafe { fd.ioctl(sys::ioc(3, b'H', HIDIOCSFEATURE, data.len()), &mut data) };
+                    // With the IMU off, the controller keeps sending its last sample and timestamp:
+                    // non-zero bytes, so `r.imu` is `Some` and the enable below never runs. A
+                    // timestamp standing still gives it away; ask for the IMU again until it runs.
+                    if r.ts.is_some() && clock.stalled() {
+                        let since = *stalled_since.get_or_insert(sample_now);
+                        if sample_now.saturating_duration_since(since) >= IMU_STALL_BEFORE_ASK {
+                            ask_steam_imu(&fd, asked, sample_now, REWAKE_IMU_EVERY);
+                        }
+                    } else {
+                        *stalled_since = None;
+                    }
+                } else {
+                    ask_steam_imu(&fd, asked, sample_now, ASK_FOR_MOTION_EVERY);
                 }
             }
         });
@@ -732,6 +746,20 @@ fn drain_evdev_fd(fd: &Fd, buf: &mut [u8]) -> bool {
 /// clock when available and clamped like Sony's sensor deltas.
 fn steam_dt_s(hw: Option<Duration>, host: Option<Duration>) -> f32 {
     hw.or(host).unwrap_or_default().min(gyro::MAX_STEP).as_secs_f32()
+}
+
+/// Asks a Steam Controller to turn its IMU on (setting 48 = raw accelerometer
+/// and gyro), at most once per `every`.
+fn ask_steam_imu(fd: &Fd, asked: &mut Option<Instant>, now: Instant, every: Duration) -> bool {
+    if asked.is_some_and(|at| now.saturating_duration_since(at) < every) {
+        return false;
+    }
+    *asked = Some(now);
+    let mut data = [0u8; 64];
+    data[..steam::ENABLE_IMU.len()].copy_from_slice(&steam::ENABLE_IMU);
+    // SAFETY: the request says how long `data` is.
+    let _ = unsafe { fd.ioctl(sys::ioc(3, b'H', HIDIOCSFEATURE, data.len()), &mut data) };
+    true
 }
 
 fn forget(device: &Device) {
@@ -1110,7 +1138,13 @@ mod tests {
             };
             d.raw = Some((
                 fd,
-                Raw::Steam { clock: SteamClock::default(), asked: None, warned_ts_fallback: false, prev_imu: None },
+                Raw::Steam {
+                    clock: SteamClock::default(),
+                    asked: None,
+                    stalled_since: None,
+                    warned_ts_fallback: false,
+                    prev_imu: None,
+                },
             ));
             d.seen = Some(now);
             state.devices.push(d);
@@ -1148,7 +1182,13 @@ mod tests {
         };
         d.raw = Some((
             our_fd.clone(),
-            Raw::Steam { clock: SteamClock::default(), asked: None, warned_ts_fallback: false, prev_imu: None },
+            Raw::Steam {
+                clock: SteamClock::default(),
+                asked: None,
+                stalled_since: None,
+                warned_ts_fallback: false,
+                prev_imu: None,
+            },
         ));
         state.devices.push(d);
         state.sync_steam_out();
@@ -1174,5 +1214,82 @@ mod tests {
         assert_eq!(steam_dt_s(None, Some(Duration::from_millis(8))), 0.008);
         assert_eq!(steam_dt_s(Some(Duration::from_millis(200)), None), gyro::MAX_STEP.as_secs_f32());
         assert_eq!(steam_dt_s(None, None), 0.0);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn steam_imu_requests_are_throttled() {
+        let path = std::env::temp_dir().join(format!("gyro-aim-steam-ask-{}.bin", std::process::id()));
+        std::fs::write(&path, b"steam").unwrap();
+        let fd = Fd::open(&path, Access::Both).unwrap();
+        let now = Instant::now();
+        let mut asked = None;
+        assert!(ask_steam_imu(&fd, &mut asked, now, REWAKE_IMU_EVERY));
+        assert!(!ask_steam_imu(&fd, &mut asked, now + Duration::from_millis(249), REWAKE_IMU_EVERY));
+        assert!(ask_steam_imu(&fd, &mut asked, now + Duration::from_millis(250), REWAKE_IMU_EVERY));
+        assert!(!ask_steam_imu(&fd, &mut asked, now + Duration::from_millis(499), REWAKE_IMU_EVERY));
+        std::fs::remove_file(&path).unwrap();
+    }
+
+    /// A Steam Controller whose IMU is off keeps sending its last sample and
+    /// timestamp: non-zero bytes, so `r.imu` is `Some`, and a timestamp that
+    /// never moves. The raw reader must notice and ask for the IMU again.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn steam_imu_with_a_frozen_timestamp_is_asked_for_again() {
+        use std::io::Write as _;
+        let path = std::env::temp_dir().join(format!("gyro-aim-steam-stall-{}.bin", std::process::id()));
+        std::fs::write(&path, b"").unwrap();
+        let t0 = Instant::now();
+        let mut d = test_device();
+        d.found = Found { vendor: 0x28de, product: 0x1302, hidraw: Some(path.clone()), ..Found::default() };
+        d.raw = Some((
+            Arc::new(Fd::open(&path, Access::Both).unwrap()),
+            Raw::Steam {
+                clock: SteamClock::default(),
+                asked: None,
+                stalled_since: None,
+                warned_ts_fallback: false,
+                prev_imu: None,
+            },
+        ));
+        let mut send = |d: &mut Device, ts: u32, at: Instant| {
+            let mut report = [0u8; 54];
+            report[0] = 0x42;
+            report[30..34].copy_from_slice(&ts.to_le_bytes());
+            report[38..40].copy_from_slice(&16384i16.to_le_bytes()); // 1 g on Z: a non-zero IMU sample
+            report[40..42].copy_from_slice(&100i16.to_le_bytes());
+            std::fs::OpenOptions::new().append(true).open(&path).unwrap().write_all(&report).unwrap();
+            d.pump_raw((0.0, false), at);
+        };
+        let asked = |d: &Device| match &d.raw.as_ref().unwrap().1 {
+            Raw::Steam { asked, .. } => *asked,
+            _ => unreachable!(),
+        };
+
+        // The timestamp moves: the IMU is running, nothing is asked.
+        send(&mut d, 1_000, t0);
+        send(&mut d, 1_004, t0 + Duration::from_millis(4));
+        assert_eq!(asked(&d), None);
+
+        // The timestamp stops: the IMU is off and keeps sending its last sample.
+        send(&mut d, 1_004, t0 + Duration::from_millis(10));
+        send(&mut d, 1_004, t0 + Duration::from_millis(73));
+        assert_eq!(asked(&d), None, "not before the timestamp stood still for the whole window");
+        send(&mut d, 1_004, t0 + Duration::from_millis(74));
+        assert_eq!(asked(&d), Some(t0 + Duration::from_millis(74)), "asked once the timestamp stood still");
+        send(&mut d, 1_004, t0 + Duration::from_millis(174));
+        assert_eq!(asked(&d), Some(t0 + Duration::from_millis(74)), "not again before the interval");
+        send(&mut d, 1_004, t0 + Duration::from_millis(324));
+        assert_eq!(asked(&d), Some(t0 + Duration::from_millis(324)), "asked again while it stays still");
+
+        // The timestamp runs again: no more asks, and a later stall starts over.
+        send(&mut d, 1_200, t0 + Duration::from_millis(334));
+        send(&mut d, 1_204, t0 + Duration::from_millis(338));
+        assert_eq!(asked(&d), Some(t0 + Duration::from_millis(324)));
+        send(&mut d, 1_204, t0 + Duration::from_millis(340));
+        assert_eq!(asked(&d), Some(t0 + Duration::from_millis(324)), "the stall restarted, the window is fresh");
+        assert!(!d.gone);
+        std::fs::remove_file(&path).unwrap();
     }
 }

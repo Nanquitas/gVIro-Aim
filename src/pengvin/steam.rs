@@ -70,6 +70,14 @@ impl SteamClock {
         self.last_delta_ns.map(Duration::from_nanos)
     }
 
+    /// Whether the last report repeated the previous hardware timestamp: the
+    /// controller's motion clock is standing still. A Steam Controller whose
+    /// IMU is off or asleep keeps sending its last sample and timestamp, so
+    /// this is what gives a stopped IMU away.
+    pub fn stalled(&self) -> bool {
+        self.last_delta_ns == Some(0)
+    }
+
     pub fn advance(&mut self, ts: SteamTimestamp) -> u64 {
         let delta_ns: Option<u64> = match ts {
             SteamTimestamp::Us32(raw) => {
@@ -186,6 +194,21 @@ mod tests {
         clock.reset();
         assert_eq!(clock.delta(), None);
         assert_eq!(clock.advance(SteamTimestamp::Us32(0)), 1_000_000);
+    }
+
+    #[test]
+    fn a_repeated_timestamp_is_a_stalled_clock() {
+        let mut clock = SteamClock::default();
+        clock.advance(SteamTimestamp::Us32(1000));
+        assert!(!clock.stalled(), "the first report has nothing to compare with");
+        clock.advance(SteamTimestamp::Us32(1004));
+        assert!(!clock.stalled(), "the timestamp moved");
+        clock.advance(SteamTimestamp::Us32(1004));
+        assert!(clock.stalled(), "the same timestamp twice: the IMU is not running");
+        clock.advance(SteamTimestamp::Us32(1008));
+        assert!(!clock.stalled(), "the timestamp moved again");
+        clock.advance(SteamTimestamp::Ticks32Us16(5));
+        assert!(!clock.stalled(), "a clock switch says nothing");
     }
 
     #[test]
