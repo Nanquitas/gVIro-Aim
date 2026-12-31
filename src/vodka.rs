@@ -1,10 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! Entry point of the Windows build: `GyroAim.dll` loaded by VODKA.
+//! Entry points for the standalone Windows DLL and the VISE ASI.
 
 use std::ffi::c_void;
 use std::path::PathBuf;
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
+#[cfg(feature = "vise")]
+use std::sync::atomic::AtomicUsize;
 use std::time::Duration;
 
 use windows_sys::Win32::Foundation::HMODULE;
@@ -18,6 +20,7 @@ use crate::{config, game, gyro, hid, hook, menu, remap, sdl, steering, update, x
 
 const NAME: &str = "GyroAim";
 static STARTED: AtomicBool = AtomicBool::new(false);
+#[cfg(feature = "vise")]
 static MODULE: AtomicUsize = AtomicUsize::new(0);
 
 pub(crate) fn module_path(module: HMODULE) -> Option<PathBuf> {
@@ -43,11 +46,11 @@ fn settings_dir(module: HMODULE, vise: bool) -> Option<PathBuf> {
     Some(module_path(module)?.parent()?.to_path_buf())
 }
 
-fn init(module_raw: usize, vise: bool) {
+fn init(module_raw: usize) {
+    let vise = cfg!(feature = "vise");
     let dir = settings_dir(module_raw as HMODULE, vise).unwrap_or_else(|| PathBuf::from("."));
-    if vise {
-        crate::steering_capture::set_directory(dir.join("GyroAim-captures"));
-    }
+    #[cfg(feature = "vise")]
+    crate::steering_capture::set_directory(dir.join("GyroAim-captures"));
     if let Ok(file) = std::fs::File::create(dir.join(format!("{NAME}.log"))) {
         let _ = tracing_subscriber::fmt()
             .with_writer(Mutex::new(file))
@@ -153,11 +156,12 @@ fn init(module_raw: usize, vise: bool) {
     }
 }
 
+#[cfg(feature = "vise")]
 pub(super) fn start_vise() -> bool {
-    start(MODULE.load(Ordering::Acquire), true)
+    start(MODULE.load(Ordering::Acquire))
 }
 
-fn start(module: usize, vise: bool) -> bool {
+fn start(module: usize) -> bool {
     if module == 0 || STARTED.swap(true, Ordering::AcqRel) {
         return false;
     }
@@ -172,7 +176,7 @@ fn start(module: usize, vise: bool) -> bool {
     }
     std::thread::Builder::new()
         .name("gyro-aim-init".into())
-        .spawn(move || init(module, vise))
+        .spawn(move || init(module))
         .is_ok()
 }
 
@@ -180,10 +184,12 @@ fn start(module: usize, vise: bool) -> bool {
 #[allow(non_snake_case)]
 pub extern "system" fn DllMain(module: HMODULE, reason: u32, _reserved: *mut c_void) -> i32 {
     if reason == DLL_PROCESS_ATTACH {
+        #[cfg(feature = "vise")]
+        // VISE starts the ASI after registering the script callback.
         MODULE.store(module as usize, Ordering::Release);
-        // The ASI is started by VISE only after its script callback is registered.
+        #[cfg(not(feature = "vise"))]
         if module_path(module).and_then(|path| path.extension()?.to_str().map(|ext| ext.eq_ignore_ascii_case("dll"))) == Some(true) {
-            let _ = start(module as usize, false);
+            let _ = start(module as usize);
         }
     }
     1

@@ -2,7 +2,7 @@
 
 Standalone pure-Rust 6-DOF gyro aiming & tilt steering mod for [VODKA](https://github.com/skuza-oss/vodka), **Larp More Better** (`v0.6.3`), and **Tequila** (GTA VI Xbox Series build `1.0.2.1`).
 
-Use the [standalone DLL](#standalone-windows-build) with a compatible Windows layer, or install it as a [VISE plugin](#vodka-continued-native-with-vise) for VODKA Continued Native. The VISE plugin adds an in-game Settings page and drives the game's car steering and aircraft axes directly.
+Use the [standalone DLL](#standalone-windows-build) with a compatible Windows layer, or install the [VISE ASI](#vodka-continued-with-vise). The VISE plugin adds an in-game Settings page and drives the game's car steering and aircraft axes directly.
 
 https://github.com/user-attachments/assets/f190e0f2-e044-44b1-95f0-b73130ab2c6f
 
@@ -27,7 +27,7 @@ Verified against source for build `1.0.2.1` (`b99f876b...`, PE timestamp `1_794_
 | Layer | Status | Notes |
 |---|---|---|
 | **VODKA** | Supported | Drop into `mods\`. Disable built-in `LARP_DS_GYRO=1` if your build includes it so turns don't double up. |
-| **VODKA Continued Native + VISE** | Tested on 1.1.6 beta 1 with VISE 1.2.2 | Install as `GyroAim.asi` in VISE's `plugins\` folder. Car steering and fixed-wing flight use the game's analog input. Tested with a DualSense over USB without an XInput device. |
+| **VODKA Continued + VISE** | Tested only with the Native renderer (1.1.6 beta 1, VISE 1.2.2) | Install `GyroAim.asi` in VISE's `plugins\` folder. Car steering was tested with a USB DualSense without an XInput device. Fixed-wing flight controls have automated coverage, but have not been flight-tested in game. |
 | **Larp More Better** (`v0.6.3`) | Supported | Drop into `<larp-root>\mods`, `<exe-dir>\mods`, or `%LOCALAPPDATA%\larp\mods`. Loads after the title image is ready and chains cleanly with `mousehook`. |
 | **Tequila** (`main`) | Supported | Drop into `mods\` beside the exe (or `LARP_MODS_DIR`). Chains cleanly with `mouselook`. |
 | **PengVIn** (native Linux) | New, not yet tried in game | Uses its own package, `GyroAim-PengVIn-<version>-linux-x86_64.zip`, not `GyroAim.dll`. Same settings, overlay and remapping. See [pengvin/README.md](pengvin/README.md). |
@@ -72,9 +72,15 @@ Settings and remap rules below describe the Windows builds. See the PengVIn READ
 
 ## Installation
 
-### Build this branch
+### Build the Windows versions
 
-On Windows x64, install stable Rust with the `x86_64-pc-windows-msvc` toolchain and Visual Studio Build Tools with **Desktop development with C++**. Run `cargo build --release --locked` from the repository root. The build produces `target\release\GyroAim.dll`.
+On Windows x64, install Rust through rustup and Visual Studio Build Tools with **Desktop development with C++**. From the repository root, run:
+
+```powershell
+.\scripts\build-windows.ps1
+```
+
+The script produces `target\dist\windows\standalone\GyroAim.dll` and `target\dist\windows\vise\GyroAim.asi`. Pass `-Variant Standalone` or `-Variant Vise` to build one version. A plain `cargo build --release --locked` still builds the standalone DLL.
 
 ### Standalone Windows build
 
@@ -84,14 +90,16 @@ On Windows x64, install stable Rust with the `x86_64-pc-windows-msvc` toolchain 
 
 > **Note:** If you are running a VODKA build with built-in gyro aiming (`LARP_DS_GYRO=1`), turn one of them off so gyro turns are not applied twice.
 
-### VODKA Continued Native with VISE
+### VODKA Continued with VISE
 
-You need a working Windows x64 installation of [VODKA Continued](https://git.gtahub.st/ClemEsBot1/vodka-continued) with the **Native** renderer, [VISE](https://github.com/letilav0/VISE) enabled for that runner, and a gyro-capable controller. The screenshots and USB DualSense setup below were verified with VODKA Continued 1.1.6 beta 1 and VISE 1.2.2. The VISE path can read a DualSense directly over HID.
+The ASI requires a runner with [VISE](https://github.com/letilav0/VISE) and a gyro-capable controller. The plugin checks the VISE host interfaces and the supported title build's vehicle input handler. The documented setup was tested only with the **Native** renderer in [VODKA Continued](https://git.gtahub.st/ClemEsBot1/vodka-continued) 1.1.6 beta 1 and VISE 1.2.2. The standalone DLL needs neither VISE nor the Native renderer.
 
-1. Close the game. Copy this branch's `GyroAim.dll` to the active VISE installation's `plugins\` folder and name it `GyroAim.asi`. When migrating from the standalone build, move `mods\GyroAim.dll` out of the loader's search path so only the ASI loads.
+1. Close the game. Copy the `GyroAim.asi` from the VISE build to the active VISE installation's `plugins\` folder. When migrating from the standalone build, move `mods\GyroAim.dll` out of the loader's search path so only the ASI loads.
 2. Keep any existing `GyroAim.ini` and `GyroRemap.ini` in the runner's `mods\` directory. The plugin creates a default `GyroAim.ini` if none exists. If the renderer has built-in gyro aiming enabled, turn it off to avoid double input.
-3. Launch with the **Native** renderer. Open **Pause → VISE Plugins → gVIro Aim**. Enable **Gyro Steering** in **Steering**, or **Gyro Flight** in **Plane**. Under **Other**, **Keyboard Menu Shortcut** and **Controller Menu Shortcut** independently control the fallback overlay.
+3. Launch the runner with VISE enabled. Open **Pause → VISE Plugins → gVIro Aim**. Enable **Gyro Steering** in **Steering**, or **Gyro Flight** in **Plane**. Under **Other**, **Keyboard Menu Shortcut** and **Controller Menu Shortcut** independently control the fallback overlay.
 4. Take the driver's seat of a car or the pilot's seat of a fixed-wing plane. Check `mods\GyroAim.log` for `steering_output="VISE"` and the controller connection if the gyro does not respond.
+
+The VISE Settings page lives in Pause so each mod does not need its own menu shortcut. The keyboard and controller shortcuts remain optional ways to reach the standalone overlay.
 
 The **Steering** tab holds car sensitivity, deadzone, lock angle, inversion, response curve, and a separate smoothing setting. Turn the controller in the plane of its face, even when holding it flat. Tilting one side down or raising the controller is less likely to add steering. Gravity corrects a near-center angle while you raise the controller and preserves the angle of a held turn. On Native, smaller gyro movements are softened at parking and city speeds, while tight turns reach full lock with less rotation. This assist fades out by 34 km/h. The left stick is always available, and countersteering progressively hands control back to it. Throttle and brake use their usual controls.
 
@@ -103,13 +111,17 @@ To diagnose car steering on Native, turn on **Record Steering Inputs** in the **
 
 **High-Speed Center Softening (%)** reduces small gyro corrections by up to the displayed percentage. The effect starts at 25 km/h, reaches the displayed percentage at 100 km/h and stays at that level above 100 km/h. The full gyro input and the left stick keep their range. The VISE build uses HID and SDL3 for controller input and leaves XInput-only remapping to the standalone build.
 
-Enable **Plane → Gyro Flight** on Vodka Continued Native to fly a fixed-wing plane from the pilot seat. Turn the controller like a yoke to bank, or raise and lower its trigger edge to pitch the nose. The initial grip is the neutral position. A quick two-finger touchpad tap sets a new neutral position. The **Plane** tab has separate roll and pitch sensitivity, full-input angles and inversion, plus a shared deadzone. Moving the left stick takes priority on that axis. Throttle, rudder and landing gear use the usual controls.
+Enable **Plane → Gyro Flight** in the VISE plugin to fly a fixed-wing plane from the pilot seat. Turn the controller like a yoke to bank, or raise and lower its trigger edge to pitch the nose. The initial grip is the neutral position. A quick two-finger touchpad tap sets a new neutral position. The **Plane** tab has separate roll and pitch sensitivity, full-input angles and inversion, plus a shared deadzone. Moving the left stick takes priority on that axis. Throttle, rudder and landing gear use the usual controls.
+
+The Plane tab was checked in game and the flight input logic was covered by automated tests. Fixed-wing flight itself has not been tested in play.
 
 **Aiming**, **Steering**, and **Plane** each have a touchpad gate with **Off**, **Enable on Touch**, and **Pause on Touch**. With **Steering Touchpad Gate → Pause on Touch**, touch a supported pad to pause gyro, hold the controller straight, then release to set a new center. The left stick stays available. A quick two-finger tap resets the steering center in any gate mode. New car steering profiles default to **Pause on Touch** if no gate has been saved. The optional shortcut in **Other** pauses all gyro input while both shoulder buttons are held together (**L1 + R1** or **LB + RB**).
 
 The **Aiming** tab holds camera settings. Select **Remapping → Choose a Button or Combo** or **Other → Button Remapping** to open the picker over Pause. Use **Detect a two-button combo** or **Detect a single button**, or open **Browse buttons and combos** to choose manually. Pick when the binding applies. Use **Detect a keyboard key** and confirm the detected key to save, or open **Browse keyboard keys** to choose manually. **Unbound** removes the binding for the selected context directly. Press **Esc** or the controller's back button to go back. Use **Page Up / Page Down** to jump through the lists with a keyboard. Detection times out after ten seconds. Press **Esc** or click **Cancel capture** to stop it early.
 
 The dialog uses PlayStation, Xbox or Nintendo button names based on the controller, and shows keyboard or controller navigation hints. Bindings use USB or Bluetooth Sony HID inputs, including the DualSense Edge buttons exposed in full HID reports, and inputs from supported SDL controllers. Assign an existing gameplay keyboard key. The controller's usual actions can still occur alongside the key. Bindings are suspended in Pause and are independent of the legacy global `shift` modifier. Both editors use `GyroRemap.ini`.
+
+I do not use remapping in regular play. The VISE picker opens, but saving a binding and exercising it end to end in game has not been verified on this branch. There may be regressions in that workflow.
 
 ## Configuration (`GyroAim.ini`)
 

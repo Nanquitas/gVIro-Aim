@@ -3,7 +3,7 @@
 
 use super::{Settings, Tilt};
 use crate::config::{SteeringMode, SteeringProfile};
-use crate::hook::{car_axis, car_softening, low_speed_weight, LowSpeedGyro};
+use crate::hook::vehicle::{car_axis, car_softening, low_speed_weight, LowSpeedGyro};
 use std::fs::File;
 use std::io::{BufRead, BufReader};
 use std::path::Path;

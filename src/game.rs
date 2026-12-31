@@ -224,9 +224,9 @@ pub fn refresh_context() -> (bool, bool) {
         in_driving_seat_in(base).unwrap_or(false)
             || (NATIVE_VEHICLE.load(Ordering::Acquire) && !vehicle_found_in(base))
     };
-    #[cfg(not(pengvin))]
+    #[cfg(all(not(pengvin), feature = "vise"))]
     let seat = crate::vise::driver_seat().unwrap_or_else(seat);
-    #[cfg(pengvin)]
+    #[cfg(any(pengvin, not(feature = "vise")))]
     let seat = seat();
     let driving = seat && !blocked;
     let radio = !blocked && radio_open_in(base);

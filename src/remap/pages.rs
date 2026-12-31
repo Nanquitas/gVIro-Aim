@@ -183,7 +183,7 @@ impl Pages {
         RULES_PATH.read().unwrap_or_else(|e| e.into_inner()).clone().map(|p| Self::at(p, true))
     }
 
-    #[cfg(not(pengvin))]
+    #[cfg(all(not(pengvin), feature = "vise"))]
     pub(crate) fn open_picker() -> Option<Self> {
         let mut pages = Self::open()?;
         pages.picker = Some(super::picker::Picker::new(crate::input::layout()));

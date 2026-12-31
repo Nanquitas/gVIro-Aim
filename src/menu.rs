@@ -111,6 +111,7 @@ pub(crate) fn binding_picker_open() -> bool {
 }
 
 /// Called from VISE's settings poll, on this overlay's window thread.
+#[cfg(feature = "vise")]
 pub(crate) fn open_binding_picker() -> bool {
     set_open(true);
     if !panel::open_binding_picker() {
@@ -125,6 +126,7 @@ pub(crate) fn open_binding_picker() -> bool {
     true
 }
 
+#[cfg(feature = "vise")]
 pub(crate) fn close_binding_picker() {
     if binding_picker_open() { post(WM_APP_CLOSE_PICKER, 0); }
 }
@@ -135,6 +137,7 @@ pub fn notify(text: String) {
     show_notice(Notice { text, update: true });
 }
 
+#[cfg(feature = "vise")]
 pub(super) fn hint(text: &str) {
     show_notice(Notice { text: text.into(), update: false });
 }
@@ -313,6 +316,7 @@ fn tick() {
     };
     let now = Instant::now();
     let game = game_foreground(ours);
+    #[cfg(feature = "vise")]
     crate::vise::pause::poll();
     let settings = config::current();
 

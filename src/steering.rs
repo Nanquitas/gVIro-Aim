@@ -35,7 +35,7 @@ pub(crate) struct Sample {
     pub id: u64,
     generation: u32,
     pub car: f32,
-    #[cfg(not(pengvin))]
+    #[cfg(all(not(pengvin), feature = "vise"))]
     pub recenter_count: u32,
     plane: [f32; 2],
     pub at: Instant,
@@ -96,7 +96,7 @@ pub fn current_value() -> f32 {
     latest(VehicleMode::Car, |sample| sample.car)
 }
 
-#[cfg(not(pengvin))]
+#[cfg(all(not(pengvin), feature = "vise"))]
 pub(crate) fn current_car_sample() -> Option<Sample> {
     latest(VehicleMode::Car, |sample| Some(*sample))
 }
@@ -154,7 +154,7 @@ struct WheelRoll {
 }
 
 #[derive(Clone, Copy, Default)]
-#[cfg_attr(pengvin, allow(dead_code))]
+#[cfg_attr(any(pengvin, not(feature = "vise")), allow(dead_code))]
 pub(crate) enum Correction {
     #[default]
     NoReference,
@@ -169,7 +169,7 @@ pub(crate) enum Correction {
     Applied { target_deg: f32, step_deg: f32 },
 }
 
-#[cfg(not(pengvin))]
+#[cfg(all(not(pengvin), feature = "vise"))]
 #[derive(Clone, Copy)]
 pub(crate) struct SteeringObservation {
     pub pose_valid: bool,
@@ -577,7 +577,7 @@ impl Tilt {
             id,
             generation: recenter_gen,
             car: self.smoothed_car,
-            #[cfg(not(pengvin))]
+            #[cfg(all(not(pengvin), feature = "vise"))]
             recenter_count: self.recenter_count,
             plane: if plane_allowed { self.plane_inputs() } else { [0.0; 2] },
             at: now,
@@ -697,7 +697,7 @@ impl Tilt {
         true
     }
 
-    #[cfg(not(pengvin))]
+    #[cfg(all(not(pengvin), feature = "vise"))]
     pub(crate) fn observation(&self) -> SteeringObservation {
         SteeringObservation {
             pose_valid: self.pose_valid,
@@ -737,7 +737,7 @@ fn rotate_step(vector: [f32; 3], step: [f32; 3]) -> [f32; 3] {
     std::array::from_fn(|i| vector[i] + first[i] + 0.5 * second[i])
 }
 
-#[cfg(all(test, not(pengvin)))]
+#[cfg(all(test, not(pengvin), feature = "vise"))]
 #[path = "steering_replay.rs"]
 mod replay;
 

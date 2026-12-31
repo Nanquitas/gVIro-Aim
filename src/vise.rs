@@ -7,7 +7,8 @@ use std::ptr;
 use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicU8, Ordering};
 use std::time::Instant;
 
-use crate::{config, game, gyro, hook, menu, steering, vodka};
+use crate::{config, game, gyro, menu, steering, vodka};
+use crate::hook::vehicle as steering_input;
 use crate::steering_capture::{self, Event};
 use crate::steering::VehicleMode;
 
@@ -202,7 +203,7 @@ fn tick() {
 
     let player = host.call(PLAYER_PED, [], 2).unwrap_or_default();
     let player = [player[0], player[1]];
-    let stick_available = hook::install_vehicle_stick();
+    let stick_available = steering_input::install_vehicle_stick();
     let vehicle = driver_vehicle(host, player, settings.steering && stick_available, settings.plane.enabled && stick_available);
     let mode = vehicle.map(|(_, mode)| mode);
     let driving = mode.is_some();
@@ -219,7 +220,7 @@ fn tick() {
         .and_then(|car| host.call(ENTITY_SPEED, car, 1))
         .map(|ret| f32::from_bits(ret[0] as u32))
         .filter(|value| value.is_finite() && *value >= 0.0);
-    hook::update_steering_speed(speed, soften);
+    steering_input::update_steering_speed(speed, soften);
     steering::update_vehicle(mode, phone_open, now);
     if capturing && !phone_open && let Some(car) = car {
         let angle = host.call(VEHICLE_STEERING_ANGLE, car, 1)

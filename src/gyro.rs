@@ -24,12 +24,13 @@ pub enum Sony {
 }
 
 #[derive(Clone, Copy)]
-#[cfg_attr(pengvin, allow(dead_code))]
 pub(crate) struct SonyImu {
+    #[cfg(all(not(pengvin), feature = "vise"))]
     pub raw_gyro_dps: [f32; 3],
     pub gyro_dps: [f32; 3],
     pub accel_g: [f32; 3],
     pub dt_s: f32,
+    #[cfg(all(not(pengvin), feature = "vise"))]
     pub tick: u32,
 }
 
@@ -767,7 +768,15 @@ impl Tracker {
             raw_gyro[1] - self.stillness.bias[1],
             raw_gyro[2] - self.stillness.bias[2],
         ];
-        (motion, Some(SonyImu { raw_gyro_dps: raw_gyro, gyro_dps: cal_gyro, accel_g: raw_accel, dt_s, tick }))
+        (motion, Some(SonyImu {
+            #[cfg(all(not(pengvin), feature = "vise"))]
+            raw_gyro_dps: raw_gyro,
+            gyro_dps: cal_gyro,
+            accel_g: raw_accel,
+            dt_s,
+            #[cfg(all(not(pengvin), feature = "vise"))]
+            tick,
+        }))
     }
 
     #[allow(clippy::too_many_arguments)]

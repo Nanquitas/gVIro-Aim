@@ -40,6 +40,7 @@ pub fn open_remap() {
 }
 
 #[cfg(not(pengvin))]
+#[cfg(all(not(pengvin), feature = "vise"))]
 pub(crate) fn open_binding_picker() -> bool {
     let pages = Pages::open_picker();
     let ready = pages.is_some();
