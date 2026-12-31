@@ -96,18 +96,16 @@ pub struct Info {
     author: View,
 }
 
-/// None lets the standalone version continue using the original seat detector.
+/// A selected gyro vehicle confirms the driver seat. Otherwise, use the
+/// title's own detector for camera aiming and contextual remaps.
 pub(super) fn driver_seat() -> Option<bool> {
-    match DRIVING.load(Ordering::Acquire) {
-        0 => None,
-        state => Some(state >= 2),
-    }
+    driver_mode().map(|_| true)
 }
 
 fn driver_mode() -> Option<VehicleMode> {
     match DRIVING.load(Ordering::Acquire) {
-        2 => Some(VehicleMode::Car),
-        3 => Some(VehicleMode::Plane),
+        1 => Some(VehicleMode::Car),
+        2 => Some(VehicleMode::Plane),
         _ => None,
     }
 }
@@ -207,9 +205,9 @@ fn tick() {
     let vehicle = driver_vehicle(host, player, settings.steering && stick_available, settings.plane.enabled && stick_available);
     let mode = vehicle.map(|(_, mode)| mode);
     let driving = mode.is_some();
-    let state = mode.map_or(1, |mode| 1 + mode as u8);
+    let state = mode.map_or(0, |mode| mode as u8);
     let previous = DRIVING.swap(state, Ordering::AcqRel);
-    if state != previous && (driving || previous >= 2) {
+    if state != previous {
         tracing::info!(driving, ?mode, "GyroAim VISE driver seat changed");
     }
     let phone_open = driving && host.call(PHONE_ACTIVE, player, 1).is_some_and(|ret| ret[0] & 0xFF != 0);
@@ -313,6 +311,7 @@ mod tests {
             driver_vehicle(host, [11, 12], car_enabled, plane_enabled)
         };
         assert_eq!(run(&mut host, &mut state, true, true), Some(([21, 22], VehicleMode::Car)));
+        assert_eq!(run(&mut host, &mut state, false, true), None);
         state.driver = [11, 13];
         assert_eq!(run(&mut host, &mut state, true, true), None);
         state.driver = [11, 12];
@@ -323,5 +322,17 @@ mod tests {
         assert_eq!(run(&mut host, &mut state, false, true), Some(([21, 22], VehicleMode::Plane)));
         state.has_car = false;
         assert_eq!(run(&mut host, &mut state, true, true), None);
+    }
+
+    #[test]
+    fn vise_defers_to_the_game_when_no_gyro_vehicle_is_selected() {
+        let previous = DRIVING.swap(0, Ordering::AcqRel);
+        let fallback = driver_seat();
+        DRIVING.store(VehicleMode::Car as u8, Ordering::Release);
+        let selected = driver_seat();
+        DRIVING.store(previous, Ordering::Release);
+
+        assert_eq!(fallback, None);
+        assert_eq!(selected, Some(true));
     }
 }
