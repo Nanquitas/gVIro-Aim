@@ -2,11 +2,21 @@
 
 Standalone pure-Rust 6-DOF gyro aiming & tilt steering mod for [VODKA](https://github.com/skuza-oss/vodka), **Larp More Better** (`v0.6.3`), and **Tequila** (GTA VI Xbox Series build `1.0.2.1`).
 
-Drop `GyroAim.dll` into the layer's `mods\` folder — no custom fork or ViceHook required (uses ViceHook's `getGameBase` / `getGameVersion` as a fast path when installed, otherwise locates the mapped `1.0.2.1` image directly).
+Use the [standalone DLL](#standalone-windows-build) with a compatible Windows layer, or install it as a [VISE plugin](#vodka-continued-native-with-vise) for VODKA Continued Native. The VISE plugin adds an in-game Settings page and drives the game's car steering and aircraft axes directly.
 
 https://github.com/user-attachments/assets/f190e0f2-e044-44b1-95f0-b73130ab2c6f
 
 ## Screenshots
+
+**VISE Settings → Steering.** Auto (Grip) shows both steering gestures in the help panel. The driving profile and its tuning stay on the same page.
+
+![Native Steering tab with Auto (Grip) selected and both diagrams visible](screenshots/vise-steering.jpg)
+
+**VISE Settings → Plane.** Roll and pitch have separate sensitivity, full-input angle, and inversion controls.
+
+![Native Plane tab with the roll and pitch settings](screenshots/vise-plane.jpg)
+
+**Standalone settings overlay**
 
 ![GyroAim in-game live settings overlay](screenshots/overlay.jpg)
 
@@ -17,7 +27,7 @@ Verified against source for build `1.0.2.1` (`b99f876b...`, PE timestamp `1_794_
 | Layer | Status | Notes |
 |---|---|---|
 | **VODKA** | Supported | Drop into `mods\`. Disable built-in `LARP_DS_GYRO=1` if your build includes it so turns don't double up. |
-| **VODKA Continued Native + VISE** | Tested with VISE 1.2.1 | Install as `GyroAim.asi` in VISE's `plugins\` folder. Tilt steering in cars uses the game’s analog steering input directly and works with a DualSense over USB without an XInput device. |
+| **VODKA Continued Native + VISE** | Tested on 1.1.6 beta 1 with VISE 1.2.2 | Install as `GyroAim.asi` in VISE's `plugins\` folder. Car steering and fixed-wing flight use the game's analog input. Tested with a DualSense over USB without an XInput device. |
 | **Larp More Better** (`v0.6.3`) | Supported | Drop into `<larp-root>\mods`, `<exe-dir>\mods`, or `%LOCALAPPDATA%\larp\mods`. Loads after the title image is ready and chains cleanly with `mousehook`. |
 | **Tequila** (`main`) | Supported | Drop into `mods\` beside the exe (or `LARP_MODS_DIR`). Chains cleanly with `mouselook`. |
 | **PengVIn** (native Linux) | New, not yet tried in game | Uses its own package, `GyroAim-PengVIn-<version>-linux-x86_64.zip`, not `GyroAim.dll`. Same settings, overlay and remapping. See [pengvin/README.md](pengvin/README.md). |
@@ -62,6 +72,12 @@ Settings and remap rules below describe the Windows builds. See the PengVIn READ
 
 ## Installation
 
+### Build this branch
+
+On Windows x64, install stable Rust with the `x86_64-pc-windows-msvc` toolchain and Visual Studio Build Tools with **Desktop development with C++**. Run `cargo build --release --locked` from the repository root. The build produces `target\release\GyroAim.dll`.
+
+### Standalone Windows build
+
 1. Copy `GyroAim.dll` into your compatibility layer's `mods\` folder (see [Compatibility](#compatibility) above).
 2. Optional: copy `GyroAim.ini.example` to `mods\GyroAim.ini` and customize your settings (on first run, `GyroAim.dll` creates a default `GyroAim.ini` automatically if missing).
 3. Launch the game normally and press **`F4`** or **RB + D-pad down** (`R1 + D-pad down`) to open the overlay. Check `mods\GyroAim.log` for connection and hook diagnostics.
@@ -70,10 +86,12 @@ Settings and remap rules below describe the Windows builds. See the PengVIn READ
 
 ### VODKA Continued Native with VISE
 
-1. Enable [VISE](https://github.com/letilav0/VISE) for the Native runner. Close the game before replacing the module.
-2. Copy `GyroAim.dll` to VISE's `plugins\` folder as `GyroAim.asi`. Move any existing `mods\GyroAim.dll` out of the loader's search path so only one copy starts.
-3. Keep `GyroAim.ini` and `GyroRemap.ini` in `mods\`. Open **Pause → VISE Plugins → gVIro Aim → Steering** and enable **Gyro Steering**. Under **Other**, **Keyboard Menu Shortcut** and **Controller Menu Shortcut** independently control access to the standalone overlay.
-4. Connect your DualSense, take the driver's seat of a car, and tilt the controller. Check `mods\GyroAim.log` for `steering_output="VISE"` and the controller connection.
+You need a working Windows x64 installation of [VODKA Continued](https://git.gtahub.st/ClemEsBot1/vodka-continued) with the **Native** renderer, [VISE](https://github.com/letilav0/VISE) enabled for that runner, and a gyro-capable controller. The screenshots and USB DualSense setup below were verified with VODKA Continued 1.1.6 beta 1 and VISE 1.2.2. The VISE path can read a DualSense directly over HID.
+
+1. Close the game. Copy this branch's `GyroAim.dll` to the active VISE installation's `plugins\` folder and name it `GyroAim.asi`. When migrating from the standalone build, move `mods\GyroAim.dll` out of the loader's search path so only the ASI loads.
+2. Keep any existing `GyroAim.ini` and `GyroRemap.ini` in the runner's `mods\` directory. The plugin creates a default `GyroAim.ini` if none exists. If the renderer has built-in gyro aiming enabled, turn it off to avoid double input.
+3. Launch with the **Native** renderer. Open **Pause → VISE Plugins → gVIro Aim**. Enable **Gyro Steering** in **Steering**, or **Gyro Flight** in **Plane**. Under **Other**, **Keyboard Menu Shortcut** and **Controller Menu Shortcut** independently control the fallback overlay.
+4. Take the driver's seat of a car or the pilot's seat of a fixed-wing plane. Check `mods\GyroAim.log` for `steering_output="VISE"` and the controller connection if the gyro does not respond.
 
 The **Steering** tab holds car sensitivity, deadzone, lock angle, inversion, response curve, and a separate smoothing setting. Turn the controller in the plane of its face, even when holding it flat. Tilting one side down or raising the controller is less likely to add steering. Gravity corrects a near-center angle while you raise the controller and preserves the angle of a held turn. On Native, smaller gyro movements are softened at parking and city speeds, while tight turns reach full lock with less rotation. This assist fades out by 34 km/h. The left stick is always available, and countersteering progressively hands control back to it. Throttle and brake use their usual controls.
 
