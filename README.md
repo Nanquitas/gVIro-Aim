@@ -37,7 +37,7 @@ Settings and remap rules below apply to every layer. The rest describes the Wind
   - Factory IMU calibration parsing (including DS4 BT/dongle swapped axis order)
   - Automatic rest-bias calibration while inactive (never learns slow pans as bias)
   - Frame-rate and report-rate independent angular integration (hardware 3 MHz PS5 / 187.5 kHz DS4 timestamps)
-  - Separate sensitivity while aiming a sniper rifle, and horizontal / vertical inversion
+  - Separate sensitivity while aiming a sniper rifle or binoculars, and horizontal / vertical inversion
   - Configurable smoothing window, small-movement tightening, speed deadzone, and fast-turn acceleration
 - **Context-aware activation (read-only ECS checks, build `1.0.2.1`):**
   - On foot & passenger seats (including wheelchairs): `l2_hold` (default), `weapon`, `l2_or_weapon`, or `always`

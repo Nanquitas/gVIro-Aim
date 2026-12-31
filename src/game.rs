@@ -39,14 +39,37 @@ const PED_COMP_VEHICLE: usize = 0x47;
 const PED_COMP_WEAPON_EQUIP: usize = 0x19;
 const PED_IN_VEHICLE_BIT: u32 = 0x20;
 const WEAPON_UNARMED: u32 = 0xa271_9263;
+/// `weapon_tool_binoculars`
+const BINOCULARS: u32 = 0x39e0_c0cd;
 /// Every weapon of the game's sniper group in build 1.0.2.1 (hashes from
-/// Kerosene's weapon catalog, <https://github.com/ACDevkit/Kerosene>).
-const SNIPER_RIFLES: [u32; 5] = [
+/// Kerosene's weapon catalog, <https://github.com/ACDevkit/Kerosene>). The indented
+/// variants, base-game names and binoculars were added by jucaTHOR; not all of them
+/// have been tried in game.
+const SNIPER_RIFLES: [u32; 23] = [
+    BINOCULARS, // scoped like a sniper
     0xf6f0_83a9, // Fairview FF-50
+    0x8115_09a3, //   Island Poacher FF-50
     0x2f82_4957, // Fairview FF-SR
+    0xe965_13dc, //   Internal Affairs FF-SR
     0x13a8_dc79, // Fortune & Son Laird 350
+    0x0369_e5c7, //   Fincredible
+    0x50b8_17d4, //   Hunter's
+    0x639c_a278, //   Kingfishers
+    0x9d58_7f85, //   Mister Mangrove
+    0xb042_ca80, //   Twin's
     0x3db0_3763, // Shrewsbury SM-69
+    0x1d01_18bb, //   Firebreak
+    0xd1f5_9b29, //   Cruel Huntsman's
+    0x7319_6453, //   FIB
+    0xf2ab_ae5d, //   Killtelligence
     0xc4e9_d4ed, // Shrewsbury SMS-01
+    0x9ba4_3839, //   Gun Nut
+    0xf80b_fc1e, //   IAA
+    // Base-game names
+    0x785b_75a9, // weapon_sniper_country
+    0xa1af_081f, // weapon_sniper_heavy
+    0xfe6c_6c73, // weapon_sniper_hunter
+    0x681a_f4ee, // weapon_sniper_service
 ];
 const PED_POOL: usize = 0x0abb_6918;
 const ENTITY_POOL_PED: usize = 0x0abb_e7d8;
@@ -510,13 +533,43 @@ fn held_weapon_in(base: usize) -> Option<u32> {
     let unarmed_flag = peek_ptr(item + 0x10)
         .and_then(|cwi| peek::<u8>(cwi + 0x351))
         .is_some_and(|b| b & 0x80 != 0);
-    (!unarmed_flag).then_some(hash)
+    // The binoculars are a tool, so the unarmed flag must not rule them out.
+    (!unarmed_flag || hash == BINOCULARS).then_some(hash)
 }
 
 #[cfg(all(test, not(pengvin)))]
 mod tests {
     use super::*;
     use windows_sys::Win32::System::Memory::{MEM_COMMIT, MEM_RELEASE, MEM_RESERVE, PAGE_READWRITE, VirtualAlloc, VirtualFree};
+
+    #[test]
+    fn sniper_list_has_no_duplicates_and_matches_the_weapon_names() {
+        for (i, weapon) in SNIPER_RIFLES.iter().enumerate() {
+            assert!(!SNIPER_RIFLES[..i].contains(weapon), "{weapon:#x} is listed twice");
+        }
+        // The game's name hash (Jenkins one-at-a-time).
+        let hash = |name: &str| {
+            let mut h = name.bytes().fold(0u32, |h, b| {
+                let h = h.wrapping_add(u32::from(b));
+                let h = h.wrapping_add(h << 10);
+                h ^ (h >> 6)
+            });
+            h = h.wrapping_add(h << 3);
+            h ^= h >> 11;
+            h.wrapping_add(h << 15)
+        };
+        assert_eq!(hash("weapon_unarmed"), WEAPON_UNARMED);
+        for name in [
+            "weapon_tool_binoculars",
+            "weapon_sniper_country",
+            "weapon_sniper_heavy",
+            "weapon_sniper_hunter",
+            "weapon_sniper_service",
+        ] {
+            assert!(is_sniper(hash(name)), "{name}");
+        }
+        assert!(!is_sniper(WEAPON_UNARMED));
+    }
 
     #[test]
     fn peek_reads_live_memory_and_survives_freed_memory() {
