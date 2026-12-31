@@ -14,6 +14,7 @@ use crate::config::{self, ActivationMode, DrivingMode, GyroSpace, Settings, Stee
 use crate::menu;
 use crate::steering_capture;
 
+use super::steering_guide;
 use super::{Handle, Host, OK, View};
 
 type Id = u32;
@@ -26,8 +27,10 @@ type SetPageActive = unsafe extern "C" fn(*mut c_void, Handle, i32) -> i32;
 #[repr(C)]
 struct PauseHost {
     base: Host,
-    // target_image; three event functions; seven script, HUD and key functions.
-    earlier: [usize; 11],
+    // target_image; three event functions; three script functions.
+    earlier: [usize; 7],
+    register_hud: Option<steering_guide::Register>,
+    unregister_hud_and_keys: [usize; 3],
     register: Option<unsafe extern "C" fn(*mut c_void, *const Entry, *mut Handle) -> i32>,
     unregister: usize,
     set_active: Option<SetPageActive>,
@@ -64,11 +67,15 @@ struct GameUi {
     poll_row: Option<extern "C" fn(Context, Id, *mut i32, *mut f32, *mut i32) -> i32>,
     open: Option<PageCall>,
     is_open: Option<extern "C" fn(Context, Id, *mut i32) -> i32>,
+    set_help: usize,
+    focused_row: Option<extern "C" fn(Context, Id, *mut Id) -> i32>,
 }
 
 const _: () = assert!(size_of::<Entry>() == 48);
+const _: () = assert!(offset_of!(PauseHost, register_hud) == 152);
 const _: () = assert!(offset_of!(PauseHost, register) == 184);
-const _: () = assert!(offset_of!(GameUi, create) == 792 && size_of::<GameUi>() == 880);
+const _: () = assert!(offset_of!(GameUi, create) == 792 && offset_of!(GameUi, set_help) == 880);
+const _: () = assert!(offset_of!(GameUi, focused_row) == 888 && size_of::<GameUi>() == 896);
 
 #[repr(C)]
 struct RowDesc {
@@ -264,6 +271,7 @@ struct Page {
     api: GameUi,
     id: Id,
     rows: Vec<(Id, Value)>,
+    steering_mode_row: Option<Id>,
     requested: Option<Instant>,
     was_open: bool,
     route: Option<Route>,
@@ -276,6 +284,7 @@ static NEXT_REGISTER: Mutex<Option<Instant>> = Mutex::new(None);
 pub(super) fn shutdown() {
     // VISE releases its tables on shutdown. Stop the window timer from calling into them.
     *PAGE.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    steering_guide::show(None);
 
     steering_capture::set_recording(false);
     menu::close_binding_picker();
@@ -293,9 +302,12 @@ fn game_ui() -> Option<GameUi> {
     let mut api: GameUi = unsafe { std::mem::zeroed() };
     // SAFETY: the export copies at most the supplied number of bytes.
     if unsafe { get(ptr::from_mut(&mut api).cast(), size_of::<GameUi>() as u32) } == 0
-        || api.available == 0 || (api.size as usize) < size_of::<GameUi>()
+        || api.available == 0 || (api.size as usize) < offset_of!(GameUi, set_help)
     {
         return None;
+    }
+    if (api.size as usize) < size_of::<GameUi>() {
+        api.focused_row = None;
     }
     Some(api)
 }
@@ -325,6 +337,15 @@ pub(super) fn register(host: &Host) {
     let mut id = Handle::default();
     // SAFETY: entry and handle live for the call. VISE copies the descriptor.
     if unsafe { register(host.ctx, &entry, &mut id) } == OK {
+        if page.api.focused_row.is_some() && let Some(register_hud) = pause_host.register_hud
+            && steering_guide::prepare()
+        {
+            let mut handle = Handle::default();
+            // SAFETY: the host owns this callback registration until plugin shutdown.
+            if unsafe { register_hud(host.ctx, steering_guide::draw, ptr::null_mut(), &mut handle) } == OK {
+                tracing::info!("GyroAim registered illustrated steering help");
+            }
+        }
         page.route = pause_host.set_active.map(|set_active| Route { ctx: host.ctx as usize, entry: id, set_active });
         *PAGE.lock().unwrap_or_else(|e| e.into_inner()) = Some(page);
         tracing::info!("GyroAim registered Pause > VISE Plugins > gVIro Aim");
@@ -422,6 +443,11 @@ pub(crate) fn poll() {
     if open == 0 {
         page.requested = None;
     }
+    let mut focused = 0;
+    let show_guide = open != 0 && !page.picker_active
+        && api.focused_row.is_some_and(|get| get(api.ctx, page.id, &mut focused) == OK
+            && page.steering_mode_row == Some(focused));
+    steering_guide::show(show_guide.then_some(after.steering_mode));
     drop(state);
     if after != before {
         config::update_and_save(after);
@@ -462,8 +488,8 @@ impl Page {
         let current = config::current();
         let mut id = 0;
         if create(api.ctx, c"gVIro Aim".as_ptr(), &mut id) != OK { return None }
-        let page = Self {
-            api, id, rows: Vec::new(), requested: None, was_open: false, route: None, picker_active: false,
+        let mut page = Self {
+            api, id, rows: Vec::new(), steering_mode_row: None, requested: None, was_open: false, route: None, picker_active: false,
         };
         let rows = (|| {
             let mut rows = Vec::new();
@@ -509,6 +535,9 @@ impl Page {
                     }
                     let mut row = 0;
                     if add_row(api.ctx, section, &desc, &mut row) != OK { return None }
+                    if *label == c"Steering Mode" {
+                        page.steering_mode_row = Some(row);
+                    }
                     rows.push((row, *value));
                 }
             }

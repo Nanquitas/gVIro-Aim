@@ -13,6 +13,8 @@ use crate::steering::VehicleMode;
 
 #[path = "vise_menu.rs"]
 pub(super) mod pause;
+#[path = "steering_guide.rs"]
+mod steering_guide;
 
 const OK: i32 = 0;
 const ABI_MISMATCH: i32 = 2;

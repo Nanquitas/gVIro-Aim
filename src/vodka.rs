@@ -20,7 +20,7 @@ const NAME: &str = "GyroAim";
 static STARTED: AtomicBool = AtomicBool::new(false);
 static MODULE: AtomicUsize = AtomicUsize::new(0);
 
-fn module_path(module: HMODULE) -> Option<PathBuf> {
+pub(crate) fn module_path(module: HMODULE) -> Option<PathBuf> {
     let mut buf = [0u16; 2048];
     let n = unsafe { GetModuleFileNameW(module, buf.as_mut_ptr(), buf.len() as u32) } as usize;
     if n == 0 || n >= buf.len() {
