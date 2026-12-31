@@ -67,6 +67,7 @@ fn init(module_raw: usize, vise: bool) {
         auto_calibrate = settings.auto_calibrate,
         touch_gate = settings.touch_gate,
         steering = settings.steering,
+        plane = settings.plane.enabled,
         steering_output = if vise { "VISE" } else { "XInput" },
         menu_key = %config::format_vk(settings.menu_hotkey()),
         "{NAME} initialized"

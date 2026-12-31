@@ -65,7 +65,7 @@ auto_calibrate = true
 # When true, gyro aiming only turns the camera while a finger touches the touchpad.
 touch_gate = false
 
-# Gravity-based gyro steering wheel while driving (true / false)
+# Gyro steering wheel with automatic compensation for grip pitch (true / false)
 # Tilting the controller left/right steers; auto-recenters on entering a vehicle
 # and on a quick two-finger tap on the touchpad. Suspends gyro aiming while driving.
 # GyroAim.dll uses XInput (Xbox, DS4Windows, or Steam Input).
@@ -74,3 +74,16 @@ steering = false
 steering_sensitivity = 1.0
 steering_deadzone_deg = 1.5
 steering_lock_deg = 45.0
+steering_invert = false
+steering_expo = 0.0
+
+# Airplane roll and pitch from the gyro, available through VISE on Windows.
+# The pilot-seat grip sets the neutral position. Throttle and rudder stay on their usual controls.
+plane = false
+plane_roll_sensitivity = 1.0
+plane_pitch_sensitivity = 1.0
+plane_deadzone_deg = 2.0
+plane_roll_lock_deg = 35.0
+plane_pitch_lock_deg = 25.0
+plane_invert_roll = false
+plane_invert_pitch = false

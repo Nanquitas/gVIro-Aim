@@ -7,7 +7,8 @@ use std::ptr;
 use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicU8, Ordering};
 use std::time::Instant;
 
-use crate::{config, game, gyro, menu, steering, vodka};
+use crate::{config, game, gyro, hook, menu, steering, vodka};
+use crate::steering::VehicleMode;
 
 #[path = "vise_menu.rs"]
 pub(super) mod pause;
@@ -20,6 +21,7 @@ const VEHICLE_IN_USE: u64 = 0xE5D1_5782_9F6B_52FE;
 const PED_IN_SEAT: u64 = 0x8F49_AC99_44BF_22DD;
 const ENTITY_MODEL: u64 = 0x6DEF_2C9A_2589_560C;
 const IS_CAR: u64 = 0x5385_2E42_645E_00E9;
+const IS_PLANE: u64 = 0x5350_7852_9427_C5E3;
 const PHONE_ACTIVE: u64 = 0x7030_AF24_5D52_AA90;
 const SET_VEHICLE_INPUT_FLOAT: u64 = 0x67EC_BD98_2B3D_09A5;
 const STEERING_INPUT: u64 = 0x74D5_E091;
@@ -95,7 +97,15 @@ pub struct Info {
 pub(super) fn driver_seat() -> Option<bool> {
     match DRIVING.load(Ordering::Acquire) {
         0 => None,
-        state => Some(state == 2),
+        state => Some(state >= 2),
+    }
+}
+
+fn driver_mode() -> Option<VehicleMode> {
+    match DRIVING.load(Ordering::Acquire) {
+        2 => Some(VehicleMode::Car),
+        3 => Some(VehicleMode::Plane),
+        _ => None,
     }
 }
 
@@ -172,9 +182,9 @@ fn tick() {
     if FIRST_TICK.swap(false, Ordering::AcqRel) {
         tracing::info!("GyroAim VISE steering tick active");
     }
-    let enabled = config::current().steering;
+    let settings = config::current();
     let now = Instant::now();
-    if !enabled {
+    if !settings.steering && !settings.plane.enabled {
         DRIVING.store(0, Ordering::Release);
         steering::update_context(false, false, false, now);
         return;
@@ -184,24 +194,34 @@ fn tick() {
     // SAFETY: VISE writes one i32 while the callback owns the host table.
     let querying_menu = host.is_menu_open.is_some_and(|query| unsafe { query(host.ctx, &mut menu_open) == OK });
     if !game::camera_active() || ctx.radio || menu::is_open() || !querying_menu || menu_open != 0 {
-        steering::update_context(enabled, driver_seat().unwrap_or(false), true, now);
+        steering::update_vehicle(driver_mode(), true, now);
         return;
     }
 
     let player = host.call(PLAYER_PED, [], 2).unwrap_or_default();
     let player = [player[0], player[1]];
-    let car = driver_car(host, player);
-    let driving = car.is_some();
-    let previous = DRIVING.swap(1 + u8::from(driving), Ordering::AcqRel);
-    if driving != (previous == 2) {
-        tracing::info!(driving, "GyroAim VISE driver seat changed");
+    let plane_enabled = settings.plane.enabled && hook::install_plane_input();
+    let vehicle = driver_vehicle(host, player, settings.steering, plane_enabled);
+    let mode = vehicle.map(|(_, mode)| mode);
+    let driving = mode.is_some();
+    let state = mode.map_or(1, |mode| 1 + mode as u8);
+    let previous = DRIVING.swap(state, Ordering::AcqRel);
+    if state != previous && (driving || previous >= 2) {
+        tracing::info!(driving, ?mode, "GyroAim VISE driver seat changed");
+        OUTPUTS.store(0, Ordering::Relaxed);
     }
     let phone_open = driving && host.call(PHONE_ACTIVE, player, 1).is_some_and(|ret| ret[0] & 0xFF != 0);
-    steering::update_context(enabled, driving, phone_open, now);
+    steering::update_vehicle(mode, phone_open, now);
 
-    let Some(car) = car else { return };
-    let steer = steering::current_value();
-    if phone_open || !steer.is_finite() || steer == 0.0 {
+    if let Some((car, VehicleMode::Car)) = vehicle && !phone_open {
+        send_car(host, car);
+    }
+}
+
+fn send_car(host: &Host, car: [u64; 2]) {
+    // The Native vehicle control uses negative values for right steering.
+    let steer = -steering::current_value();
+    if !steer.is_finite() || steer == 0.0 {
         return;
     }
     // Override only this analog input for the current car, leaving the game's throttle and brake in charge.
@@ -212,22 +232,24 @@ fn tick() {
     }
 }
 
-fn driver_car(host: &Host, player: [u64; 2]) -> Option<[u64; 2]> {
+fn driver_vehicle(host: &Host, player: [u64; 2], car_enabled: bool, plane_enabled: bool) -> Option<([u64; 2], VehicleMode)> {
     if player == [0; 2] {
         return None;
     }
-    let car = host.call(VEHICLE_IN_USE, [player[0], player[1], 0], 2)?;
-    let car = [car[0], car[1]];
-    if car == [0; 2] {
+    let vehicle = host.call(VEHICLE_IN_USE, [player[0], player[1], 0], 2)?;
+    let vehicle = [vehicle[0], vehicle[1]];
+    if vehicle == [0; 2] {
         return None;
     }
-    let driver = host.call(PED_IN_SEAT, [car[0], car[1], u64::from(u32::MAX)], 2)?;
+    let driver = host.call(PED_IN_SEAT, [vehicle[0], vehicle[1], u64::from(u32::MAX)], 2)?;
     if [driver[0], driver[1]] != player {
         return None;
     }
-    let model = host.call(ENTITY_MODEL, car, 1)?[0];
-    let is_car = host.call(IS_CAR, [model], 1)?[0] & 0xFF != 0;
-    is_car.then_some(car)
+    let model = host.call(ENTITY_MODEL, vehicle, 1)?[0];
+    let matches = |kind| host.call(kind, [model], 1).is_some_and(|ret| ret[0] & 0xFF != 0);
+    if car_enabled && matches(IS_CAR) { return Some((vehicle, VehicleMode::Car)); }
+    if plane_enabled && matches(IS_PLANE) { return Some((vehicle, VehicleMode::Plane)); }
+    None
 }
 
 impl Host {
@@ -252,12 +274,13 @@ mod tests {
     use super::*;
 
     #[test]
-    fn vise_driving_requires_the_local_ped_in_the_driver_seat_of_a_car() {
+    fn vise_selects_only_enabled_cars_and_planes_when_the_local_ped_is_the_driver() {
         #[derive(Default)]
         struct State {
             driver: [u64; 2],
             has_car: bool,
             is_car: bool,
+            is_plane: bool,
         }
 
         unsafe extern "C" fn invoke(ctx: *mut c_void, hash: u64, call: *mut NativeCall) -> i32 {
@@ -270,29 +293,33 @@ mod tests {
                 PED_IN_SEAT if prefix(&[21, 22, u64::from(u32::MAX)]) => call.returns[..2].copy_from_slice(&state.driver),
                 ENTITY_MODEL if prefix(&[21, 22]) => call.returns[0] = 31,
                 IS_CAR if prefix(&[31]) => call.returns[0] = u64::from(state.is_car),
+                IS_PLANE if prefix(&[31]) => call.returns[0] = u64::from(state.is_plane),
                 _ => return UNAVAILABLE,
             }
             OK
         }
 
-        let mut state = State { driver: [11, 12], has_car: true, is_car: true };
+        let mut state = State { driver: [11, 12], has_car: true, is_car: true, is_plane: false };
         let mut host = Host {
             size: size_of::<Host>() as u32, major: 1, minor: 2, ctx: ptr::null_mut(),
             log: None, register_tick: None, unregister_tick: None, query_capability: 0,
             register_ui: 0, unregister_ui: 0, invoke_native: Some(invoke), invoke_interface: 0,
             resolve_native_name: 0, is_menu_open: None,
         };
-        let run = |host: &mut Host, state: &mut State| {
+        let run = |host: &mut Host, state: &mut State, car_enabled, plane_enabled| {
             host.ctx = ptr::from_mut(state).cast();
-            driver_car(host, [11, 12])
+            driver_vehicle(host, [11, 12], car_enabled, plane_enabled)
         };
-        assert_eq!(run(&mut host, &mut state), Some([21, 22]));
+        assert_eq!(run(&mut host, &mut state, true, true), Some(([21, 22], VehicleMode::Car)));
         state.driver = [11, 13];
-        assert_eq!(run(&mut host, &mut state), None);
+        assert_eq!(run(&mut host, &mut state, true, true), None);
         state.driver = [11, 12];
         state.is_car = false;
-        assert_eq!(run(&mut host, &mut state), None);
+        assert_eq!(run(&mut host, &mut state, true, true), None);
+        state.is_plane = true;
+        assert_eq!(run(&mut host, &mut state, true, false), None);
+        assert_eq!(run(&mut host, &mut state, false, true), Some(([21, 22], VehicleMode::Plane)));
         state.has_car = false;
-        assert_eq!(run(&mut host, &mut state), None);
+        assert_eq!(run(&mut host, &mut state, true, true), None);
     }
 }

@@ -15,16 +15,129 @@ use windows_sys::Win32::System::Memory::{
 };
 use windows_sys::w;
 
-use crate::{game, hid, sdl};
+use crate::{game, hid, sdl, steering};
 
 const LOOK_PULL_RVA: usize = 0x00e4_e3d0;
 const LOOK_PULL_PROLOGUE: [u8; 8] = [0x41, 0x57, 0x41, 0x56, 0x56, 0x57, 0x55, 0x53];
 const STALE_US: u64 = 100_000;
+const NORMALIZE_STICK_RVA: usize = 0x001f_ed50;
+const NORMALIZE_STICK_PROLOGUE: [u8; 9] = [0x41, 0x56, 0x56, 0x57, 0x53, 0x48, 0x83, 0xec, 0x28];
+const LEFT_STICK_CALL_RVA: usize = 0x001f_ecff;
+const LEFT_STICK_CALL: [u8; 5] = [0xe8, 0x4c, 0, 0, 0];
+const LEFT_STICK_X_OFFSET: usize = 0x38;
+const PAD_SLOT_OFFSET: usize = 0x2c;
+const STICK_OVERRIDE_THRESHOLD: f32 = 0.18;
 
 static ORIG_LOOK_PULL: AtomicUsize = AtomicUsize::new(0);
 static START_TIME: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
 static HOOK_STATE: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
 static FIRST_TICK_LOGGED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static ORIG_NORMALIZE_STICK: AtomicUsize = AtomicUsize::new(0);
+static PLANE_HOOK: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+static PLANE_STICK_SEEN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Native's input reader updates this stick after script PAD overrides.
+/// Install lazily when the VISE flight option is used.
+pub(crate) fn install_plane_input() -> bool {
+    *PLANE_HOOK.get_or_init(|| {
+        let base = game::title_base();
+        let target = base + NORMALIZE_STICK_RVA;
+        let matches = |address, expected: &[u8]| {
+            readable(address, expected.len())
+                // SAFETY: the bytes were checked against this process's mapped memory.
+                && unsafe { std::slice::from_raw_parts(address as *const u8, expected.len()) } == expected
+        };
+        if !matches(target, &NORMALIZE_STICK_PROLOGUE) || !matches(base + LEFT_STICK_CALL_RVA, &LEFT_STICK_CALL) {
+            tracing::warn!("GyroAim could not verify the Native left-stick handler for plane control");
+            return false;
+        }
+        // SAFETY: the title build and the exact function entry were verified.
+        let result = unsafe {
+            MinHook::create_hook(target as *mut c_void, normalize_stick_entry as *const () as *mut c_void)
+                .and_then(|original| {
+                    ORIG_NORMALIZE_STICK.store(original as usize, Ordering::Release);
+                    MinHook::enable_hook(target as *mut c_void)
+                })
+        };
+        match &result {
+            Ok(()) => tracing::info!("GyroAim hooked the Native left-stick input for planes"),
+            Err(error) => tracing::warn!(?error, "GyroAim could not hook Native plane input"),
+        }
+        result.is_ok()
+    })
+}
+
+fn flight_axis(manual: f32, gyro: f32) -> f32 {
+    if gyro == 0.0 || !gyro.is_finite() || manual.abs() >= STICK_OVERRIDE_THRESHOLD { manual } else { gyro }
+}
+
+#[test]
+fn flight_input_leaves_neutral_or_manually_moved_axes_to_the_stick() {
+    assert_eq!(flight_axis(0.04, 0.0), 0.04);
+    assert_eq!(flight_axis(-0.02, 0.65), 0.65);
+    assert_eq!(flight_axis(0.02, -0.65), -0.65);
+    assert_eq!(flight_axis(0.5, -0.65), 0.5);
+    assert_eq!(flight_axis(-0.5, 0.65), -0.5);
+}
+
+unsafe extern "system" fn normalize_stick_detour(
+    output_x: *mut f32,
+    output_y: *mut f32,
+    mut x: f32,
+    mut y: f32,
+    deadzone_x: f32,
+    deadzone_y: f32,
+    caller: usize,
+) {
+    // SAFETY: the trampoline has the verified handler's calling convention.
+    let original: unsafe extern "system" fn(*mut f32, *mut f32, f32, f32, f32, f32) =
+        unsafe { std::mem::transmute(ORIG_NORMALIZE_STICK.load(Ordering::Acquire)) };
+    if steering::is_active(steering::VehicleMode::Plane)
+        // The helper is shared by both sticks. Only the verified left-stick caller
+        // passes the address of the pad player's X field at this offset.
+        && caller == game::title_base() + LEFT_STICK_CALL_RVA + LEFT_STICK_CALL.len()
+        && !output_x.is_null()
+        // SAFETY: the left-stick caller's output is a field in a live engine pad.
+        && unsafe { output_x.cast::<u8>().sub(LEFT_STICK_X_OFFSET - PAD_SLOT_OFFSET).cast::<u32>().read_unaligned() } == 0
+        && game::camera_active()
+    {
+        let [roll, pitch] = steering::current_plane();
+        if !PLANE_STICK_SEEN.swap(true, Ordering::Relaxed) {
+            tracing::info!("GyroAim Native flight stick active in the pilot seat");
+        }
+        // Stick X is positive to the right, and Y is positive toward the player.
+        x = flight_axis(x, roll);
+        y = flight_axis(y, pitch);
+    }
+    // SAFETY: forward the same output fields and calibration to the engine.
+    unsafe { original(output_x, output_y, x, y, deadzone_x, deadzone_y) };
+}
+
+// Forward the two stack arguments and add the caller's return address as the
+// seventh argument. The four register arguments retain their Windows x64 ABI.
+core::arch::global_asm!(
+    ".global normalize_stick_entry",
+    ".seh_proc normalize_stick_entry",
+    "normalize_stick_entry:",
+    "sub rsp, 0x38",
+    ".seh_stackalloc 0x38",
+    ".seh_endprologue",
+    "mov rax, [rsp+0x60]",
+    "mov [rsp+0x20], rax",
+    "mov rax, [rsp+0x68]",
+    "mov [rsp+0x28], rax",
+    "mov rax, [rsp+0x38]",
+    "mov [rsp+0x30], rax",
+    "call {detour}",
+    "add rsp, 0x38",
+    "ret",
+    ".seh_endproc",
+    detour = sym normalize_stick_detour,
+);
+
+unsafe extern "system" {
+    fn normalize_stick_entry();
+}
 
 pub fn status_label() -> &'static str {
     match HOOK_STATE.load(Ordering::Acquire) {

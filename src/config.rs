@@ -19,6 +19,9 @@ pub const DEFAULT_ACCEL_MAX_DPS: f32 = 75.0;
 pub const DEFAULT_STEERING_SENS: f32 = 1.0;
 pub const DEFAULT_STEERING_DEADZONE_DEG: f32 = 1.5;
 pub const DEFAULT_STEERING_LOCK_DEG: f32 = 45.0;
+const DEFAULT_PLANE_DEADZONE_DEG: f32 = 2.0;
+const DEFAULT_PLANE_ROLL_LOCK_DEG: f32 = 35.0;
+const DEFAULT_PLANE_PITCH_LOCK_DEG: f32 = 25.0;
 
 pub const DEFAULT_INI: &str = include_str!("../GyroAim.ini.example");
 
@@ -190,6 +193,9 @@ pub struct Settings {
     pub steering_sensitivity: f32,
     pub steering_deadzone_deg: f32,
     pub steering_lock_deg: f32,
+    pub steering_invert: bool,
+    pub steering_expo: f32,
+    pub plane: PlaneSettings,
     /// Virtual-key code to toggle the live settings menu (`None` = disabled). Default: `VK_F4` (`0x73`).
     pub menu_vk: Option<u32>,
     /// Leave the configured key intact when its shortcut is switched off.
@@ -200,6 +206,33 @@ pub struct Settings {
     pub native_menu: bool,
     /// Check GitHub once per session for a newer GyroAim release.
     pub check_updates: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PlaneSettings {
+    pub enabled: bool,
+    pub roll_sensitivity: f32,
+    pub pitch_sensitivity: f32,
+    pub deadzone_deg: f32,
+    pub roll_lock_deg: f32,
+    pub pitch_lock_deg: f32,
+    pub invert_roll: bool,
+    pub invert_pitch: bool,
+}
+
+impl Default for PlaneSettings {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            roll_sensitivity: 1.0,
+            pitch_sensitivity: 1.0,
+            deadzone_deg: DEFAULT_PLANE_DEADZONE_DEG,
+            roll_lock_deg: DEFAULT_PLANE_ROLL_LOCK_DEG,
+            pitch_lock_deg: DEFAULT_PLANE_PITCH_LOCK_DEG,
+            invert_roll: false,
+            invert_pitch: false,
+        }
+    }
 }
 
 static LIVE_SETTINGS: LazyLock<RwLock<Settings>> = LazyLock::new(|| RwLock::new(Settings::default()));
@@ -367,6 +400,9 @@ impl Default for Settings {
             steering_sensitivity: DEFAULT_STEERING_SENS,
             steering_deadzone_deg: DEFAULT_STEERING_DEADZONE_DEG,
             steering_lock_deg: DEFAULT_STEERING_LOCK_DEG,
+            steering_invert: false,
+            steering_expo: 0.0,
+            plane: PlaneSettings::default(),
             menu_vk: Some(DEFAULT_MENU_VK),
             keyboard_menu: true,
             controller_menu: true,
@@ -404,9 +440,9 @@ impl Settings {
         let loaded = Self::parse_with_env(existing, env);
         let mut out = *self;
         macro_rules! keep_file_value {
-            ($($field:ident),* $(,)?) => {$(
-                if self.$field == loaded.$field && loaded.$field != file.$field {
-                    out.$field = file.$field;
+            ($($($field:ident).+),* $(,)?) => {$(
+                if self.$($field).+ == loaded.$($field).+ && loaded.$($field).+ != file.$($field).+ {
+                    out.$($field).+ = file.$($field).+;
                 }
             )*};
         }
@@ -414,7 +450,9 @@ impl Settings {
             enabled, gain_x, gain_y, sniper_gain_x, sniper_gain_y, smoothing_ms, tightening_dps,
             deadzone_dps, accel_max,
             accel_min_dps, accel_max_dps, activation, space, driving, auto_calibrate, touch_gate,
-            steering, steering_sensitivity, steering_deadzone_deg, steering_lock_deg, menu_vk,
+            steering, steering_sensitivity, steering_deadzone_deg, steering_lock_deg, steering_invert, steering_expo,
+            plane.enabled, plane.roll_sensitivity, plane.pitch_sensitivity, plane.deadzone_deg,
+            plane.roll_lock_deg, plane.pitch_lock_deg, plane.invert_roll, plane.invert_pitch, menu_vk,
             keyboard_menu, controller_menu, native_menu, check_updates,
         );
 
@@ -478,6 +516,16 @@ impl Settings {
             ("steering_sensitivity", format!("{:.2}", self.steering_sensitivity)),
             ("steering_deadzone_deg", format!("{:.1}", self.steering_deadzone_deg)),
             ("steering_lock_deg", format!("{:.1}", self.steering_lock_deg)),
+            ("steering_invert", self.steering_invert.to_string()),
+            ("steering_expo", format!("{:.2}", self.steering_expo)),
+            ("plane", self.plane.enabled.to_string()),
+            ("plane_roll_sensitivity", format!("{:.2}", self.plane.roll_sensitivity)),
+            ("plane_pitch_sensitivity", format!("{:.2}", self.plane.pitch_sensitivity)),
+            ("plane_deadzone_deg", format!("{:.1}", self.plane.deadzone_deg)),
+            ("plane_roll_lock_deg", format!("{:.1}", self.plane.roll_lock_deg)),
+            ("plane_pitch_lock_deg", format!("{:.1}", self.plane.pitch_lock_deg)),
+            ("plane_invert_roll", self.plane.invert_roll.to_string()),
+            ("plane_invert_pitch", self.plane.invert_pitch.to_string()),
         ]
     }
 
@@ -537,6 +585,18 @@ impl Settings {
         let steering_sensitivity = get_f32("steering_sensitivity", "LARP_DS_GYRO_STEERING_SENS", DEFAULT_STEERING_SENS, 0.2, 5.0);
         let steering_deadzone_deg = get_f32("steering_deadzone_deg", "LARP_DS_GYRO_STEERING_DEADZONE", DEFAULT_STEERING_DEADZONE_DEG, 0.0, 15.0);
         let steering_lock_deg = get_f32("steering_lock_deg", "LARP_DS_GYRO_STEERING_LOCK", DEFAULT_STEERING_LOCK_DEG, 10.0, 90.0);
+        let steering_invert = get_bool("steering_invert", "LARP_DS_GYRO_STEERING_INVERT", false);
+        let steering_expo = get_f32("steering_expo", "LARP_DS_GYRO_STEERING_EXPO", 0.0, 0.0, 1.0);
+        let plane = PlaneSettings {
+            enabled: get_bool("plane", "LARP_DS_GYRO_PLANE", false),
+            roll_sensitivity: get_f32("plane_roll_sensitivity", "LARP_DS_GYRO_PLANE_ROLL_SENS", 1.0, 0.2, 5.0),
+            pitch_sensitivity: get_f32("plane_pitch_sensitivity", "LARP_DS_GYRO_PLANE_PITCH_SENS", 1.0, 0.2, 5.0),
+            deadzone_deg: get_f32("plane_deadzone_deg", "LARP_DS_GYRO_PLANE_DEADZONE", DEFAULT_PLANE_DEADZONE_DEG, 0.0, 15.0),
+            roll_lock_deg: get_f32("plane_roll_lock_deg", "LARP_DS_GYRO_PLANE_ROLL_LOCK", DEFAULT_PLANE_ROLL_LOCK_DEG, 10.0, 90.0),
+            pitch_lock_deg: get_f32("plane_pitch_lock_deg", "LARP_DS_GYRO_PLANE_PITCH_LOCK", DEFAULT_PLANE_PITCH_LOCK_DEG, 10.0, 90.0),
+            invert_roll: get_bool("plane_invert_roll", "LARP_DS_GYRO_PLANE_INVERT_ROLL", false),
+            invert_pitch: get_bool("plane_invert_pitch", "LARP_DS_GYRO_PLANE_INVERT_PITCH", false),
+        };
         let menu_vk = get("menu_key", "LARP_DS_GYRO_MENU_KEY")
             .map(|v| parse_vk(&v))
             .unwrap_or(Some(DEFAULT_MENU_VK));
@@ -567,6 +627,9 @@ impl Settings {
             steering_sensitivity,
             steering_deadzone_deg,
             steering_lock_deg,
+            steering_invert,
+            steering_expo,
+            plane,
             menu_vk,
             keyboard_menu,
             controller_menu,
@@ -1430,6 +1493,20 @@ pub fn parse_smoothing_ms(raw: Option<&str>) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn plane_opt_in_and_axis_settings_round_trip_without_changing_car_controls() {
+        let ini = "steering = true\nsteering_sensitivity = 2.30\n";
+        let mut settings = Settings::parse_with_env(ini, |_| None);
+        assert!(!settings.plane.enabled);
+        settings.plane.enabled = true;
+        settings.plane.pitch_lock_deg = 33.0;
+        settings.plane.invert_pitch = true;
+        let saved = settings.render_ini(ini, |_| None);
+        let restored = Settings::parse_with_env(&saved, |_| None);
+        assert_eq!(restored, settings);
+        assert_eq!(restored.steering_sensitivity, 2.30);
+    }
 
     #[test]
     fn keyboard_menu_switch_keeps_the_custom_hotkey() {

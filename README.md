@@ -52,7 +52,7 @@ Settings and remap rules below describe the Windows builds. See the PengVIn READ
 - **Update notice:** once per session GyroAim asks GitHub for the latest release. If a newer one is out, a notice pops up at the top of the game for a few seconds and the overlay header shows it; press `U` / `Y` in the overlay to open the download page. Turn it off with `check_updates = false`.
 - **Advanced DualSense / DS4 features (ported from `joisful/vodka-dualsense`):**
   - **Touchpad-touch gating / ratcheting (`touch_gate`):** Only turn the camera while at least one finger touches the DualSense or DualShock 4 touchpad — lift your thumb to reposition cleanly
-  - **Gravity-based gyro steering (`steering`):** Pitch-invariant tilt steering with configurable sensitivity, deadzone, and lock angle. It auto-recenters on vehicle entry and on a quick **two-finger touchpad tap**, and pauses gyro aiming while steering is live.
+  - **Gyro steering (`steering`):** Turn the controller like a wheel, with configurable sensitivity, deadzone, and lock angle. The gyro and gravity track the neutral grip so pointing the controller up or down does not reverse steering. It auto-recenters on vehicle entry and on a quick **two-finger touchpad tap**, and pauses gyro aiming while steering is live.
 
 - **Steam Controller & extra-button remapping (experimental, new in v0.3.0):**
   - Maps inputs XInput can't carry (2026 Steam Controller grips and trackpads, plus extra buttons on other non-Sony SDL3 gyro pads) to Xbox buttons, keyboard keys or mouse buttons
@@ -75,7 +75,9 @@ Settings and remap rules below describe the Windows builds. See the PengVIn READ
 3. Keep `GyroAim.ini` and `GyroRemap.ini` in `mods\`. Open **Pause → VISE Plugins → gVIro Aim → Steering** and enable **Gyro Steering**. Under **Other**, **Keyboard Menu Shortcut** and **Controller Menu Shortcut** independently control access to the standalone overlay.
 4. Connect your DualSense, take the driver's seat of a car, and tilt the controller. Check `mods\GyroAim.log` for `steering_output="VISE"` and the controller connection.
 
-VISE applies the tilt to the car's steering axis on the game script tick. Throttle and brake use their usual controls. Steering returns to the stick when the controller is centered or disconnects. The VISE build uses HID and SDL3 for controller input and leaves XInput-only remapping to the standalone build.
+The **Steering** tab holds car sensitivity, deadzone, lock angle, inversion, and response curve. VISE applies the tilt to the car's steering axis on the game script tick. Throttle and brake use their usual controls. Steering returns to the stick when the controller is centered or disconnects. The VISE build uses HID and SDL3 for controller input and leaves XInput-only remapping to the standalone build.
+
+Enable **Plane → Gyro Flight** on Vodka Continued Native to fly a fixed-wing plane from the pilot seat. Turn the controller like a yoke to bank, or raise and lower its trigger edge to pitch the nose. The initial grip is the neutral position. A quick two-finger touchpad tap sets a new neutral position. The **Plane** tab has separate roll and pitch sensitivity, full-input angles and inversion, plus a shared deadzone. Moving the left stick takes priority on that axis. Throttle, rudder and landing gear use the usual controls.
 
 The **Aiming** tab holds camera settings. Select **Remapping → Choose a Button or Combo** or **Other → Button Remapping** to open the picker over Pause. Use **Detect a two-button combo** or **Detect a single button**, or open **Browse buttons and combos** to choose manually. Pick when the binding applies. Use **Detect a keyboard key** and confirm the detected key to save, or open **Browse keyboard keys** to choose manually. **Unbound** removes the binding for the selected context directly. Press **Esc** or the controller's back button to go back. Use **Page Up / Page Down** to jump through the lists with a keyboard. Detection times out after ten seconds. Press **Esc** or click **Cancel capture** to stop it early.
 
@@ -114,6 +116,13 @@ Environment variables `LARP_DS_GYRO_*` override values from `GyroAim.ini` when s
 | `steering_sensitivity` | `LARP_DS_GYRO_STEERING_SENS` | `1.0` | Steering sensitivity multiplier (`0.2`–`5.0`) |
 | `steering_deadzone_deg` | `LARP_DS_GYRO_STEERING_DEADZONE` | `1.5` | Steering tilt deadzone in degrees (`0.0`–`15.0`) |
 | `steering_lock_deg` | `LARP_DS_GYRO_STEERING_LOCK` | `45.0` | Tilt angle in degrees for full steering lock (`10.0`–`90.0`) |
+| `steering_invert` | `LARP_DS_GYRO_STEERING_INVERT` | `false` | Reverse left and right for car steering |
+| `steering_expo` | `LARP_DS_GYRO_STEERING_EXPO` | `0.0` | Blend from a linear response to a softer center (`0.0`–`1.0`) |
+| `plane` | `LARP_DS_GYRO_PLANE` | `false` | Enable fixed-wing gyro controls in the VISE build |
+| `plane_roll_sensitivity` / `plane_pitch_sensitivity` | `LARP_DS_GYRO_PLANE_ROLL_SENS` / `LARP_DS_GYRO_PLANE_PITCH_SENS` | `1.0` / `1.0` | Flight axis gain (`0.2`–`5.0`) |
+| `plane_deadzone_deg` | `LARP_DS_GYRO_PLANE_DEADZONE` | `2.0` | Flight deadzone for both axes (`0.0`–`15.0`) |
+| `plane_roll_lock_deg` / `plane_pitch_lock_deg` | `LARP_DS_GYRO_PLANE_ROLL_LOCK` / `LARP_DS_GYRO_PLANE_PITCH_LOCK` | `35.0` / `25.0` | Tilt in degrees for full axis input (`10.0`–`90.0`) |
+| `plane_invert_roll` / `plane_invert_pitch` | `LARP_DS_GYRO_PLANE_INVERT_ROLL` / `LARP_DS_GYRO_PLANE_INVERT_PITCH` | `false` / `false` | Reverse either flight axis |
 
 ## Remapping (`GyroRemap.ini`)
 

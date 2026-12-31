@@ -101,20 +101,32 @@ type Row = (&'static CStr, Value);
 type Tab = (&'static CStr, &'static CStr, &'static [Row]);
 
 macro_rules! switch {
-    ($field:ident) => { Value::Bool(|s| s.$field, |s, value| s.$field = value) };
+    ($($field:ident).+) => { Value::Bool(|s| s.$($field).+, |s, value| s.$($field).+ = value) };
 }
 macro_rules! slider {
-    ($field:ident, $min:literal, $max:literal, $step:literal) => {
-        Value::Float(|s| s.$field, |s, value| s.$field = value, $min, $max, $step)
+    ($($field:ident).+, $min:literal, $max:literal, $step:literal) => {
+        Value::Float(|s| s.$($field).+, |s, value| s.$($field).+ = value, $min, $max, $step)
     };
 }
 
 static TABS: &[Tab] = &[
-    (c"Steering", c"Tilt Steering", &[
+    (c"Steering", c"Car Steering", &[
         (c"Gyro Steering", switch!(steering)),
         (c"Steering Sensitivity", slider!(steering_sensitivity, 0.2, 5.0, 0.1)),
         (c"Steering Deadzone (degrees)", slider!(steering_deadzone_deg, 0.0, 15.0, 0.5)),
         (c"Steering Lock (degrees)", slider!(steering_lock_deg, 10.0, 90.0, 1.0)),
+        (c"Invert Steering", switch!(steering_invert)),
+        (c"Steering Response Curve", slider!(steering_expo, 0.0, 1.0, 0.05)),
+    ]),
+    (c"Plane", c"Gyro Flight Controls", &[
+        (c"Gyro Flight", switch!(plane.enabled)),
+        (c"Roll Sensitivity", slider!(plane.roll_sensitivity, 0.2, 5.0, 0.1)),
+        (c"Pitch Sensitivity", slider!(plane.pitch_sensitivity, 0.2, 5.0, 0.1)),
+        (c"Flight Deadzone (degrees)", slider!(plane.deadzone_deg, 0.0, 15.0, 0.5)),
+        (c"Full Roll Input (degrees)", slider!(plane.roll_lock_deg, 10.0, 90.0, 1.0)),
+        (c"Full Pitch Input (degrees)", slider!(plane.pitch_lock_deg, 10.0, 90.0, 1.0)),
+        (c"Invert Roll", switch!(plane.invert_roll)),
+        (c"Invert Pitch", switch!(plane.invert_pitch)),
     ]),
     (c"Aiming", c"Camera", &[
         (c"Gyro Aiming", switch!(enabled)),
@@ -125,7 +137,7 @@ static TABS: &[Tab] = &[
         (c"Invert Horizontal", Value::Bool(|s| s.gain_x.is_sign_negative(), |s, b| s.gain_x = s.gain_x.abs() * if b { -1.0 } else { 1.0 })),
         (c"Invert Vertical", Value::Bool(|s| s.gain_y.is_sign_negative(), |s, b| s.gain_y = s.gain_y.abs() * if b { -1.0 } else { 1.0 })),
         (c"Activation", Value::List(|s| s.activation as i32, |s, v| s.activation = ActivationMode::L2Hold.cycle(v), &[c"Hold L2", c"Weapon Held", c"L2 or Weapon", c"Always On"])),
-        (c"Driving Gyro", Value::List(|s| s.driving as i32, |s, v| s.driving = DrivingMode::R3Toggle.cycle(v), &[c"R3 Toggle", c"L2 Hold", c"Off"])),
+        (c"Camera Gyro in Vehicles", Value::List(|s| s.driving as i32, |s, v| s.driving = DrivingMode::R3Toggle.cycle(v), &[c"R3 Toggle", c"L2 Hold", c"Off"])),
         (c"Gyro Space", Value::List(|s| s.space as i32, |s, v| s.space = GyroSpace::Player.cycle(v), &[c"Player Space", c"World Space", c"Local Pad"])),
         (c"Smoothing (ms)", slider!(smoothing_ms, 0.0, 50.0, 2.0)),
         (c"Stabilization (deg/s)", slider!(tightening_dps, 0.0, 20.0, 0.5)),
@@ -353,6 +365,8 @@ impl Page {
                                 desc.help = c"Enable the configured menu key (F4 by default), including its Shift reload shortcut.".as_ptr();
                             } else if *label == c"Controller Menu Shortcut" {
                                 desc.help = c"Enable R1 / RB + D-pad Down for the standalone menu. Turn this off to use that combo for gameplay.".as_ptr();
+                            } else if *label == c"Gyro Flight" {
+                                desc.help = c"Control plane roll and pitch by tilting the controller from the pilot seat.".as_ptr();
                             }
                         }
                         Value::Float(get, _, min, max, step) => {
@@ -360,6 +374,9 @@ impl Page {
                             desc.float_value = get(current);
                             desc.float_default = get(defaults);
                             (desc.float_min, desc.float_max, desc.float_step) = (*min, *max, *step);
+                            if *label == c"Steering Response Curve" {
+                                desc.help = c"Higher values soften small movements around the steering center.".as_ptr();
+                            }
                         }
                         Value::List(get, _, _) => {
                             desc.kind = 3;
