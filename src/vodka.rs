@@ -45,6 +45,9 @@ fn settings_dir(module: HMODULE, vise: bool) -> Option<PathBuf> {
 
 fn init(module_raw: usize, vise: bool) {
     let dir = settings_dir(module_raw as HMODULE, vise).unwrap_or_else(|| PathBuf::from("."));
+    if vise {
+        crate::steering_capture::set_directory(dir.join("GyroAim-captures"));
+    }
     if let Ok(file) = std::fs::File::create(dir.join(format!("{NAME}.log"))) {
         let _ = tracing_subscriber::fmt()
             .with_writer(Mutex::new(file))

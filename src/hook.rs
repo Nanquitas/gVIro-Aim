@@ -16,6 +16,7 @@ use windows_sys::Win32::System::Memory::{
 use windows_sys::w;
 
 use crate::{game, hid, sdl, steering};
+use crate::steering_capture::{self, Event};
 
 const LOOK_PULL_RVA: usize = 0x00e4_e3d0;
 const LOOK_PULL_PROLOGUE: [u8; 8] = [0x41, 0x57, 0x41, 0x56, 0x56, 0x57, 0x55, 0x53];
@@ -290,9 +291,23 @@ unsafe extern "system" fn normalize_stick_detour(
         {
             tracing::info!(manual, "GyroAim Native car stick has manual priority");
         }
-        if filtered != 0.0 {
+        let output = if filtered != 0.0 {
             let output = car_axis(manual, filtered, softening);
             unsafe { output_x.write_unaligned(output) };
+            output
+        } else {
+            manual
+        };
+        if steering_capture::recording() {
+            steering_capture::record(now, Event::Axis {
+                raw_stick_x: x,
+                manual,
+                gyro: sample,
+                softening: high,
+                output,
+                filtered_gyro: filtered,
+                low_speed_weight: low,
+            });
         }
     }
 }

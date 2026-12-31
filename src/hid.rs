@@ -29,6 +29,7 @@ use crate::config;
 use crate::input;
 use crate::gyro::{self, ImuCalibration, Motion, Sony, Tracker};
 use crate::steering;
+use crate::steering_capture::{self, Event, Sensor};
 use crate::touchpad;
 
 const SCAN_INTERVAL: Duration = Duration::from_secs(2);
@@ -181,6 +182,7 @@ fn read_loop(
     let mut last_rev = config::revision();
     let mut last_full_retry = Instant::now();
     let mut logged_short = false;
+    let mut report_number = 0u64;
     let mut buf = vec![0u8; input_len];
     let event = unsafe { CreateEventW(std::ptr::null(), 1, 0, std::ptr::null()) };
     if !event.is_null() {
@@ -227,7 +229,8 @@ fn read_loop(
                     let _ = feature(handle, kind.full_reports_feature(), &mut feat);
                 }
             }
-            if let Some(ParsedButtons { l2, r3, menu, remap }) = parse_buttons(kind, report, bluetooth) {
+            if let Some(ParsedButtons { l2, r3, menu, remap, left_stick, triggers }) = parse_buttons(kind, report, bluetooth) {
+                report_number += 1;
                 input::publish_buttons(input::Source::Hid, id, menu, remap, layout);
                 let rev = config::revision();
                 if rev != last_rev {
@@ -238,17 +241,30 @@ fn read_loop(
                 }
                 let now = Instant::now();
                 let (touch, clicked) = touchpad::parse_report(kind, report, bluetooth);
-                let (motion, imu) = tracker.sample_sony_full(
+                let touched = touch.any_touch();
+                let (motion, imu) = tracker.sample_sony_report(
                     kind,
                     report,
                     bluetooth,
                     l2,
                     r3,
-                    touch.any_touch(),
+                    touched,
                     now,
                 );
-                if let Some((cal_gyro, accel_g, dt_s)) = imu {
-                    tilt.update(id, cal_gyro, accel_g, dt_s, &touch, clicked, now);
+                if let Some(imu) = imu {
+                    tilt.update(id, imu.gyro_dps, imu.accel_g, imu.dt_s, &touch, clicked, now);
+                }
+                if steering_capture::recording() && steering::is_active(steering::VehicleMode::Car) {
+                    steering_capture::record(now, Event::Sensor(Sensor {
+                        pad: id,
+                        report: report_number,
+                        imu,
+                        left_stick,
+                        triggers,
+                        touched,
+                        touchpad_clicked: clicked,
+                        steering: tilt.observation(),
+                    }));
                 }
                 let mut pads = PADS.lock().unwrap_or_else(PoisonError::into_inner);
                 if let Some(pad) = pads.iter_mut().find(|p| p.id == id) {
@@ -272,16 +288,17 @@ struct ParsedButtons {
     /// Menu navigation buttons (see [`input`]).
     menu: u32,
     remap: u32,
+    left_stick: [u8; 2],
+    triggers: [u8; 2],
 }
 
 fn parse_buttons(pad: Sony, report: &[u8], bluetooth: bool) -> Option<ParsedButtons> {
     let report_id = *report.first()?;
-    let (triggers, buttons) = match (pad, report_id, bluetooth) {
-        (Sony::DualSense, 0x01, false) => (5, 8),
-        (Sony::DualSense, 0x31, true) => (6, 9),
-        (Sony::DualSense, 0x01, true) => (8, 5),
-        (Sony::DualShock4, 0x01, _) => (8, 5),
-        (Sony::DualShock4, 0x11, _) => (10, 7),
+    let (stick, triggers, buttons) = match (pad, report_id, bluetooth) {
+        (Sony::DualSense, 0x01, false) => (1, 5, 8),
+        (Sony::DualSense, 0x31, true) => (2, 6, 9),
+        (Sony::DualSense, 0x01, true) | (Sony::DualShock4, 0x01, _) => (1, 8, 5),
+        (Sony::DualShock4, 0x11, _) => (3, 10, 7),
         _ => return None,
     };
     if report.len() <= triggers || report.len() <= buttons + 1 {
@@ -295,7 +312,9 @@ fn parse_buttons(pad: Sony, report: &[u8], bluetooth: bool) -> Option<ParsedButt
     let system = report.get(buttons + 2).copied().unwrap_or(0);
     let full_dualsense = pad == Sony::DualSense && (!bluetooth || report_id == 0x31);
     let remap = crate::remap::bindings::sony_buttons(face, shoulder, system, full_dualsense);
-    Some(ParsedButtons { l2, r3, menu, remap })
+    let left_stick = [report[stick], report[stick + 1]];
+    let triggers = [report[triggers], report.get(triggers + 1).copied().unwrap_or(0)];
+    Some(ParsedButtons { l2, r3, menu, remap, left_stick, triggers })
 }
 
 fn feature(handle: HANDLE, id: u8, buffer: &mut [u8]) -> bool {

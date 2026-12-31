@@ -148,8 +148,40 @@ struct WheelRoll {
     center_s: f32,
     large_center_s: f32,
     previous_center: Option<f32>,
+    correction: Correction,
     auto_wheel: f32,
     side_sign: f32,
+}
+
+#[derive(Clone, Copy, Default)]
+#[cfg_attr(pengvin, allow(dead_code))]
+pub(crate) enum Correction {
+    #[default]
+    NoReference,
+    DuplicateSample,
+    FlatGrip,
+    NoLateralReference,
+    UnreliableGravity,
+    GripMoving,
+    Settling,
+    OutsideNeutralRange,
+    Disagreement(f32),
+    Applied { target_deg: f32, step_deg: f32 },
+}
+
+#[cfg(not(pengvin))]
+#[derive(Clone, Copy)]
+pub(crate) struct SteeringObservation {
+    pub pose_valid: bool,
+    pub up: Option<[f32; 3]>,
+    pub angle_deg: f32,
+    pub steady_s: f32,
+    pub correction: Correction,
+    pub recenter_count: u32,
+    pub clutched: bool,
+    pub input_before_smoothing: f32,
+    pub smoothed_input: f32,
+    pub wheel_weight: f32,
 }
 
 impl WheelRoll {
@@ -162,6 +194,7 @@ impl WheelRoll {
             center_s: 0.0,
             large_center_s: 0.0,
             previous_center: None,
+            correction: Correction::NoReference,
             auto_wheel: up.and_then(wheel_weight).unwrap_or(1.0),
             // On Sony pads, the button face is up in the usual flat grip
             // when the measured up vector has a negative Z component.
@@ -207,6 +240,7 @@ impl WheelRoll {
             self.center_s = 0.0;
             self.large_center_s = 0.0;
             self.previous_center = None;
+            self.correction = Correction::FlatGrip;
             return;
         };
         let steady_grip = gravity_reliable && dot(gyro_dps, gyro_dps) <= 36.0;
@@ -234,12 +268,15 @@ impl WheelRoll {
         }
 
         if !steady_grip {
+            self.correction = if gravity_reliable { Correction::GripMoving } else { Correction::UnreliableGravity };
             return;
         }
         if self.steady_s < 0.16 {
+            self.correction = Correction::Settling;
             return;
         }
         let Some(target) = self.gravity_target(measured, up) else {
+            self.correction = Correction::OutsideNeutralRange;
             return;
         };
         self.correct_toward(target, dt_s, 0.35, 30.0);
@@ -260,6 +297,7 @@ impl WheelRoll {
             self.center_s = 0.0;
             self.large_center_s = 0.0;
             self.previous_center = None;
+            self.correction = Correction::NoLateralReference;
             return;
         };
         let target = (neutral.clamp(-1.0, 1.0).asin() - up[0].asin()).to_degrees();
@@ -274,8 +312,16 @@ impl WheelRoll {
             && target.abs() <= 7.0 && (target - self.angle_deg).abs() <= 40.0;
         if let Some(target) = self.ready_center(near_center.then_some(target), dt_s) {
             self.correct_toward(target, dt_s, 0.15, 85.0);
-        } else if steady_grip && self.steady_s >= 0.16 && (target - self.angle_deg).abs() <= 12.0 {
+        } else if !gravity_reliable {
+            self.correction = Correction::UnreliableGravity;
+        } else if !steady_grip {
+            self.correction = Correction::GripMoving;
+        } else if self.steady_s < 0.16 {
+            self.correction = Correction::Settling;
+        } else if (target - self.angle_deg).abs() <= 12.0 {
             self.correct_toward(target, dt_s, 0.35, 30.0);
+        } else {
+            self.correction = Correction::OutsideNeutralRange;
         }
     }
 
@@ -301,7 +347,7 @@ impl WheelRoll {
         // The observable grip is close to the calibrated neutral. Recover
         // even at lock, using the signed steering offset instead of wrapping
         // the angle onto the other side of a full turn.
-        self.apply_correction(error, dt_s, 0.22, 100.0);
+        self.apply_correction(target, error, dt_s, 0.22, 100.0);
         true
     }
 
@@ -317,14 +363,17 @@ impl WheelRoll {
         let error = signed_angle(target - self.angle_deg);
         // An inverted or folded-over grip can have an ambiguous horizon.
         if error.abs() < 90.0 {
-            self.apply_correction(error, dt_s, time_constant, max_rate);
+            self.apply_correction(target, error, dt_s, time_constant, max_rate);
+        } else {
+            self.correction = Correction::Disagreement(target);
         }
     }
 
-    fn apply_correction(&mut self, error: f32, dt_s: f32, time_constant: f32, max_rate: f32) {
+    fn apply_correction(&mut self, target: f32, error: f32, dt_s: f32, time_constant: f32, max_rate: f32) {
         let correction = error * (1.0 - (-dt_s / time_constant).exp());
         let step_deg = correction.clamp(-max_rate * dt_s, max_rate * dt_s);
         self.angle_deg += step_deg;
+        self.correction = Correction::Applied { target_deg: target, step_deg };
     }
 
     fn projected_bank(&self, measured: GravityReference, up: [f32; 3]) -> Option<f32> {
@@ -594,11 +643,13 @@ impl Tilt {
             return steady;
         };
         if dt_s == 0.0 {
+            self.wheel.correction = Correction::DuplicateSample;
             return true; // Duplicate sensor timestamp.
         }
         if !(0.0..=0.1).contains(&dt_s) || !gyro_dps.iter().all(|v| v.is_finite()) {
             self.up = None;
             self.neutral_right = None;
+            self.wheel.correction = Correction::NoReference;
             return false;
         }
 
@@ -645,6 +696,22 @@ impl Tilt {
         }
         true
     }
+
+    #[cfg(not(pengvin))]
+    pub(crate) fn observation(&self) -> SteeringObservation {
+        SteeringObservation {
+            pose_valid: self.pose_valid,
+            up: self.up,
+            angle_deg: self.wheel.angle_deg,
+            steady_s: self.wheel.steady_s,
+            correction: self.wheel.correction,
+            recenter_count: self.recenter_count,
+            clutched: self.was_clutched,
+            input_before_smoothing: self.car_input(),
+            smoothed_input: self.smoothed_car,
+            wheel_weight: self.wheel.wheel_share(self.mode),
+        }
+    }
 }
 
 fn invert(value: f32, inverted: bool) -> f32 {
@@ -669,6 +736,10 @@ fn rotate_step(vector: [f32; 3], step: [f32; 3]) -> [f32; 3] {
     let second = cross(step, first);
     std::array::from_fn(|i| vector[i] + first[i] + 0.5 * second[i])
 }
+
+#[cfg(all(test, not(pengvin)))]
+#[path = "steering_replay.rs"]
+mod replay;
 
 #[cfg(test)]
 mod tests {

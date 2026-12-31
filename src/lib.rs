@@ -30,6 +30,8 @@ pub mod menu;
 #[cfg(not(pengvin))]
 pub mod sdl;
 #[cfg(not(pengvin))]
+mod steering_capture;
+#[cfg(not(pengvin))]
 mod vise;
 #[cfg(not(pengvin))]
 pub mod vodka;

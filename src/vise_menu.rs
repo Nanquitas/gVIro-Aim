@@ -12,6 +12,7 @@ use windows_sys::core::w;
 
 use crate::config::{self, ActivationMode, DrivingMode, GyroSpace, Settings, SteeringMode, SteeringProfile, TouchGate};
 use crate::menu;
+use crate::steering_capture;
 
 use super::{Handle, Host, OK, View};
 
@@ -96,6 +97,8 @@ enum Value {
     Float(fn(Settings) -> f32, fn(&mut Settings, f32), f32, f32, f32),
     List(fn(Settings) -> i32, fn(&mut Settings, i32), &'static [&'static CStr]),
     RestoreSteeringProfile,
+    RecordSteering,
+    SaveSteeringCapture,
     OpenRemapping,
 }
 
@@ -151,6 +154,8 @@ static TABS: &[Tab] = &[
             0.0, 80.0, 5.0,
         )),
         (c"Steering Touchpad Gate", touch_gate!(steering_touch_gate)),
+        (c"Record Steering Inputs", Value::RecordSteering),
+        (c"Save Steering Capture", Value::SaveSteeringCapture),
     ]),
     (c"Plane", c"Gyro Flight Controls", &[
         (c"Gyro Flight", switch!(plane.enabled)),
@@ -208,6 +213,8 @@ fn row_help(label: &CStr) -> &'static CStr {
         b"Steering Smoothing (ms)" => c"Time in milliseconds used to smooth gyro steering. Higher values reduce jitters and add lag. Zero disables smoothing. Try 20 ms.",
         b"High-Speed Center Softening (%)" => c"Reduces small gyro corrections by up to this percentage. It starts at 25 km/h, reaches the setting at 100 km/h and stays there at any higher speed. Try 25%.",
         b"Touchpad Gate" => c"Off ignores touch. Enable on Touch uses gyro while your finger rests on the pad. Pause on Touch temporarily releases gyro while you touch it.",
+        b"Record Steering Inputs" => c"Keep up to the last 10 minutes of controller motion and steering data while driving a car. Turn this off to pause and keep the data in memory.",
+        b"Save Steering Capture" => c"Stop recording and export the buffer as CSV in mods/GyroAim-captures. Use this after a steering issue and before closing the game.",
         b"Gyro Flight" => c"Tilt the controller to roll and pitch from the pilot seat of a fixed-wing plane. Your grip on entry sets the neutral position.",
         b"Roll Sensitivity" => c"Higher values make the wings bank more for the same sideways tilt.",
         b"Pitch Sensitivity" => c"Higher values move the nose more when you raise or lower the trigger edge.",
@@ -270,6 +277,7 @@ pub(super) fn shutdown() {
     // VISE releases its tables on shutdown. Stop the window timer from calling into them.
     *PAGE.lock().unwrap_or_else(|e| e.into_inner()) = None;
 
+    steering_capture::set_recording(false);
     menu::close_binding_picker();
 }
 
@@ -383,6 +391,8 @@ pub(crate) fn poll() {
     let mut after = before;
     let mut go_to_remap = false;
     let mut restore_profile = false;
+    let mut recording = None;
+    let mut save_capture = false;
     for (row, value) in &page.rows {
         let Some((integer, float)) = read_row(api, *row) else { continue };
         match value {
@@ -390,6 +400,8 @@ pub(crate) fn poll() {
             Value::Float(_, set, min, max, _) if float.is_finite() => set(&mut after, float.clamp(*min, *max)),
             Value::List(_, set, options) if (0..options.len() as i32).contains(&integer) => set(&mut after, integer),
             Value::RestoreSteeringProfile => restore_profile = true,
+            Value::RecordSteering if open != 0 => recording = Some(integer != 0),
+            Value::SaveSteeringCapture if open != 0 => save_capture = true,
             Value::OpenRemapping => go_to_remap = true,
             _ => {}
         }
@@ -418,7 +430,23 @@ pub(crate) fn poll() {
         }
         tracing::info!("GyroAim applied changes from the native Settings page");
     }
-
+    if let Some(enabled) = recording {
+        if steering_capture::set_recording(enabled) {
+            if enabled {
+                tracing::info!("GyroAim started steering capture");
+            }
+        } else {
+            menu::hint("Wait for the current capture to finish saving");
+        }
+    }
+    if save_capture && let Err(message) = steering_capture::save() {
+        menu::hint(message);
+    }
+    if recording.is_some() || save_capture {
+        if let Some(page) = PAGE.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
+            page.sync_recorder();
+        }
+    }
 }
 
 fn read_row(api: GameUi, row: Id) -> Option<(i32, f32)> {
@@ -472,7 +500,10 @@ impl Page {
                             desc.options = options.as_ptr();
                             desc.option_count = options.len() as u32;
                         }
-                        Value::OpenRemapping | Value::RestoreSteeringProfile => {
+                        Value::RecordSteering => {
+                            desc.int_value = steering_capture::recording().into();
+                        }
+                        Value::OpenRemapping | Value::RestoreSteeringProfile | Value::SaveSteeringCapture => {
                             desc.kind = 4;
                         }
                     }
@@ -493,6 +524,17 @@ impl Page {
                 Value::List(get, _, _) => { self.api.set_int.map(|set| set(self.api.ctx, *row, get(settings))); }
                 Value::Float(get, _, _, _, _) => { self.api.set_float.map(|set| set(self.api.ctx, *row, get(settings))); }
                 _ => {}
+            }
+        }
+        self.sync_recorder();
+    }
+
+    fn sync_recorder(&self) {
+        if let Some(set) = self.api.set_int {
+            for &(row, value) in &self.rows {
+                if matches!(value, Value::RecordSteering) {
+                    set(self.api.ctx, row, steering_capture::recording().into());
+                }
             }
         }
     }

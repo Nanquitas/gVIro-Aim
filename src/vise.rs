@@ -8,6 +8,7 @@ use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicU8, Ordering};
 use std::time::Instant;
 
 use crate::{config, game, gyro, hook, menu, steering, vodka};
+use crate::steering_capture::{self, Event};
 use crate::steering::VehicleMode;
 
 #[path = "vise_menu.rs"]
@@ -21,6 +22,7 @@ const VEHICLE_IN_USE: u64 = 0xE5D1_5782_9F6B_52FE;
 const PED_IN_SEAT: u64 = 0x8F49_AC99_44BF_22DD;
 const ENTITY_MODEL: u64 = 0x6DEF_2C9A_2589_560C;
 const ENTITY_SPEED: u64 = 0x5ACC_207E_0494_5AEF;
+const VEHICLE_STEERING_ANGLE: u64 = 0x44C7_D18B_3358_FD04;
 const IS_CAR: u64 = 0x5385_2E42_645E_00E9;
 const IS_PLANE: u64 = 0x5350_7852_9427_C5E3;
 const PHONE_ACTIVE: u64 = 0x7030_AF24_5D52_AA90;
@@ -209,6 +211,7 @@ fn tick() {
     }
     let phone_open = driving && host.call(PHONE_ACTIVE, player, 1).is_some_and(|ret| ret[0] & 0xFF != 0);
     let soften = settings.steering_tuning().speed_softening;
+    let capturing = steering_capture::recording();
     let car = vehicle.filter(|(_, mode)| *mode == VehicleMode::Car).map(|(car, _)| car);
     let speed = car.filter(|_| !phone_open)
         .and_then(|car| host.call(ENTITY_SPEED, car, 1))
@@ -216,6 +219,16 @@ fn tick() {
         .filter(|value| value.is_finite() && *value >= 0.0);
     hook::update_steering_speed(speed, soften);
     steering::update_vehicle(mode, phone_open, now);
+    if capturing && !phone_open && let Some(car) = car {
+        let angle = host.call(VEHICLE_STEERING_ANGLE, car, 1)
+            .map(|ret| f32::from_bits(ret[0] as u32))
+            .filter(|angle| angle.is_finite());
+        steering_capture::record(now, Event::Vehicle {
+            speed_mps: speed,
+            steering_deg: angle,
+            active: steering::is_active(VehicleMode::Car),
+        });
+    }
 }
 
 fn driver_vehicle(host: &Host, player: [u64; 2], car_enabled: bool, plane_enabled: bool) -> Option<([u64; 2], VehicleMode)> {
