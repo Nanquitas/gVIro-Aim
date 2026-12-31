@@ -26,13 +26,13 @@ use std::time::{Duration, Instant};
 use windows_sys::Win32::Foundation::{COLORREF, HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows_sys::Win32::Graphics::Gdi::{
     BeginPaint, BitBlt, ClientToScreen, CreateCompatibleBitmap, CreateCompatibleDC, CreateFontW,
-    CreateSolidBrush, DT_END_ELLIPSIS, DT_LEFT, DT_RIGHT, DT_SINGLELINE, DT_VCENTER, DeleteDC,
+    CreateSolidBrush, DT_CENTER, DT_END_ELLIPSIS, DT_LEFT, DT_RIGHT, DT_SINGLELINE, DT_VCENTER, DT_WORDBREAK, DeleteDC,
     DeleteObject, DrawTextW, EndPaint, FillRect, FrameRect, HDC, InvalidateRect, PAINTSTRUCT,
     SRCCOPY, SelectObject, SetBkMode, SetTextColor, TRANSPARENT,
 };
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
-    GetAsyncKeyState, VK_DOWN, VK_ESCAPE, VK_LEFT, VK_NEXT, VK_PRIOR, VK_RETURN, VK_RIGHT, VK_SHIFT, VK_SPACE, VK_UP,
+    GetAsyncKeyState, VK_DOWN, VK_ESCAPE, VK_LEFT, VK_NEXT, VK_PRIOR, VK_RETURN, VK_RIGHT, VK_SHIFT, VK_SPACE, VK_TAB, VK_UP,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     CallNextHookEx, CreateWindowExW, DefWindowProcW, DispatchMessageW, GetClientRect,
@@ -77,9 +77,11 @@ const WM_APP_CLOSE_PICKER: u32 = WM_APP + 4;
 const WM_APP_BINDING_KEY: u32 = WM_APP + 5;
 
 // Layout at 1080p; scaled with the game's height.
-const WIN_W: i32 = 480;
+const WIN_W: i32 = 640;
 const HEADER_H: i32 = 46;
 const STATUS_H: i32 = 26;
+const TABS_H: i32 = 30;
+const HELP_H: i32 = 56;
 const ROW_H: i32 = 27;
 const FOOTER_H: i32 = 50;
 const VALUE_W: i32 = 170;
@@ -111,7 +113,6 @@ pub(crate) fn binding_picker_open() -> bool {
 }
 
 /// Called from VISE's settings poll, on this overlay's window thread.
-#[cfg(feature = "vise")]
 pub(crate) fn open_binding_picker() -> bool {
     set_open(true);
     if !panel::open_binding_picker() {
@@ -137,7 +138,6 @@ pub fn notify(text: String) {
     show_notice(Notice { text, update: true });
 }
 
-#[cfg(feature = "vise")]
 pub(super) fn hint(text: &str) {
     show_notice(Notice { text: text.into(), update: false });
 }
@@ -188,6 +188,12 @@ impl Mode {
             Mode::Picker(count) => count.min(ITEM_COUNT),
             _ => ITEM_COUNT,
         }
+    }
+
+    fn list_top(self) -> i32 { HEADER_H + STATUS_H + if self == Mode::Menu { TABS_H } else { 0 } }
+
+    fn footer_top(self) -> i32 {
+        self.list_top() + self.visible_rows() as i32 * ROW_H + if self == Mode::Menu { HELP_H } else { 0 }
     }
 }
 
@@ -369,6 +375,9 @@ fn tick() {
         }
     } else if combo && pressed & input::MENU_COMBO != 0 {
         set_open(!is_open());
+    } else if is_open() && !quiet && !combo && !panel::in_pages() && pressed & (input::LB | input::RB) != 0 {
+        panel::cycle_tab(if pressed & input::LB != 0 { -1 } else { 1 });
+        repaint();
     } else if is_open() && !quiet && buttons & input::RB == 0 {
         let nav = pressed | repeated;
         if binding_picker_open() && nav != 0 {
@@ -475,7 +484,7 @@ fn apply_mode(mode: Mode, game: Option<HWND>) {
             }
             _ => {
                 let w = s(mode.widths().0);
-                let h = s(HEADER_H + STATUS_H + mode.visible_rows() as i32 * ROW_H + FOOTER_H);
+                let h = s(mode.footer_top() + FOOTER_H);
                 (
                     w,
                     h,
@@ -532,7 +541,7 @@ fn update_kbd_hook(ui: &mut Ui) {
     }
 }
 
-const NAV_KEYS: [u16; 9] = [VK_UP, VK_DOWN, VK_LEFT, VK_RIGHT, VK_RETURN, VK_SPACE, VK_ESCAPE, b'R' as u16, b'U' as u16];
+const NAV_KEYS: [u16; 10] = [VK_UP, VK_DOWN, VK_LEFT, VK_RIGHT, VK_RETURN, VK_SPACE, VK_ESCAPE, VK_TAB, b'R' as u16, b'U' as u16];
 
 /// The navigation key held down right now, to tell a press from its auto-repeat.
 static HELD_KEY: AtomicU32 = AtomicU32::new(0);
@@ -597,6 +606,10 @@ fn on_key(vk: u16) {
         VK_DOWN => move_selection(1),
         VK_LEFT => act(Act::Left),
         VK_RIGHT => act(Act::Right),
+        VK_TAB => {
+            panel::cycle_tab(if key_down(u32::from(VK_SHIFT)) { -1 } else { 1 });
+            repaint();
+        }
         VK_RETURN | VK_SPACE => act(Act::Go),
         v if v == u16::from(b'R') => {
             if panel::in_pages() {
@@ -676,6 +689,15 @@ impl Painter {
         }
     }
 
+    unsafe fn paragraph(&self, s: &str, mut rc: RECT, color: COLORREF) {
+        if s.is_empty() { return; }
+        let wide = to_wide(s);
+        unsafe {
+            SetTextColor(self.hdc, color);
+            DrawTextW(self.hdc, wide.as_ptr(), wide.len() as i32, &mut rc, DT_LEFT | DT_WORDBREAK);
+        }
+    }
+
     unsafe fn font(&self, px: i32, weight: i32) -> *mut c_void {
         unsafe { CreateFontW(-self.s(px), 0, 0, 0, weight, 0, 0, 0, 0, 0, 0, 5, 0, w!("Segoe UI")) }
     }
@@ -723,9 +745,22 @@ unsafe fn paint_menu(p: &Painter, rc: RECT, mode: Mode) {
             DT_LEFT,
         );
 
+        if let Some(selected) = view.tab {
+            let count = panel::tab_count() as i32;
+            for index in 0..count {
+                let tab = RECT {
+                    left: rc.right * index / count, right: rc.right * (index + 1) / count,
+                    top: s(HEADER_H + STATUS_H), bottom: s(mode.list_top()),
+                };
+                let active = index as usize == selected;
+                p.fill(tab, if active { RGB_SEL } else { RGB_HEADER });
+                p.text(panel::tab_label(index as usize), tab, if active { RGB_ACCENT } else { RGB_DIM }, DT_CENTER);
+            }
+        }
+
         // Rows.
         SelectObject(p.hdc, body);
-        let list_top = s(HEADER_H + STATUS_H);
+        let list_top = s(mode.list_top());
         let value_w = if view.remap { REMAP_VALUE_W } else { VALUE_W };
         for (line, (i, item)) in view.rows.iter().enumerate().skip(view.top).take(mode.visible_rows()).enumerate() {
             let top = list_top + p.s(line as i32 * ROW_H);
@@ -740,6 +775,7 @@ unsafe fn paint_menu(p: &Painter, rc: RECT, mode: Mode) {
             }
             let color = match (item.kind, selected) {
                 (Kind::Danger, _) => RGB_WARN,
+                (Kind::Disabled, _) => RGB_DIM,
                 (_, true) => RGB_ACCENT,
                 _ => RGB_TEXT,
             };
@@ -753,7 +789,13 @@ unsafe fn paint_menu(p: &Painter, rc: RECT, mode: Mode) {
         }
 
         // Footer: keyboard and controller hints.
-        let footer_top = p.s(HEADER_H + STATUS_H + mode.visible_rows() as i32 * ROW_H);
+        let footer_top = p.s(mode.footer_top());
+        if view.tab.is_some() {
+            let help = RECT { top: footer_top - s(HELP_H), bottom: footer_top, ..rc };
+            SelectObject(p.hdc, small);
+            p.fill(help, RGB_ROW_ALT);
+            p.paragraph(view.help, RECT { left: s(PAD_X), top: help.top + s(6), right: rc.right - s(PAD_X), ..help }, RGB_DIM);
+        }
         p.fill(RECT { top: footer_top, ..rc }, RGB_HEADER);
         SelectObject(p.hdc, small);
         let key = config::format_vk(settings.menu_hotkey());
@@ -783,8 +825,8 @@ unsafe fn paint_menu(p: &Painter, rc: RECT, mode: Mode) {
             )
         } else {
             (
-                format!("Keys   ↑↓ select   ←→ change   Enter open   R reload   Esc / {key} close"),
-                "Pad    D-pad select / change   A change / open   B close   RB + ↓ toggle",
+                format!("Tab / Shift+Tab tabs   ↑↓ select   ←→ change   Enter open   Esc / {key} close"),
+                "LB / RB tabs   D-pad select / change   A open   B close   RB + ↓ toggle",
             )
         };
         p.text(&keys, line(0), RGB_DIM, DT_LEFT);
@@ -867,8 +909,13 @@ fn on_click(x: i32, y: i32) {
     }
     if binding_picker_open() { PICKER_KEYBOARD.store(true, Ordering::Release); }
     let s = |v: i32| (v as f32 * scale).round() as i32;
-    let list_top = s(HEADER_H + STATUS_H);
-    let list_bottom = s(HEADER_H + STATUS_H + mode.visible_rows() as i32 * ROW_H);
+    let list_top = s(mode.list_top());
+    let list_bottom = s(mode.list_top() + mode.visible_rows() as i32 * ROW_H);
+    if mode == Mode::Menu && y >= s(HEADER_H + STATUS_H) && y < list_top && x >= 0 && x < s(WIN_W) {
+        panel::choose_tab(x as usize * panel::tab_count() / s(WIN_W) as usize);
+        repaint();
+        return;
+    }
     if y < list_top || y >= list_bottom {
         return;
     }

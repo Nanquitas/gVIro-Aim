@@ -52,7 +52,6 @@ pub(super) struct Picker {
 }
 
 impl Picker {
-    #[cfg(any(test, feature = "vise"))]
     pub fn new(layout: Layout) -> Self {
         Self { layout, combos: bindings::choices(layout), stage: Stage::Source, combo_index: 0,
             source_action: 0, scope: 0, key_action: 0, key_index: 0, keys: bindings::key_labels(), capture: None, message: None }

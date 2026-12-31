@@ -56,8 +56,8 @@ Settings and remap rules below describe the Windows builds. See the PengVIn READ
   - Automatically pauses during frontend, pause/shop menus, modals, and the radial weapon wheel
 - **In-game live settings overlay (`F4` / **RB + D-pad down** / `Shift+F4`):**
   - Press **`F4`** (configurable via `menu_key`) or **RB + D-pad down** on a controller (R1 + D-pad down on PlayStation pads) to open the settings overlay. It is drawn over the game itself — no separate window, taskbar button or focus change, so fullscreen games are not minimised.
-  - Keyboard: `↑`/`↓` select, `←`/`→`/`Enter` change, `R` reload, `Esc`/`F4` close. Controller: D-pad select/change, `A` change, `B` close. Mouse click/scroll also work. While it is open these inputs are held back from the game. Every change applies immediately and saves to `GyroAim.ini`.
-  - The last row, **Button Remapping**, adds and edits remap rules in the game: see [Remapping](#remapping-gyroremapini).
+  - **Tab / Shift+Tab** and **LB / RB** switch settings tabs. Use the arrow keys or D-pad to select and change a setting, **Enter / A** to open a row, **R** to reload, and **Esc / B** to go back. Mouse clicks and scrolling also work on Windows. Settings apply immediately and save to `GyroAim.ini`.
+  - **Remapping** includes **Legacy Remapping Rules**, the existing editor for controller, mouse and trackpad rules. The Windows overlay also offers **Choose a Button or Combo**. Options that depend on the VISE runtime show **Requires VISE** when it is unavailable.
   - Press **`Shift+F4`** to reload `GyroAim.ini` without restarting.
 - **Update notice:** once per session GyroAim asks GitHub for the latest release. If a newer one is out, a notice pops up at the top of the game for a few seconds and the overlay header shows it; press `U` / `Y` in the overlay to open the download page. Turn it off with `check_updates = false`.
 - **Advanced DualSense / DS4 features (ported from `joisful/vodka-dualsense`):**

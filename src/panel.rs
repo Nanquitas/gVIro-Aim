@@ -10,11 +10,12 @@ use std::time::Instant;
 use crate::config::{self, Settings};
 use crate::remap;
 use crate::remap::pages::{Act, Kind, Pages, Row};
+use crate::settings_ui::{self, TABS, Value};
 
 /// Settings rows, and also how many rows of a longer page fit.
 pub const ITEM_COUNT: usize = 21;
-/// The row that opens the remapping pages.
-const REMAP_ITEM: usize = 20;
+/// Start on Aiming, the first controls shown in the previous overlay.
+static TAB: AtomicUsize = AtomicUsize::new(2);
 
 /// The selected settings row.
 static SELECTED: AtomicUsize = AtomicUsize::new(0);
@@ -40,7 +41,6 @@ pub fn open_remap() {
 }
 
 #[cfg(not(pengvin))]
-#[cfg(all(not(pengvin), feature = "vise"))]
 pub(crate) fn open_binding_picker() -> bool {
     let pages = Pages::open_picker();
     let ready = pages.is_some();
@@ -106,14 +106,55 @@ pub fn refresh_pages() {
 pub fn move_selection(delta: i32) {
     if with_pages(|p| p.move_selection(delta)).is_none() {
         let sel = SELECTED.load(Ordering::Acquire) as i32;
-        SELECTED.store((sel + delta).rem_euclid(ITEM_COUNT as i32) as usize, Ordering::Release);
+        SELECTED.store((sel + delta).rem_euclid(row_count(active_tab()) as i32) as usize, Ordering::Release);
     }
 }
 
 pub fn select(index: usize) {
     if with_pages(|p| p.select(index)).is_none() {
-        SELECTED.store(index.min(ITEM_COUNT - 1), Ordering::Release);
+        SELECTED.store(index.min(row_count(active_tab()) - 1), Ordering::Release);
     }
+}
+
+pub fn tab_count() -> usize { TABS.len() }
+
+pub fn tab_label(index: usize) -> &'static str { text(TABS[index].0) }
+
+fn active_tab() -> usize { TAB.load(Ordering::Acquire) }
+
+fn is_remap_tab(tab: usize) -> bool { TABS[tab].0 == c"Remapping" }
+
+fn row_count(tab: usize) -> usize { TABS[tab].2.len() + usize::from(is_remap_tab(tab)) }
+
+pub fn choose_tab(index: usize) {
+    if index < tab_count() && !in_pages() {
+        TAB.store(index, Ordering::Release);
+        SELECTED.store(0, Ordering::Release);
+    }
+}
+
+pub fn cycle_tab(direction: i32) {
+    choose_tab((active_tab() as i32 + direction).rem_euclid(tab_count() as i32) as usize);
+}
+
+fn text(value: &'static std::ffi::CStr) -> &'static str {
+    value.to_str().expect("settings labels are UTF-8")
+}
+
+fn unavailable(tab: usize, label: &'static str, entry: Value) -> Option<&'static str> {
+    if matches!(entry, Value::OpenRemapping) && cfg!(pengvin) {
+        return Some("Windows only");
+    }
+    if label == "Check for Updates" && cfg!(all(pengvin, not(feature = "pengvin-update-check"))) {
+        return Some("Via launcher");
+    }
+    if !cfg!(all(not(pengvin), feature = "vise"))
+        && (settings_ui::requires_vise(TABS[tab].0, label)
+            || matches!(entry, Value::RecordSteering | Value::SaveSteeringCapture))
+    {
+        return Some("Requires VISE");
+    }
+    None
 }
 
 /// Changes or opens the selected row.
@@ -121,14 +162,37 @@ pub fn act(act: Act) {
     if with_pages(|p| p.act(act)).is_some() {
         return;
     }
+    let tab = active_tab();
     let sel = SELECTED.load(Ordering::Acquire);
-    if sel != REMAP_ITEM {
-        let mut next = config::current();
-        adjust_item(&mut next, sel, if act == Act::Left { -1 } else { 1 });
-        config::update_and_save(next);
-    } else if act == Act::Go {
-        open_remap();
+    let Some(&(label, entry)) = TABS[tab].2.get(sel) else {
+        if is_remap_tab(tab) && act == Act::Go { open_remap(); }
+        return;
+    };
+    if unavailable(tab, text(label), entry).is_some() { return; }
+    let before = config::current();
+    let mut next = before;
+    let direction = if act == Act::Left { -1 } else { 1 };
+    match entry {
+        Value::Bool(get, set) => set(&mut next, !get(before)),
+        Value::Float(get, set, min, max, step) => set(&mut next, (get(before) + direction as f32 * step).clamp(min, max)),
+        Value::List(get, set, options) => set(&mut next, (get(before) + direction).rem_euclid(options.len() as i32)),
+        Value::RestoreSteeringProfile if act == Act::Go => next.reset_steering_profile(),
+        #[cfg(not(pengvin))]
+        Value::OpenRemapping if act == Act::Go => { crate::menu::open_binding_picker(); }
+        #[cfg(all(not(pengvin), feature = "vise"))]
+        Value::RecordSteering => {
+            let enabled = crate::steering_capture::recording();
+            if !crate::steering_capture::set_recording(!enabled) {
+                crate::menu::hint("Wait for the current capture to finish saving");
+            }
+        }
+        #[cfg(all(not(pengvin), feature = "vise"))]
+        Value::SaveSteeringCapture if act == Act::Go => {
+            if let Err(message) = crate::steering_capture::save() { crate::menu::hint(message); }
+        }
+        _ => {}
     }
+    if next != before { config::update_and_save(next); }
 }
 
 /// Goes back one page. `false` when the overlay should close.
@@ -153,6 +217,8 @@ pub fn back() -> bool {
 /// What the open page shows.
 pub struct View {
     pub remap: bool,
+    pub tab: Option<usize>,
+    pub help: &'static str,
     pub title: String,
     pub status: String,
     pub warn: bool,
@@ -172,90 +238,48 @@ pub fn view(status: impl FnOnce() -> String) -> View {
     if let Some((pages, top)) = PAGES.lock().unwrap_or_else(PoisonError::into_inner).as_mut() {
         let (rows, sel, (status, warn)) = (pages.rows(), pages.selected(), pages.status());
         *top = scroll(*top, sel, rows.len());
-        return View { remap: true, title: pages.title(), status, warn, rows, sel, top: *top };
+        return View { remap: true, tab: None, help: "", title: pages.title(), status, warn, rows, sel, top: *top };
     }
+    let tab = active_tab();
     let settings = config::current();
+    let sel = SELECTED.load(Ordering::Acquire).min(row_count(tab) - 1);
+    let mut rows: Vec<_> = TABS[tab].2.iter().map(|&(label, entry)| setting_row(tab, label, entry, settings)).collect();
+    if is_remap_tab(tab) {
+        rows.push(Row { label: "Legacy Remapping Rules".into(), value: format!("{} rules", remap::rule_count()), kind: Kind::Link });
+    }
+    let help = TABS[tab].2.get(sel).map_or("Edit controller, mouse and trackpad rules.", |&(label, _)| text(settings_ui::row_help(label)));
     View {
         remap: false,
+        tab: Some(tab),
+        help,
         title: "GyroAim  Live Settings".into(),
         status: status(),
         warn: false,
-        rows: (0..ITEM_COUNT)
-            .map(|i| {
-                let (label, value) = item_row(&settings, i);
-                Row { label: label.into(), value, kind: if i == REMAP_ITEM { Kind::Link } else { Kind::Value } }
-            })
-            .collect(),
-        sel: SELECTED.load(Ordering::Acquire),
-        top: 0,
+        rows,
+        sel,
+        top: scroll(0, sel, row_count(tab)),
     }
 }
 
-pub fn item_row(settings: &Settings, index: usize) -> (&'static str, String) {
-    let on_off = |b: bool| if b { "On".to_string() } else { "Off".to_string() };
-    match index {
-        0 => ("Gyro Aiming", on_off(settings.enabled)),
-        1 => ("Horizontal Sens", format!("{}%", (settings.gain_x.abs() * 100.0).round() as i32)),
-        2 => ("Vertical Sens", format!("{}%", (settings.gain_y.abs() * 100.0).round() as i32)),
-        3 => ("Sniper Horizontal", format!("{}%", (settings.sniper_gain_x * 100.0).round() as i32)),
-        4 => ("Sniper Vertical", format!("{}%", (settings.sniper_gain_y * 100.0).round() as i32)),
-        5 => ("Invert Horizontal", on_off(settings.gain_x < 0.0)),
-        6 => ("Invert Vertical", on_off(settings.gain_y < 0.0)),
-        7 => ("Activation", settings.activation.label().to_string()),
-        8 => ("Driving Gyro", settings.driving.label().to_string()),
-        9 => ("Gyro Space", settings.space.label().to_string()),
-        10 => ("Smoothing", format!("{:.0} ms", settings.smoothing_ms)),
-        11 => ("Stabilization", format!("{:.1} deg/s", settings.tightening_dps)),
-        12 => ("Deadzone", format!("{:.1} deg/s", settings.deadzone_dps)),
-        13 => ("Acceleration", format!("{:.2}x", settings.accel_max)),
-        14 => ("Auto Calibrate", on_off(settings.auto_calibrate)),
-        15 => ("Touchpad Gate", settings.touch_gate.label().to_string()),
-        16 => ("Gyro Steering", on_off(settings.steering)),
-        17 => ("Steering Sens", format!("{:.2}x", settings.steering_tuning().sensitivity)),
-        18 => ("Steering Deadzone", format!("{:.1} deg", settings.steering_tuning().deadzone_deg)),
-        #[cfg(any(not(pengvin), feature = "pengvin-update-check"))]
-        19 => ("Check for Updates", on_off(settings.check_updates)),
-        #[cfg(all(pengvin, not(feature = "pengvin-update-check")))]
-        19 => ("Updates", "via launcher".into()),
-        REMAP_ITEM => ("Button Remapping", match remap::rule_count() {
-            0 => "Off".to_string(),
-            1 => "1 rule".to_string(),
-            n => format!("{n} rules"),
-        }),
-        _ => ("", String::new()),
-    }
-}
-
-pub fn adjust_item(settings: &mut Settings, index: usize, dir: i32) {
-    let step_f = |v: f32, delta: f32, min: f32, max: f32| (v + delta * dir as f32).clamp(min, max);
-    let step_gain = |gain: f32| {
-        let pct = ((gain.abs() * 100.0).round() as i32 + dir * 5).clamp(1, 300);
-        (pct as f32 / 100.0).copysign(gain)
+fn setting_row(tab: usize, label: &'static std::ffi::CStr, entry: Value, settings: Settings) -> Row {
+    let label = text(label);
+    let on_off = |enabled| if enabled { "On" } else { "Off" }.to_owned();
+    let (value, kind) = if let Some(reason) = unavailable(tab, label, entry) {
+        (reason.into(), Kind::Disabled)
+    } else {
+        match entry {
+            Value::Bool(get, _) => (on_off(get(settings)), Kind::Value),
+            Value::Float(get, _, _, _, step) => {
+                let precision = if step >= 1.0 { 0 } else if step >= 0.1 { 1 } else { 2 };
+                (format!("{:.*}", precision, get(settings)), Kind::Value)
+            }
+            Value::List(get, _, choices) => (choices.get(get(settings) as usize).map_or("", |value| text(value)).into(), Kind::Value),
+            #[cfg(all(not(pengvin), feature = "vise"))]
+            Value::RecordSteering => (on_off(crate::steering_capture::recording()), Kind::Value),
+            _ => (String::new(), Kind::Link),
+        }
     };
-    match index {
-        0 => settings.enabled = !settings.enabled,
-        1 => settings.gain_x = step_gain(settings.gain_x),
-        2 => settings.gain_y = step_gain(settings.gain_y),
-        3 => settings.sniper_gain_x = step_gain(settings.sniper_gain_x),
-        4 => settings.sniper_gain_y = step_gain(settings.sniper_gain_y),
-        5 => settings.gain_x = -settings.gain_x,
-        6 => settings.gain_y = -settings.gain_y,
-        7 => settings.activation = settings.activation.cycle(dir),
-        8 => settings.driving = settings.driving.cycle(dir),
-        9 => settings.space = settings.space.cycle(dir),
-        10 => settings.smoothing_ms = step_f(settings.smoothing_ms, 2.0, 0.0, 50.0),
-        11 => settings.tightening_dps = step_f(settings.tightening_dps, 0.5, 0.0, 20.0),
-        12 => settings.deadzone_dps = step_f(settings.deadzone_dps, 0.1, 0.0, 5.0),
-        13 => settings.accel_max = step_f(settings.accel_max, 0.1, 1.0, 4.0),
-        14 => settings.auto_calibrate = !settings.auto_calibrate,
-        15 => settings.touch_gate = settings.touch_gate.cycle(dir),
-        16 => settings.steering = !settings.steering,
-        17 => settings.steering_tuning_mut().sensitivity = step_f(settings.steering_tuning().sensitivity, 0.1, 0.2, 5.0),
-        18 => settings.steering_tuning_mut().deadzone_deg = step_f(settings.steering_tuning().deadzone_deg, 0.5, 0.0, 15.0),
-        #[cfg(any(not(pengvin), feature = "pengvin-update-check"))]
-        19 => settings.check_updates = !settings.check_updates,
-        _ => {}
-    }
+    Row { label: label.into(), value, kind }
 }
 
 #[cfg(test)]
@@ -263,40 +287,19 @@ mod tests {
     use super::*;
 
     #[test]
-    fn menu_adjusts_and_formats_all_items() {
-        let mut s = Settings::default();
-        for i in 0..ITEM_COUNT {
-            let (label, value) = item_row(&s, i);
-            assert!(!label.is_empty());
-            assert!(!value.is_empty());
+    fn both_overlays_can_expose_steering_mode_and_touch_gate() {
+        let (_, _, steering) = TABS.iter().find(|&&(tab, _, _)| tab == c"Steering").unwrap();
+        for label in [c"Steering Mode", c"Steering Touchpad Gate"] {
+            let &(_, entry) = steering.iter().find(|&&(name, _)| name == label).unwrap();
+            let Value::List(get, set, options) = entry else { panic!("expected a list"); };
+            let mut s = Settings::default();
+            for index in 0..options.len() as i32 {
+                set(&mut s, index);
+                assert_eq!(get(s), index);
+                assert_eq!(setting_row(0, label, entry, s).value, text(options[index as usize]));
+            }
         }
-        adjust_item(&mut s, 0, 1);
-        assert!(!s.enabled);
-        adjust_item(&mut s, 1, 2);
-        assert!((s.gain_x - 1.10).abs() < 1e-5);
-        adjust_item(&mut s, 6, 1);
-        adjust_item(&mut s, 3, -1);
-        adjust_item(&mut s, 4, -2);
-        assert_eq!(s.gains(true), [0.95, -0.9]);
-        assert_eq!(s.gains(false), [1.1, -1.0]);
-        // Inverting keeps the shown sensitivity, which still steps the right way.
-        adjust_item(&mut s, 5, 1);
-        adjust_item(&mut s, 1, 1);
-        assert_eq!(s.gains(false), [-1.15, -1.0]);
-        assert_eq!(s.gains(true), [-0.95, -0.9]);
-        assert_eq!(item_row(&s, 1).1, "115%");
-        assert_eq!(item_row(&s, 5).1, "On");
-        adjust_item(&mut s, 7, 1);
-        assert_eq!(s.activation, crate::config::ActivationMode::WeaponHeld);
-        adjust_item(&mut s, 15, 1);
-        assert_eq!(s.touch_gate, crate::config::TouchGate::WhileTouched);
-        adjust_item(&mut s, 16, 1);
-        assert!(s.steering);
-        adjust_item(&mut s, 19, 1);
-        #[cfg(any(not(pengvin), feature = "pengvin-update-check"))]
-        assert!(!s.check_updates);
-        #[cfg(all(pengvin, not(feature = "pengvin-update-check")))]
-        assert_eq!(item_row(&s, 19).1, "via launcher");
+        assert!(TABS.iter().all(|(_, _, rows)| !rows.is_empty()));
     }
 
     #[test]

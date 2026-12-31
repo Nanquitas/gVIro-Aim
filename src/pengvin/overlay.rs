@@ -30,6 +30,7 @@ const REDRAW_EVERY: Duration = Duration::from_millis(100);
 const REREAD_EVERY: Duration = Duration::from_millis(500);
 const MOD_SHIFT: u8 = 1 << 1;
 
+const VK_TAB: u8 = 0x09;
 const VK_RETURN: u8 = 0x0D;
 const VK_ESCAPE: u8 = 0x1B;
 const VK_SPACE: u8 = 0x20;
@@ -42,6 +43,7 @@ const VK_DOWN: u8 = 0x28;
 enum Key {
     Toggle,
     Reload,
+    Tab(i32),
     Nav(u8),
 }
 
@@ -109,6 +111,9 @@ pub fn on_key(vk: u8, repeats: u16, modifiers: u8) -> bool {
             return true;
         }
         Key::Toggle
+    } else if is_open() && vk == VK_TAB {
+        if repeats > 0 { return true; }
+        Key::Tab(if modifiers & MOD_SHIFT != 0 { -1 } else { 1 })
     } else if is_open()
         && (matches!(vk, VK_RETURN | VK_ESCAPE | VK_SPACE | VK_LEFT | VK_UP | VK_RIGHT | VK_DOWN | b'R')
             || (cfg!(feature = "pengvin-update-check") && vk == b'U'))
@@ -133,6 +138,8 @@ pub fn step(now: Instant) {
         match key {
             Key::Toggle => set_open(!is_open()),
             Key::Reload => reload(),
+            Key::Tab(direction) if is_open() => panel::cycle_tab(direction),
+            Key::Tab(_) => {}
             Key::Nav(vk) if is_open() => on_nav(vk),
             Key::Nav(_) => {}
         }
@@ -156,6 +163,9 @@ pub fn step(now: Instant) {
         pad.quiet = true;
     } else if combo && pressed & input::MENU_COMBO != 0 && !crate::pengvin::actions_registered() {
         set_open(!is_open());
+    } else if is_open() && !quiet && !combo && !panel::in_pages() && pressed & (input::LB | input::RB) != 0 {
+        panel::cycle_tab(if pressed & input::LB != 0 { -1 } else { 1 });
+        changed = true;
     } else if is_open() && !quiet && buttons & input::RB == 0 {
         let nav = pressed | repeated;
         changed |= nav != 0;
@@ -211,13 +221,15 @@ fn on_nav(vk: u8) {
 
 // --- Drawing. Sizes are for a 1080 pixel high picture. ---
 
-const WIDTH: f32 = 480.0;
+const WIDTH: f32 = 640.0;
 const VALUE_W: f32 = 240.0;
 /// The remapping pages have longer names and values.
 const REMAP_WIDTH: f32 = 640.0;
 const REMAP_VALUE_W: f32 = 290.0;
 const HEADER_H: f32 = 46.0;
 const STATUS_H: f32 = 26.0;
+const TABS_H: f32 = 30.0;
+const HELP_H: f32 = 56.0;
 const ROW_H: f32 = 27.0;
 const FOOTER_H: f32 = 50.0;
 const PAD_X: f32 = 18.0;
@@ -320,12 +332,13 @@ pub fn draw(surface: &Surface) {
     }
     // As big as on Windows, but never bigger than the picture.
     let total = HEADER_H + STATUS_H + ITEM_COUNT as f32 * ROW_H + FOOTER_H;
-    let scale = (surface.height / 1080.0).clamp(1.0, 2.5).min(surface.height / total).min(surface.width / REMAP_WIDTH);
+    let scale = (surface.height / 1080.0).clamp(1.0, 2.5).min(surface.height / (total + TABS_H + HELP_H)).min(surface.width / REMAP_WIDTH);
     if is_open() {
         let Some(view) = SHOWN.lock().unwrap_or_else(PoisonError::into_inner).clone() else {
             return;
         };
         let width = if view.remap { REMAP_WIDTH } else { WIDTH };
+        let total = if view.tab.is_some() { total + TABS_H + HELP_H } else { total };
         let (x, y) = ((surface.width - width * scale) / 2.0, (surface.height - total * scale) / 2.0);
         draw_menu(&Painter { surface, x, y, scale }, &view, width, total);
         return;
@@ -363,9 +376,20 @@ fn draw_menu(p: &Painter, view: &View, width: f32, total: f32) {
     p.fill(0.0, HEADER_H, width, STATUS_H, ROW_ALT);
     p.text(&view.status, PAD_X, (HEADER_H, STATUS_H), small, inner, if view.warn { WARN } else { DIM }, LEFT);
 
+    let mut list_top = HEADER_H + STATUS_H;
+    if let Some(selected) = view.tab {
+        let cell = width / panel::tab_count() as f32;
+        for index in 0..panel::tab_count() {
+            let left = index as f32 * cell;
+            let active = index == selected;
+            p.fill(left, list_top, cell, TABS_H, if active { SELECTION } else { HEADER });
+            p.text(panel::tab_label(index), left + 6.0, (list_top, TABS_H), small, cell - 12.0, if active { ACCENT } else { DIM }, LEFT);
+        }
+        list_top += TABS_H;
+    }
     let value_w = if view.remap { REMAP_VALUE_W } else { VALUE_W };
     for (line, (i, item)) in view.rows.iter().enumerate().skip(view.top).take(ITEM_COUNT).enumerate() {
-        let row = (HEADER_H + STATUS_H + line as f32 * ROW_H, ROW_H);
+        let row = (list_top + line as f32 * ROW_H, ROW_H);
         let selected = i == view.sel;
         if selected {
             p.fill(0.0, row.0, width, ROW_H, SELECTION);
@@ -375,6 +399,7 @@ fn draw_menu(p: &Painter, view: &View, width: f32, total: f32) {
         }
         let color = match (item.kind, selected) {
             (Kind::Danger, _) => WARN,
+            (Kind::Disabled, _) => DIM,
             (_, true) => ACCENT,
             _ => TEXT,
         };
@@ -391,6 +416,23 @@ fn draw_menu(p: &Painter, view: &View, width: f32, total: f32) {
     }
 
     let footer = total - FOOTER_H;
+    if view.tab.is_some() {
+        let top = footer - HELP_H;
+        p.fill(0.0, top, width, HELP_H, ROW_ALT);
+        let mut lines = vec![String::new()];
+        for word in view.help.split_whitespace() {
+            let line = lines.last_mut().unwrap();
+            let next = if line.is_empty() { word.to_owned() } else { format!("{line} {word}") };
+            if p.measure(&next, small).0 <= inner * p.scale || line.is_empty() {
+                *line = next;
+            } else {
+                lines.push(word.to_owned());
+            }
+        }
+        for (index, line) in lines.iter().take(3).enumerate() {
+            p.text(line, PAD_X, (top + 4.0 + index as f32 * 16.0, 16.0), small, inner, DIM, LEFT);
+        }
+    }
     p.fill(0.0, footer, width, FOOTER_H, HEADER);
     let key = config::format_vk(config::current().menu_hotkey());
     let (keys, pad) = if view.remap {
@@ -400,8 +442,8 @@ fn draw_menu(p: &Painter, view: &View, width: f32, total: f32) {
         )
     } else {
         (
-            format!("Keys   Up/Down select   Left/Right change   R reload   Esc / {key} close"),
-            "Pad    D-pad select / change   A change / open   B close   RB + Down toggle",
+            format!("Tab / Shift+Tab tabs   Up/Down select   Left/Right change   Esc / {key} close"),
+            "LB / RB tabs   D-pad select / change   A open   B close   RB + Down toggle",
         )
     };
     p.text(&keys, PAD_X, (footer, FOOTER_H / 2.0), small, inner, DIM, LEFT);
