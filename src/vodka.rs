@@ -116,6 +116,8 @@ fn init(module_raw: usize) {
     // The game may load XInput after the camera hook is in: keep trying.
     let mut xinput_hooked = !vise && xinput::install_xinput_hook();
     let mut last_xinput_try = std::time::Instant::now();
+    let mut vicehook_registered = vise || register_vicehook(module_raw as HMODULE);
+    let mut last_vicehook_try = std::time::Instant::now();
     let mut last_remap_check = std::time::Instant::now();
     let mut last_ctx: Option<(bool, bool, bool, bool, bool)> = None;
     let mut last_probe = std::time::Instant::now();
@@ -125,6 +127,10 @@ fn init(module_raw: usize) {
         if !vise && !xinput_hooked && last_xinput_try.elapsed() >= Duration::from_secs(2) {
             last_xinput_try = std::time::Instant::now();
             xinput_hooked = xinput::install_xinput_hook();
+        }
+        if !vicehook_registered && last_vicehook_try.elapsed() >= Duration::from_secs(2) {
+            last_vicehook_try = std::time::Instant::now();
+            vicehook_registered = register_vicehook(module_raw as HMODULE);
         }
         if last_remap_check.elapsed() >= Duration::from_secs(2) {
             last_remap_check = std::time::Instant::now();
@@ -156,6 +162,83 @@ fn init(module_raw: usize) {
         }
         std::thread::sleep(Duration::from_millis(4));
     }
+}
+
+#[cfg(not(feature = "vise"))]
+mod vicehook {
+    use std::sync::OnceLock;
+
+    use windows_sys::Win32::Foundation::HMODULE;
+    use windows_sys::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
+    use windows_sys::w;
+
+    use crate::menu_guard;
+
+    struct Api {
+        script_register: unsafe extern "C" fn(HMODULE, extern "C" fn()),
+        script_wait: unsafe extern "C" fn(u32),
+        native_init: unsafe extern "C" fn(u64),
+        native_push64: unsafe extern "C" fn(u64),
+        native_call: unsafe extern "C" fn() -> *mut u64,
+    }
+
+    static API: OnceLock<Api> = OnceLock::new();
+
+    fn load() -> Option<Api> {
+        unsafe {
+            let vh = GetModuleHandleW(w!("ViceHook.dll"));
+            if vh.is_null() {
+                return None;
+            }
+            Some(Api {
+                script_register: std::mem::transmute(GetProcAddress(vh, c"scriptRegister".as_ptr().cast())?),
+                script_wait: std::mem::transmute(GetProcAddress(vh, c"scriptWait".as_ptr().cast())?),
+                native_init: std::mem::transmute(GetProcAddress(vh, c"nativeInit".as_ptr().cast())?),
+                native_push64: std::mem::transmute(GetProcAddress(vh, c"nativePush64".as_ptr().cast())?),
+                native_call: std::mem::transmute(GetProcAddress(vh, c"nativeCall".as_ptr().cast())?),
+            })
+        }
+    }
+
+    pub(super) fn register(module: HMODULE) -> bool {
+        let Some(api) = load() else {
+            return false;
+        };
+        let api = API.get_or_init(|| api);
+        // SAFETY: all five exports resolved above, and `module` is pinned for the process lifetime.
+        unsafe { (api.script_register)(module, script_main) };
+        tracing::info!("GyroAim registered menu guard on ViceHook script thread");
+        true
+    }
+
+    extern "C" fn script_main() {
+        let Some(api) = API.get() else {
+            return;
+        };
+        loop {
+            let _ = std::panic::catch_unwind(|| {
+                menu_guard::tick(|action| unsafe {
+                    (api.native_init)(menu_guard::DISABLE_CONTROL_ACTION);
+                    (api.native_push64)(0);
+                    (api.native_push64)(u64::from(action));
+                    (api.native_push64)(0);
+                    let _ = (api.native_call)();
+                });
+            });
+            // SAFETY: scriptWait yields the ViceHook fiber and must run outside catch_unwind.
+            unsafe { (api.script_wait)(0) };
+        }
+    }
+}
+
+#[cfg(not(feature = "vise"))]
+fn register_vicehook(module: HMODULE) -> bool {
+    vicehook::register(module)
+}
+
+#[cfg(feature = "vise")]
+fn register_vicehook(_module: HMODULE) -> bool {
+    false
 }
 
 #[cfg(feature = "vise")]

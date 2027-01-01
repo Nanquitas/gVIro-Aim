@@ -7,7 +7,7 @@ use std::ptr;
 use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicU8, Ordering};
 use std::time::Instant;
 
-use crate::{config, game, gyro, menu, steering, vodka};
+use crate::{config, game, gyro, menu, menu_guard, steering, vodka};
 use crate::hook::vehicle as steering_input;
 use crate::steering_capture::{self, Event};
 use crate::steering::VehicleMode;
@@ -185,6 +185,9 @@ fn tick() {
     }
     // SAFETY: this callback runs on VISE's script thread under the registration owner.
     let host = unsafe { &*host };
+    menu_guard::tick(|action| {
+        host.call(menu_guard::DISABLE_CONTROL_ACTION, [0, u64::from(action), 0], 0);
+    });
     pause::register(host);
     if FIRST_TICK.swap(false, Ordering::AcqRel) {
         tracing::info!("GyroAim VISE steering tick active");
