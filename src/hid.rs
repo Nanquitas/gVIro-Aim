@@ -253,9 +253,11 @@ fn read_loop(
                     touched,
                     now,
                 );
-                if let Some(imu) = imu {
-                    tilt.update(id, imu.gyro_dps, imu.accel_g, imu.dt_s, &touch, clicked, now);
-                }
+                // Button and touch input can arrive without a fresh sensor interval.
+                let (gyro, accel, dt) = imu.map_or(([0.0; 3], [0.0; 3], 0.0), |imu| {
+                    (imu.gyro_dps, imu.accel_g, imu.dt_s)
+                });
+                tilt.update(id, gyro, accel, dt, &touch, clicked, now);
                 #[cfg(feature = "vise")]
                 {
                     report_number += 1;

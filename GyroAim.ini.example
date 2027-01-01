@@ -76,9 +76,9 @@ steering = false
 # wheel = rotate the face (A), side_tilt = lower one grip (B),
 # auto = B when flat or triggers-down, blending to A when upright.
 steering_mode = auto
-# The existing steering sliders belong to Custom. Choose responsive,
-# balanced, or comfort to use a separately stored tuning profile.
-steering_profile = custom
+# New files select Balanced for cars and trucks. The six tuning values
+# below belong to Custom. For Balanced, use steering_balanced_*.
+steering_profile = balanced
 steering_sensitivity = 1.0
 steering_deadzone_deg = 1.5
 steering_lock_deg = 45.0
@@ -101,3 +101,12 @@ plane_pitch_lock_deg = 25.0
 plane_invert_roll = false
 plane_invert_pitch = false
 plane_touch_gate = false
+
+# Independent motorcycle steering in the VISE build. Configure its profiles and
+# gesture in the Motorcycle tab. Its settings use the motorcycle_* INI prefix.
+motorcycle = false
+motorcycle_profile = balanced
+
+# Independent boat steering in the VISE build. Its settings use the boat_* prefix.
+boat = false
+boat_profile = comfort

@@ -8,6 +8,8 @@ https://github.com/user-attachments/assets/f190e0f2-e044-44b1-95f0-b73130ab2c6f
 
 ## Screenshots
 
+[All menu screenshots](screenshots/menu-gallery.md).
+
 **VISE pause menu.** Open **Pause → VISE Plugins → gVIro Aim**. Select **Steering Mode** to see how Auto (Grip) blends the two steering gestures.
 
 ![Native Steering tab with Auto (Grip) selected and both diagrams visible](screenshots/vise-steering.jpg)
@@ -29,6 +31,8 @@ Verified against source for build `1.0.2.1` (`b99f876b...`, PE timestamp `1_794_
 | **Larp More Better** (`v0.6.3`) | Supported | Drop into `<larp-root>\mods`, `<exe-dir>\mods`, or `%LOCALAPPDATA%\larp\mods`. Loads after the title image is ready and chains cleanly with `mousehook`. |
 | **Tequila** (`main`) | Supported | Drop into `mods\` beside the exe (or `LARP_MODS_DIR`). Chains cleanly with `mouselook`. |
 | **PengVIn** (native Linux) | New, not yet tried in game | Uses its own package, `GyroAim-PengVIn-<version>-linux-x86_64.zip`, not `GyroAim.dll`. Same settings, overlay and remapping. See [pengvin/README.md](pengvin/README.md). |
+
+On Windows, tilt steering and flight require a DualSense, DualSense Edge or DualShock 4 sending motion reports over HID. SDL3 alone supports camera gyro and button mappings. If the steering sensor disconnects or stops reporting, the camera follows the normal vehicle aiming settings once the last valid steering sample expires.
 
 Settings and remap rules below describe the Windows builds. See the PengVIn README for its installation, supported controllers, and differences.
 
@@ -101,11 +105,15 @@ The VISE Settings page lives in Pause so each mod does not need its own menu sho
 
 The **Steering** tab holds car sensitivity, deadzone, lock angle, inversion, response curve, and a separate smoothing setting. Gravity corrects a near-center angle while you raise the controller and preserves the angle of a held turn. On Native, smaller gyro movements are softened at parking and city speeds, while tight turns reach full lock with less rotation. This assist fades out by 34 km/h. The left stick is always available, and countersteering progressively hands control back to it. Throttle and brake use their usual controls.
 
-Choose **Custom**, **Responsive**, **Balanced**, or **Comfort** under **Steering Profile**. Custom starts with your existing settings. Each profile saves its own sensitivity, deadzone, lock angle, response curve, smoothing and high-speed softening. **Restore Selected Profile** returns that profile to its original values. For Custom, that means the factory values. Inversion, gyro activation and the touchpad gate are shared across profiles. Start with Balanced for general driving.
+Choose **Custom**, **Responsive**, **Balanced**, or **Comfort** under **Steering Profile**. An existing INI keeps its selected profiles. Cars, motorcycles and boats with no saved profile keep their original sliders in **Custom**. Each profile saves its own sensitivity, deadzone, lock angle, response curve, smoothing and high-speed softening. **Restore Selected Profile** returns that profile to its original values. For Custom, that means the factory values. Inversion, gyro activation and the touchpad gate are shared across profiles. New files select **Balanced** for cars, trucks and motorcycles and **Comfort** for boats. Gyro steering starts off for each type.
 
 **Steering Mode** selects how a gesture is read, independently of the profile. **Wheel (A)** uses rotation in the controller face. **Side Tilt (B)** uses rotation about the line from the center of the triggers to the gap between the grips. Lower one grip to steer to that side. **Auto (Grip)** is the default when no mode is saved. It uses Side Tilt with the controller flat or its trigger edge lowered, and gradually blends into Wheel as the triggers rise toward an upright grip. It blends angular movements, preserving the current steering angle while your grip changes. Highlight **Steering Mode** to see its diagram in the right-hand panel. Auto shows Side Tilt on the left and Wheel on the right.
 
 To diagnose car steering on Native, turn on **Record Steering Inputs** in the **Steering** tab and drive with gyro steering enabled. The rolling buffer keeps up to the last 10 minutes, including controller motion, touchpad state, recentering decisions, the left-stick and gyro commands, vehicle speed, and steering angle. Turning off recording pauses it and keeps the buffer in memory. Choose **Save Steering Capture** after reproducing the issue to stop recording and export the CSV files to `mods\GyroAim-captures` before closing the game. Recording starts off in every game session and does not capture keyboard input.
+
+For motorcycles, enable **Motorcycle → Gyro Steering** in the VISE build. This tab has independent gesture, touchpad, inversion and profile controls. The left stick remains available, and throttle and brake keep their normal controls. Motorcycle steering is off by default. Its INI keys use the `motorcycle` prefix in place of `steering`. Seat selection and independent settings have automated coverage. Motorcycle handling has not been tested in game.
+
+**Boat → Gyro Steering** offers the same tuning with separate profiles for boats. The gyro adds lateral steering with manual stick priority. Boat steering is off by default, and its INI keys use the `boat` prefix. Boat handling has not been tested in game.
 
 **High-Speed Center Softening (%)** reduces small gyro corrections by up to the displayed percentage. The effect starts at 25 km/h, reaches the displayed percentage at 100 km/h and stays at that level above 100 km/h. The full gyro input and the left stick keep their range. The VISE build uses HID and SDL3 for controller input and leaves XInput-only remapping to the standalone build.
 
@@ -158,7 +166,7 @@ Environment variables `LARP_DS_GYRO_*` override values from `GyroAim.ini` when s
 | `steering_lock_deg` | `LARP_DS_GYRO_STEERING_LOCK` | `45.0` | Tilt angle in degrees for full steering lock (`10.0`–`90.0`) |
 | `steering_invert` | `LARP_DS_GYRO_STEERING_INVERT` | `false` | Reverse left and right for car steering |
 | `steering_expo` | `LARP_DS_GYRO_STEERING_EXPO` | `0.0` | Blend from a linear response to a softer center (`0.0`–`1.0`) |
-| `steering_profile` | — | `custom` | Select `custom`, `responsive`, `balanced`, or `comfort`. Existing steering sliders belong to Custom. |
+| `steering_profile` | — | `balanced` | Select `custom`, `responsive`, `balanced`, or `comfort`. Existing steering sliders belong to Custom. |
 | `steering_touch_gate` | `LARP_DS_GYRO_STEERING_TOUCH` | `false` | Car steering touchpad gate |
 | `steering_smoothing_ms` | `LARP_DS_GYRO_STEERING_SMOOTHING` | `20.0` | Time constant for smoothing gyro steering only (`0.0`–`100.0` ms) |
 | `steering_speed_softening` | `LARP_DS_GYRO_STEERING_SPEED_SOFTENING` | `0.0` | Additional center softening at high speed on Native (`0.0`–`0.8`, shown as 0–80% in the menu) |

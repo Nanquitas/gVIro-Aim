@@ -22,18 +22,57 @@ const OUT_RESET: Duration = Duration::from_millis(500);
 pub enum VehicleMode {
     Car = 1,
     Plane = 2,
+    Motorcycle = 3,
+    Boat = 4,
+}
+
+impl VehicleMode {
+    pub(crate) fn from_raw(value: u8) -> Option<Self> {
+        match value {
+            1 => Some(Self::Car),
+            2 => Some(Self::Plane),
+            3 => Some(Self::Motorcycle),
+            4 => Some(Self::Boat),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn is_flight(self) -> bool {
+        self == Self::Plane
+    }
 }
 
 static ACTIVE_MODE: AtomicU8 = AtomicU8::new(0);
 static RECENTER_GEN: AtomicU32 = AtomicU32::new(0);
-static LAST_SEAT_MODE: AtomicU8 = AtomicU8::new(0);
-static LEFT_SEAT: LazyLock<Mutex<Option<(u8, Instant)>>> = LazyLock::new(Mutex::default);
-static PADS: LazyLock<Mutex<Vec<Sample>>> = LazyLock::new(Mutex::default);
+static SEAT: Mutex<SeatContext> = Mutex::new(SeatContext { mode: None, left: None });
+static PADS: LazyLock<Mutex<SteeringPads>> = LazyLock::new(Mutex::default);
+
+#[derive(Default)]
+struct SeatContext {
+    mode: Option<VehicleMode>,
+    left: Option<(VehicleMode, Instant)>,
+}
+
+impl SeatContext {
+    fn controls(&self, now: Instant) -> Option<VehicleMode> {
+        // A missing lateral seat cuts the output immediately. Keep integrating
+        // sensor reports against its existing profile until the grace period ends.
+        self.mode.or_else(|| {
+            self.left.filter(|(mode, at)| !mode.is_flight() && now.saturating_duration_since(*at) < OUT_RESET)
+                .map(|(mode, _)| mode)
+        })
+    }
+}
+
+// Seat changes invalidate the steering center across all controller instances.
+#[cfg(test)]
+pub(crate) static VEHICLE_CONTEXT_TEST_LOCK: Mutex<()> = Mutex::new(());
 
 #[derive(Clone, Copy)]
 pub(crate) struct Sample {
     pub id: u64,
     generation: u32,
+    mode: Option<VehicleMode>,
     pub car: f32,
     #[cfg(all(not(pengvin), feature = "vise"))]
     pub recenter_count: u32,
@@ -41,46 +80,89 @@ pub(crate) struct Sample {
     pub at: Instant,
 }
 
-/// Whether steering is actively controlling a vehicle (gyro aiming should pause).
+#[derive(Default)]
+struct SteeringPads {
+    samples: Vec<Sample>,
+    owner: Option<u64>,
+}
+
+impl SteeringPads {
+    fn select(&mut self, mode: VehicleMode, generation: u32, now: Instant) -> Option<Sample> {
+        let gap = if mode.is_flight() { STALE } else { CAR_REPORT_GAP };
+        let fresh = |p: &Sample| now.saturating_duration_since(p.at) < gap;
+        let usable = |p: &Sample| p.mode == Some(mode) && p.generation == generation;
+        // Give the current pad time to publish a usable pose after a mode
+        // change or invalid report. Another pad can take over once it expires.
+        if let Some(owner) = self.samples.iter().find(|p| Some(p.id) == self.owner && fresh(p)) {
+            return usable(owner).then_some(*owner);
+        }
+        let candidate = self.samples.iter().find(|p| fresh(p) && usable(p)).copied();
+        self.owner = candidate.map(|p| p.id);
+        candidate
+    }
+
+    fn forget(&mut self, id: u64) {
+        self.samples.retain(|p| p.id != id);
+        if self.owner == Some(id) {
+            self.owner = None;
+        }
+    }
+}
+
+/// Whether the current seat requests gyro input, even if its sensor is missing.
 pub fn is_live() -> bool {
     ACTIVE_MODE.load(Ordering::Acquire) != 0
+}
+
+/// Only a fresh steering source can take ownership of camera gyro. Windows
+/// SDL pads publish camera motion but do not feed the Sony tilt reader.
+pub(crate) fn has_control_sample() -> bool {
+    VehicleMode::from_raw(ACTIVE_MODE.load(Ordering::Acquire))
+        .is_some_and(|mode| latest(mode, |_| true))
 }
 
 pub fn is_active(mode: VehicleMode) -> bool {
     ACTIVE_MODE.load(Ordering::Acquire) == mode as u8
 }
 
+#[cfg(all(not(pengvin), feature = "vise"))]
+pub(crate) fn active_mode() -> Option<VehicleMode> {
+    VehicleMode::from_raw(ACTIVE_MODE.load(Ordering::Acquire))
+}
+
 /// Refreshes driver-seat lifecycle for automatic recentering and aim suppression.
 pub fn update_context(enabled: bool, in_driving_seat: bool, blocked: bool, now: Instant) {
     if !enabled {
+        let mut seat = SEAT.lock().unwrap_or_else(PoisonError::into_inner);
         ACTIVE_MODE.store(0, Ordering::Release);
-        LAST_SEAT_MODE.store(0, Ordering::Release);
+        *seat = SeatContext::default();
         return;
     }
     update_vehicle(in_driving_seat.then_some(VehicleMode::Car), blocked, now);
 }
 
-/// Tracks which vehicle has gyro control and invalidates the previous grip sample on entry.
+/// Keeps the center across brief interruptions in the same lateral mode.
+/// Recenters on flight entry, a change of mode, or a gap of at least 500 ms.
 pub fn update_vehicle(mode: Option<VehicleMode>, blocked: bool, now: Instant) {
-    let mode = mode.map_or(0, |mode| mode as u8);
-    let last = LAST_SEAT_MODE.swap(mode, Ordering::AcqRel);
-    if mode == 0 {
+    let mut seat = SEAT.lock().unwrap_or_else(PoisonError::into_inner);
+    let last = std::mem::replace(&mut seat.mode, mode);
+    let Some(mode) = mode else {
         ACTIVE_MODE.store(0, Ordering::Release);
-        if last != 0 {
-            *LEFT_SEAT.lock().unwrap_or_else(PoisonError::into_inner) = Some((last, now));
+        if let Some(last) = last {
+            seat.left = Some((last, now));
         }
         return;
-    }
-    if last != mode {
-        let left = LEFT_SEAT.lock().unwrap_or_else(PoisonError::into_inner).take();
-        if last != 0 || mode == VehicleMode::Plane as u8
+    };
+    if last != Some(mode) {
+        let left = seat.left.take();
+        if last.is_some() || mode.is_flight()
             || left.is_none_or(|(kind, t)| kind != mode || now.saturating_duration_since(t) >= OUT_RESET)
         {
             ACTIVE_MODE.store(0, Ordering::Release);
             RECENTER_GEN.fetch_add(1, Ordering::Release);
         }
     }
-    ACTIVE_MODE.store(if blocked { 0 } else { mode }, Ordering::Release);
+    ACTIVE_MODE.store(if blocked { 0 } else { mode as u8 }, Ordering::Release);
 }
 
 /// Requests that every tilt steering pad treat its current angle as straight ahead.
@@ -89,7 +171,7 @@ pub fn request_recenter() {
 }
 
 pub fn forget(id: u64) {
-    PADS.lock().unwrap_or_else(PoisonError::into_inner).retain(|p| p.id != id);
+    PADS.lock().unwrap_or_else(PoisonError::into_inner).forget(id);
 }
 
 pub fn current_value() -> f32 {
@@ -97,8 +179,8 @@ pub fn current_value() -> f32 {
 }
 
 #[cfg(all(not(pengvin), feature = "vise"))]
-pub(crate) fn current_car_sample() -> Option<Sample> {
-    latest(VehicleMode::Car, |sample| Some(*sample))
+pub(crate) fn current_lateral_sample(mode: VehicleMode) -> Option<Sample> {
+    latest(mode, |sample| Some(*sample))
 }
 
 pub fn current_plane() -> [f32; 2] {
@@ -106,16 +188,10 @@ pub fn current_plane() -> [f32; 2] {
 }
 
 fn latest<T: Default>(mode: VehicleMode, read: impl FnOnce(&Sample) -> T) -> T {
+    let mut pads = PADS.lock().unwrap_or_else(PoisonError::into_inner);
     if !is_active(mode) { return T::default(); }
-    let generation = RECENTER_GEN.load(Ordering::Acquire);
-    let now = Instant::now();
-    let stale = match mode { VehicleMode::Car => CAR_REPORT_GAP, VehicleMode::Plane => STALE };
-    PADS.lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .iter()
-        .filter(|p| p.generation == generation && now.saturating_duration_since(p.at) < stale)
-        .max_by_key(|p| p.at)
-        .map_or_else(T::default, read)
+    pads.select(mode, RECENTER_GEN.load(Ordering::Acquire), Instant::now())
+        .as_ref().map_or_else(T::default, read)
 }
 
 /// Converts a tilt angle (degrees right of center) into steering `[-1.0, 1.0]`.
@@ -452,6 +528,8 @@ fn signed_angle(degrees: f32) -> f32 {
 
 /// Per-controller gravity-fused tilt tracker.
 pub struct Tilt {
+    settings: Settings,
+    seat: Option<VehicleMode>,
     up: Option<[f32; 3]>,
     neutral_right: Option<[f32; 3]>,
     neutral_top: [f32; 3],
@@ -485,6 +563,8 @@ impl Tilt {
     pub fn from_settings(s: Settings) -> Self {
         let tuning = s.steering_tuning();
         Self {
+            settings: s,
+            seat: None,
             up: None,
             neutral_right: None,
             neutral_top: [0.0, 1.0, 0.0],
@@ -516,16 +596,48 @@ impl Tilt {
     }
 
     pub fn set_settings(&mut self, s: Settings) {
-        let tuning = s.steering_tuning();
-        self.recenter_for_mode |= self.mode != s.steering_mode;
-        self.mode = s.steering_mode;
+        let touch_gate = self.seat_touch_gate();
+        let shoulder_clutch = self.shoulder_clutch;
+        self.settings = s;
+        self.apply_controls();
+        if touch_gate != self.seat_touch_gate() || shoulder_clutch != self.shoulder_clutch {
+            self.was_clutched = false;
+        }
+    }
+
+    fn select_seat(&mut self, seat: Option<VehicleMode>) {
+        if self.seat != seat {
+            self.seat = seat;
+            self.tap = TwoFingerTap::default();
+            self.was_clutched = false;
+            self.apply_controls();
+        }
+    }
+
+    fn seat_touch_gate(&self) -> TouchGate {
+        if self.seat.is_some_and(VehicleMode::is_flight) { self.plane.touch_gate } else { self.touch_gate }
+    }
+
+    fn apply_controls(&mut self) {
+        let s = &self.settings;
+        let lateral = match self.seat {
+            Some(VehicleMode::Motorcycle) => Some(&s.motorcycle),
+            Some(VehicleMode::Boat) => Some(&s.boat),
+            _ => None,
+        };
+        let (mode, tuning, inverted, enabled, touch_gate) = lateral.map_or_else(
+            || (s.steering_mode, s.steering_tuning(), s.steering_invert, s.steering, s.steering_touch_gate),
+            |vehicle| (vehicle.mode, *vehicle.tuning(), vehicle.invert, vehicle.enabled, vehicle.touch_gate),
+        );
+        self.recenter_for_mode |= self.mode != mode;
+        self.mode = mode;
         self.deadzone_deg = tuning.deadzone_deg;
         self.lock_deg = tuning.lock_deg;
         self.sensitivity = tuning.sensitivity;
-        self.inverted = s.steering_invert;
+        self.inverted = inverted;
         self.expo = tuning.expo;
-        self.enabled = s.steering;
-        self.touch_gate = s.steering_touch_gate;
+        self.enabled = enabled;
+        self.touch_gate = touch_gate;
         self.smoothing_ms = tuning.smoothing_ms;
         self.shoulder_clutch = s.shoulder_clutch;
         self.plane = s.plane;
@@ -547,29 +659,57 @@ impl Tilt {
         clicked: bool,
         now: Instant,
     ) {
+        let (controls, active, recenter_gen) = {
+            let seat = SEAT.lock().unwrap_or_else(PoisonError::into_inner);
+            (
+                seat.controls(now),
+                ACTIVE_MODE.load(Ordering::Acquire) != 0,
+                RECENTER_GEN.load(Ordering::Acquire),
+            )
+        };
+        self.select_seat(controls);
         if !self.enabled && !self.plane.enabled {
             return;
         }
-        if !self.accept_report(now, dt_s) {
-            forget(id);
-            return;
-        }
-        let tapped = self.tap.update(touch, clicked, now) && is_live();
         if !touch.as_slice().is_empty() {
             self.touched = touch.any_touch();
         }
         let shoulder_clutch = self.shoulder_clutch && crate::input::shoulder_clutch_held();
         let car_allowed = !shoulder_clutch && self.touch_gate.allows(self.touched);
         let plane_allowed = !shoulder_clutch && self.plane.touch_gate.allows(self.touched);
-        let clutched = (is_active(VehicleMode::Car) && !car_allowed)
-            || (is_active(VehicleMode::Plane) && !plane_allowed);
+        let clutched = self.seat.is_some_and(|mode| {
+            !(if mode.is_flight() { plane_allowed } else { car_allowed })
+        });
+        // A menu or phone can block output while the user is still holding the
+        // clutch. Keep its input state until a valid pose can consume the release.
+        if active && clutched {
+            self.was_clutched = true;
+        }
+        if dt_s == 0.0 {
+            // A packet without a usable interval may be a duplicate or the first
+            // packet after a timing gap. Only a fresh measurement resumes control.
+            self.pose_valid = false;
+            self.wheel.correction = Correction::DuplicateSample;
+            if clutched {
+                let mut pads = PADS.lock().unwrap_or_else(PoisonError::into_inner);
+                if let Some(sample) = pads.samples.iter_mut().find(|sample| sample.id == id) {
+                    sample.car = 0.0;
+                    sample.plane = [0.0; 2];
+                }
+            }
+            return;
+        }
+        self.accept_report(now, dt_s);
+        let tapped = self.tap.update(touch, clicked, now) && active;
         let reacquire = self.reacquire_pending;
         self.pose_valid = self.update_pose(gyro_dps, accel_g, dt_s);
         if !self.pose_valid {
-            forget(id);
+            let mut pads = PADS.lock().unwrap_or_else(PoisonError::into_inner);
+            if let Some(sample) = pads.samples.iter_mut().find(|sample| sample.id == id) {
+                sample.mode = None;
+            }
             return;
         }
-        let recenter_gen = RECENTER_GEN.load(Ordering::Acquire);
         if tapped || recenter_gen != self.seen_gen || self.neutral_right.is_none()
             || (self.was_clutched && !clutched)
         {
@@ -581,7 +721,7 @@ impl Tilt {
         } else if self.recenter_for_mode {
             self.recenter_wheel();
         }
-        self.was_clutched = clutched;
+        self.was_clutched &= clutched;
         let car = self.car_input();
         self.smoothed_car = if !car_allowed {
             0.0
@@ -594,6 +734,7 @@ impl Tilt {
         let sample = Sample {
             id,
             generation: recenter_gen,
+            mode: self.seat,
             car: self.smoothed_car,
             #[cfg(all(not(pengvin), feature = "vise"))]
             recenter_count: self.recenter_count,
@@ -601,9 +742,9 @@ impl Tilt {
             at: now,
         };
         let mut pads = PADS.lock().unwrap_or_else(PoisonError::into_inner);
-        match pads.iter_mut().find(|p| p.id == id) {
+        match pads.samples.iter_mut().find(|p| p.id == id) {
             Some(entry) => *entry = sample,
-            None => pads.push(sample),
+            None => pads.samples.push(sample),
         }
     }
 
@@ -645,7 +786,8 @@ impl Tilt {
         if dt_s > 0.0 {
             self.last_fresh_report = Some(now);
         }
-        if resumed && self.enabled && !is_active(VehicleMode::Plane) {
+        let flight_active = self.seat.is_some_and(|mode| mode.is_flight() && is_active(mode));
+        if resumed && self.enabled && !flight_active {
             if dt_s == 0.0 {
                 return false; // A duplicate report cannot revive stale steering.
             }
@@ -778,6 +920,7 @@ mod replay;
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::config::SteeringProfile;
 
     fn gravity(right_deg: f32, pitch_deg: f32) -> [f32; 3] {
         let (r, p) = (right_deg.to_radians(), pitch_deg.to_radians());
@@ -894,6 +1037,7 @@ mod tests {
 
     #[test]
     fn a_hid_gap_discards_duplicates_and_reacquires_on_fresh_input() {
+        let _context = VEHICLE_CONTEXT_TEST_LOCK.lock().unwrap();
         let mut tilt = upright_wheel();
         let start = Instant::now();
         let contact = TouchPackets::default();
@@ -914,6 +1058,7 @@ mod tests {
 
     #[test]
     fn a_25_degree_turn_survives_a_hid_gap_and_returns_to_zero_when_levelled() {
+        let _context = VEHICLE_CONTEXT_TEST_LOCK.lock().unwrap();
         let contact = TouchPackets::default();
         for (id, settings, start_up, turn_rate) in [
             (735, Settings { steering: true, ..Settings::default() }, gravity(0.0, 90.0), [0.0, -100.0, 0.0]),
@@ -953,7 +1098,11 @@ mod tests {
 
     #[test]
     fn moving_the_controller_during_a_hid_gap_reacquires_the_new_angle() {
-        let mut tilt = Tilt::from_settings(Settings { steering: true, ..Settings::default() });
+        let _context = VEHICLE_CONTEXT_TEST_LOCK.lock().unwrap();
+        // Compare to the linear wheel curve, independent of the selected factory preset.
+        let mut tilt = Tilt::from_settings(Settings {
+            steering: true, steering_profile: SteeringProfile::Custom, ..Settings::default()
+        });
         let mut now = Instant::now();
         let mut up = gravity(0.0, 90.0);
         let contact = TouchPackets::default();
@@ -986,6 +1135,7 @@ mod tests {
 
     #[test]
     fn a_recenter_gen_change_during_a_hid_gap_still_recenters() {
+        let _context = VEHICLE_CONTEXT_TEST_LOCK.lock().unwrap();
         let mut tilt = upright_wheel();
         let start = Instant::now();
         let contact = TouchPackets::default();
@@ -1006,6 +1156,7 @@ mod tests {
 
     #[test]
     fn a_dt_over_point_one_keeps_the_steering_center() {
+        let _context = VEHICLE_CONTEXT_TEST_LOCK.lock().unwrap();
         let mut tilt = upright_wheel();
         let mut now = Instant::now();
         let mut up = gravity(0.0, 0.0);
@@ -1048,6 +1199,221 @@ mod tests {
             *now += Duration::from_millis(2);
             tilt.update(id, rate, *up, dt, &contact, false, *now);
             assert!(tilt.pose_valid);
+        }
+    }
+
+    #[test]
+    fn a_missing_lateral_seat_mutes_output_and_preserves_center_for_less_than_500_ms() {
+        let _context = VEHICLE_CONTEXT_TEST_LOCK.lock().unwrap();
+        let id = 742;
+        let contact = TouchPackets::default();
+        for mode in [VehicleMode::Motorcycle, VehicleMode::Boat] {
+            for car_enabled in [false, true] {
+                for gap_ms in [20, 499, 500] {
+                    let mut now = Instant::now();
+                    update_context(false, false, false, now);
+                    let mut settings = Settings {
+                        steering: car_enabled, steering_mode: SteeringMode::SideTilt, ..Settings::default()
+                    };
+                    settings.motorcycle.enabled = true;
+                    settings.motorcycle.mode = SteeringMode::Wheel;
+                    settings.motorcycle.profile = SteeringProfile::Custom;
+                    settings.motorcycle.tuning_mut().smoothing_ms = 0.0;
+                    settings.motorcycle.tuning_mut().lock_deg = 45.0;
+                    settings.boat = settings.motorcycle;
+                    let mut tilt = Tilt::from_settings(settings);
+                    let mut up = gravity(0.0, 0.0);
+                    update_vehicle(Some(mode), false, now);
+                    drive_update(&mut tilt, id, [0.0; 3], &mut up, 1, &mut now);
+                    drive_update(&mut tilt, id, [0.0, 0.0, -100.0], &mut up, 100, &mut now);
+                    let before = tilt.smoothed_car;
+                    let count = tilt.recenter_count;
+                    assert!(before > 0.4 && has_control_sample());
+
+                    update_vehicle(None, false, now);
+                    assert!(!has_control_sample());
+                    for ms in (1..gap_ms).step_by(2) {
+                        tilt.update(id, [0.0; 3], up, 0.002, &contact, false, now + Duration::from_millis(ms));
+                        assert_eq!(tilt.mode, SteeringMode::Wheel);
+                        assert!(!has_control_sample());
+                    }
+                    now += Duration::from_millis(gap_ms);
+                    update_vehicle(Some(mode), false, now);
+                    tilt.update(id, [0.0; 3], up, 0.002, &contact, false, now);
+                    if gap_ms == 500 {
+                        assert_eq!(tilt.recenter_count, count + 1);
+                        assert_eq!(tilt.smoothed_car, 0.0);
+                    } else {
+                        assert_eq!(tilt.recenter_count, count);
+                        assert!((tilt.smoothed_car - before).abs() < 0.001);
+                        drive_update(&mut tilt, id, [0.0, 0.0, 100.0], &mut up, 100, &mut now);
+                        assert!(tilt.smoothed_car.abs() < 0.001);
+                    }
+                    forget(id);
+                    update_context(false, false, false, now);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn brief_seat_loss_still_centers_on_a_new_category_or_flight_entry() {
+        let _context = VEHICLE_CONTEXT_TEST_LOCK.lock().unwrap();
+        let id = 743;
+        for (previous, next) in [
+            (VehicleMode::Motorcycle, VehicleMode::Boat),
+            (VehicleMode::Motorcycle, VehicleMode::Plane),
+            (VehicleMode::Plane, VehicleMode::Plane),
+        ] {
+            let mut now = Instant::now();
+            update_context(false, false, false, now);
+            let mut settings = wheel_settings();
+            settings.motorcycle.enabled = true;
+            settings.motorcycle.mode = SteeringMode::Wheel;
+            settings.boat = settings.motorcycle;
+            settings.plane.enabled = true;
+            let mut tilt = Tilt::from_settings(settings);
+            let mut up = gravity(0.0, 0.0);
+            update_vehicle(Some(previous), false, now);
+            drive_update(&mut tilt, id, [0.0; 3], &mut up, 1, &mut now);
+            drive_update(&mut tilt, id, [60.0, 0.0, -100.0], &mut up, 100, &mut now);
+            assert!(tilt.smoothed_car > 0.2);
+            let count = tilt.recenter_count;
+
+            update_vehicle(None, false, now);
+            drive_update(&mut tilt, id, [0.0; 3], &mut up, 10, &mut now);
+            update_vehicle(Some(next), false, now);
+            drive_update(&mut tilt, id, [0.0; 3], &mut up, 1, &mut now);
+            assert_eq!(tilt.recenter_count, count + 1);
+            assert_eq!(tilt.smoothed_car, 0.0);
+            assert_eq!(tilt.plane_inputs(), [0.0; 2]);
+            forget(id);
+            update_context(false, false, false, now);
+        }
+    }
+
+    #[test]
+    fn steering_keeps_one_pad_until_it_expires_or_disconnects() {
+        let _context = VEHICLE_CONTEXT_TEST_LOCK.lock().unwrap();
+        let (first, second) = (744, 745);
+        let mut settings = wheel_settings();
+        settings.steering_profile = SteeringProfile::Custom;
+        settings.steering_tuning_mut().smoothing_ms = 0.0;
+        let mut now = Instant::now();
+        update_context(false, false, false, now);
+        update_vehicle(Some(VehicleMode::Car), false, now);
+        let mut turn = Tilt::from_settings(settings);
+        let mut idle = Tilt::from_settings(settings);
+        let mut up = gravity(0.0, 0.0);
+        let level = up;
+        let contact = TouchPackets::default();
+        drive_update(&mut turn, first, [0.0; 3], &mut up, 1, &mut now);
+        drive_update(&mut turn, first, [0.0, 0.0, -100.0], &mut up, 100, &mut now);
+        let turning = current_value();
+        assert!(turning > 0.4);
+        for _ in 0..10 {
+            now += Duration::from_millis(1);
+            idle.update(second, [0.0; 3], level, 0.002, &contact, false, now);
+            assert!((current_value() - turning).abs() < 0.001);
+            drive_update(&mut turn, first, [0.0; 3], &mut up, 1, &mut now);
+        }
+
+        let generation = RECENTER_GEN.load(Ordering::Acquire);
+        let selected = |at| PADS.lock().unwrap().select(VehicleMode::Car, generation, at).map(|p| p.id);
+        let expires = now + CAR_REPORT_GAP;
+        turn.update(first, [0.0; 3], up, 0.11, &contact, false, now + Duration::from_millis(1));
+        idle.update(second, [0.0; 3], level, 0.002, &contact, false, expires - Duration::from_millis(1));
+        assert_eq!(selected(expires - Duration::from_millis(1)), None);
+        assert_eq!(selected(expires), Some(second));
+
+        turn.update(first, [0.0; 3], up, 0.002, &contact, false, expires);
+        assert_eq!(selected(expires), Some(second));
+        forget(second);
+        assert_eq!(selected(expires), Some(first));
+        forget(first);
+        update_context(false, false, false, expires);
+    }
+
+    #[test]
+    fn a_blocked_seat_waits_for_the_clutch_release_and_a_valid_pose() {
+        use crate::input::{self, LB, RB};
+        use crate::touchpad::{TouchFrame, TouchPoint};
+
+        let _context = VEHICLE_CONTEXT_TEST_LOCK.lock().unwrap();
+        let id = 746;
+        let no_touch = TouchPackets::default();
+        let down = TouchPackets::one(TouchFrame {
+            width: 1920, points: [Some(TouchPoint { id: 1, x: 120, y: 200 }), None],
+        });
+        let up_touch = TouchPackets::one(TouchFrame { width: 1920, points: [None; 2] });
+        let publish_buttons = |buttons| {
+            #[cfg(not(pengvin))]
+            input::publish_buttons(input::Source::Hid, id, buttons, 0, crate::remap::bindings::Layout::DualSense);
+            #[cfg(pengvin)]
+            input::publish(input::Source::Hid, id, buttons);
+        };
+        for mode in [VehicleMode::Car, VehicleMode::Plane] {
+            // None releases touch. In the shoulder cases the other button stays held.
+            for remaining_shoulder in [None, Some(LB), Some(RB)] {
+                for release_during_block in [false, true] {
+                    let mut settings = wheel_settings();
+                    settings.steering_touch_gate = TouchGate::PauseWhileTouched;
+                    settings.shoulder_clutch = remaining_shoulder.is_some();
+                    settings.plane.enabled = true;
+                    settings.plane.touch_gate = TouchGate::PauseWhileTouched;
+                    let mut tilt = Tilt::from_settings(settings);
+                    let mut now = Instant::now();
+                    let mut up = gravity(0.0, 0.0);
+                    update_context(false, false, false, now);
+                    update_vehicle(Some(mode), false, now);
+                    drive_update(&mut tilt, id, [0.0; 3], &mut up, 1, &mut now);
+                    drive_update(&mut tilt, id, [60.0, 0.0, -100.0], &mut up, 100, &mut now);
+                    let count = tilt.recenter_count;
+                    assert!(tilt.smoothed_car > 0.2);
+
+                    let (held, release) = if remaining_shoulder.is_some() {
+                        publish_buttons(LB | RB);
+                        (&no_touch, &no_touch)
+                    } else {
+                        (&down, &up_touch)
+                    };
+                    tilt.update(id, [0.0; 3], up, 0.0, held, false, now);
+                    update_vehicle(Some(mode), true, now);
+                    for _ in 0..10 {
+                        now += Duration::from_millis(2);
+                        tilt.update(id, [0.0; 3], up, 0.002, held, false, now);
+                        assert_eq!(tilt.recenter_count, count);
+                    }
+                    if !release_during_block {
+                        update_vehicle(Some(mode), false, now);
+                        tilt.update(id, [0.0; 3], up, 0.002, held, false, now);
+                        assert_eq!(tilt.recenter_count, count);
+                        assert_eq!(tilt.smoothed_car, 0.0);
+                    }
+
+                    // Set a different neutral grip before releasing the clutch.
+                    drive_update(&mut tilt, id, [-30.0, 0.0, 50.0], &mut up, 100, &mut now);
+                    assert_eq!(tilt.recenter_count, count);
+                    if let Some(buttons) = remaining_shoulder {
+                        publish_buttons(buttons);
+                    }
+                    now += Duration::from_millis(2);
+                    tilt.update(id, [0.0; 3], up, 0.0, release, false, now);
+                    tilt.update(id, [0.0; 3], up, 0.11, release, false, now);
+                    assert_eq!(tilt.recenter_count, count);
+                    now += Duration::from_millis(2);
+                    tilt.update(id, [0.0; 3], up, 0.002, release, false, now);
+                    assert_eq!(tilt.recenter_count, count + 1);
+                    update_vehicle(Some(mode), false, now);
+                    drive_update(&mut tilt, id, [0.0; 3], &mut up, 1, &mut now);
+                    assert_eq!(tilt.recenter_count, count + 1);
+                    assert_eq!(tilt.smoothed_car, 0.0);
+                    assert!(tilt.plane_inputs().iter().all(|axis| axis.abs() < 0.001));
+                    input::forget(input::Source::Hid, id);
+                    forget(id);
+                    update_context(false, false, false, now);
+                }
+            }
         }
     }
 
@@ -1198,6 +1564,26 @@ mod tests {
             rotate_wheel(&mut tilt, [0.0, 0.0, -180.0 * side], 40);
             assert!((tilt.wheel.angle_deg - angle - 14.4 * side).abs() < 0.05);
         }
+    }
+
+    #[test]
+    fn switching_between_motorcycle_and_car_uses_their_own_controls() {
+        let mut settings = Settings { steering: true, steering_mode: SteeringMode::Wheel, ..Settings::default() };
+        settings.motorcycle.enabled = true;
+        settings.motorcycle.mode = SteeringMode::SideTilt;
+        settings.motorcycle.invert = true;
+        settings.motorcycle.touch_gate = TouchGate::PauseWhileTouched;
+        settings.motorcycle.tuning_mut().lock_deg = 28.0;
+        let mut tilt = Tilt::from_settings(settings);
+        tilt.select_seat(Some(VehicleMode::Motorcycle));
+        assert_eq!(tilt.mode, SteeringMode::SideTilt);
+        assert_eq!(tilt.lock_deg, 28.0);
+        assert_eq!(tilt.touch_gate, TouchGate::PauseWhileTouched);
+        assert!(tilt.inverted);
+        tilt.select_seat(Some(VehicleMode::Car));
+        assert_eq!(tilt.mode, SteeringMode::Wheel);
+        assert_eq!(tilt.lock_deg, settings.steering_tuning().lock_deg);
+        assert!(!tilt.inverted);
     }
 
     #[test]

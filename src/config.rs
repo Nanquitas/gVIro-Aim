@@ -251,6 +251,8 @@ impl SteeringMode {
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum SteeringProfile {
+    // INIs without a selected profile store their tuning in the Custom sliders.
+    // New files select a profile explicitly for each vehicle type.
     #[default]
     Custom,
     Responsive,
@@ -295,13 +297,24 @@ pub struct SteeringTuning {
     pub speed_softening: f32,
 }
 
-// Each field keeps its original unprefixed INI key in Custom.
-const STEERING_KEYS: [[&str; 6]; 4] = [
-    ["steering_sensitivity", "steering_deadzone_deg", "steering_lock_deg", "steering_expo", "steering_smoothing_ms", "steering_speed_softening"],
-    ["steering_responsive_sensitivity", "steering_responsive_deadzone_deg", "steering_responsive_lock_deg", "steering_responsive_expo", "steering_responsive_smoothing_ms", "steering_responsive_speed_softening"],
-    ["steering_balanced_sensitivity", "steering_balanced_deadzone_deg", "steering_balanced_lock_deg", "steering_balanced_expo", "steering_balanced_smoothing_ms", "steering_balanced_speed_softening"],
-    ["steering_comfort_sensitivity", "steering_comfort_deadzone_deg", "steering_comfort_lock_deg", "steering_comfort_expo", "steering_comfort_smoothing_ms", "steering_comfort_speed_softening"],
-];
+macro_rules! tuning_keys {
+    ($base:literal, $profile:literal) => {[
+        concat!($base, $profile, "_sensitivity"),
+        concat!($base, $profile, "_deadzone_deg"),
+        concat!($base, $profile, "_lock_deg"),
+        concat!($base, $profile, "_expo"),
+        concat!($base, $profile, "_smoothing_ms"),
+        concat!($base, $profile, "_speed_softening"),
+    ]};
+    ($base:literal) => {[
+        tuning_keys!($base, ""),
+        tuning_keys!($base, "_responsive"),
+        tuning_keys!($base, "_balanced"),
+        tuning_keys!($base, "_comfort"),
+    ]};
+}
+
+const STEERING_KEYS: [[&str; 6]; 4] = tuning_keys!("steering");
 const STEERING_ENV: [&str; 6] = [
     "LARP_DS_GYRO_STEERING_SENS", "LARP_DS_GYRO_STEERING_DEADZONE", "LARP_DS_GYRO_STEERING_LOCK",
     "LARP_DS_GYRO_STEERING_EXPO", "LARP_DS_GYRO_STEERING_SMOOTHING", "LARP_DS_GYRO_STEERING_SPEED_SOFTENING",
@@ -317,6 +330,102 @@ impl SteeringTuning {
         Self { sensitivity, deadzone_deg, lock_deg, expo, smoothing_ms, speed_softening }
     }
 }
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct LateralSettings {
+    pub enabled: bool,
+    pub mode: SteeringMode,
+    pub invert: bool,
+    pub touch_gate: TouchGate,
+    pub profile: SteeringProfile,
+    profiles: [SteeringTuning; 4],
+}
+
+impl LateralSettings {
+    fn new(profile: SteeringProfile) -> Self {
+        Self {
+            enabled: false,
+            mode: SteeringMode::Auto,
+            invert: false,
+            touch_gate: TouchGate::Off,
+            profile,
+            profiles: SteeringProfile::ALL.map(SteeringProfile::tuning),
+        }
+    }
+
+    pub(crate) fn tuning(&self) -> &SteeringTuning {
+        &self.profiles[self.profile as usize]
+    }
+
+    pub(crate) fn tuning_mut(&mut self) -> &mut SteeringTuning {
+        &mut self.profiles[self.profile as usize]
+    }
+
+    pub(crate) fn reset_profile(&mut self) {
+        *self.tuning_mut() = self.profile.tuning();
+    }
+
+    fn read(map: &HashMap<String, String>, keys: &LateralKeys) -> Self {
+        let get = |key| map.get(key).map(String::as_str).unwrap_or_default();
+        let profile = SteeringProfile::ALL.into_iter()
+            .find(|profile| get(keys.profile).eq_ignore_ascii_case(profile.key()))
+            .unwrap_or_default();
+        let profiles = SteeringProfile::ALL.map(|profile| {
+            let defaults = profile.tuning().values();
+            SteeringTuning::from_values(std::array::from_fn(|i| {
+                let (min, max) = STEERING_RANGES[i];
+                get(keys.tuning[profile as usize][i]).parse::<f32>().ok()
+                    .filter(|value| value.is_finite())
+                    .unwrap_or(defaults[i])
+                    .clamp(min, max)
+            }))
+        });
+        Self {
+            enabled: parse_bool(get(keys.enabled)).unwrap_or(false),
+            mode: SteeringMode::parse(get(keys.mode)),
+            invert: parse_bool(get(keys.invert)).unwrap_or(false),
+            touch_gate: TouchGate::parse(get(keys.touch_gate)),
+            profile,
+            profiles,
+        }
+    }
+
+    fn write(self, values: &mut Vec<(&'static str, String)>, keys: &LateralKeys) {
+        values.extend([
+            (keys.enabled, self.enabled.to_string()),
+            (keys.mode, self.mode.key().into()),
+            (keys.invert, self.invert.to_string()),
+            (keys.touch_gate, self.touch_gate.as_str().into()),
+            (keys.profile, self.profile.key().into()),
+        ]);
+        for (fields, tuning) in keys.tuning.into_iter().zip(self.profiles) {
+            values.extend(fields.into_iter().zip(tuning.values().map(|value| format!("{value:.2}"))));
+        }
+    }
+}
+
+struct LateralKeys {
+    enabled: &'static str,
+    mode: &'static str,
+    invert: &'static str,
+    touch_gate: &'static str,
+    profile: &'static str,
+    tuning: [[&'static str; 6]; 4],
+}
+
+macro_rules! lateral_keys {
+    ($prefix:literal) => { LateralKeys {
+        enabled: $prefix,
+        mode: concat!($prefix, "_mode"),
+        invert: concat!($prefix, "_invert"),
+        touch_gate: concat!($prefix, "_touch_gate"),
+        profile: concat!($prefix, "_profile"),
+        tuning: tuning_keys!($prefix),
+    } };
+}
+
+const MOTORCYCLE_KEYS: LateralKeys = lateral_keys!("motorcycle");
+const BOAT_KEYS: LateralKeys = lateral_keys!("boat");
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Settings {
@@ -347,6 +456,8 @@ pub struct Settings {
     pub steering_invert: bool,
     pub steering_touch_gate: TouchGate,
     pub plane: PlaneSettings,
+    pub motorcycle: LateralSettings,
+    pub boat: LateralSettings,
     /// Virtual-key code to toggle the live settings menu (`None` = disabled). Default: `VK_F4` (`0x73`).
     pub menu_vk: Option<u32>,
     /// Leave the configured key intact when its shortcut is switched off.
@@ -626,11 +737,13 @@ impl Default for Settings {
             shoulder_clutch: false,
             steering: false,
             steering_mode: SteeringMode::default(),
-            steering_profile: SteeringProfile::Custom,
+            steering_profile: SteeringProfile::Balanced,
             steering_profiles: SteeringProfile::ALL.map(SteeringProfile::tuning),
             steering_invert: false,
             steering_touch_gate: TouchGate::Off,
             plane: PlaneSettings::default(),
+            motorcycle: LateralSettings::new(SteeringProfile::Balanced),
+            boat: LateralSettings::new(SteeringProfile::Comfort),
             menu_vk: Some(DEFAULT_MENU_VK),
             keyboard_menu: true,
             controller_menu: true,
@@ -779,6 +892,8 @@ impl Settings {
         for (keys, tuning) in STEERING_KEYS.into_iter().zip(self.steering_profiles) {
             values.extend(keys.into_iter().zip(tuning.values().map(|value| format!("{value:.2}"))));
         }
+        self.motorcycle.write(&mut values, &MOTORCYCLE_KEYS);
+        self.boat.write(&mut values, &BOAT_KEYS);
         values
     }
 
@@ -900,6 +1015,8 @@ impl Settings {
             steering_invert,
             steering_touch_gate,
             plane,
+            motorcycle: LateralSettings::read(&map, &MOTORCYCLE_KEYS),
+            boat: LateralSettings::read(&map, &BOAT_KEYS),
             menu_vk,
             keyboard_menu,
             controller_menu,
@@ -1782,6 +1899,41 @@ mod tests {
     use super::*;
 
     #[test]
+    fn motorcycle_profiles_round_trip_and_restore_independently() {
+        let ini = "steering_lock_deg = 61\nmotorcycle = true\nmotorcycle_mode = side_tilt\nmotorcycle_profile = balanced\nmotorcycle_balanced_lock_deg = 32\n";
+        let mut settings = Settings::parse_with_env(ini, |_| None);
+        assert!(settings.motorcycle.enabled);
+        assert_eq!(settings.motorcycle.mode, SteeringMode::SideTilt);
+        assert_eq!(settings.motorcycle.tuning().lock_deg, 32.0);
+        settings.motorcycle.profile = SteeringProfile::Custom;
+        settings.motorcycle.tuning_mut().lock_deg = 33.0;
+        settings.motorcycle.profile = SteeringProfile::Balanced;
+        settings.motorcycle.reset_profile();
+        assert_eq!(settings.motorcycle.tuning().lock_deg, 45.0);
+        assert_eq!(settings.steering_tuning().lock_deg, 61.0);
+        settings.motorcycle.profile = SteeringProfile::Custom;
+        assert_eq!(settings.motorcycle.tuning().lock_deg, 33.0);
+        let saved = settings.render_ini(ini, |_| None);
+        assert_eq!(Settings::parse_with_env(&saved, |_| None), settings);
+        assert!(!Settings::default().motorcycle.enabled);
+    }
+
+    #[test]
+    fn boat_uses_separate_ini_keys_and_profiles() {
+        let ini = "boat = true\nboat_profile = balanced\nboat_balanced_lock_deg = 29\nmotorcycle_balanced_lock_deg = 38\n";
+        let mut settings = Settings::parse_with_env(ini, |_| None);
+        assert!(settings.boat.enabled);
+        assert_eq!(settings.boat.tuning().lock_deg, 29.0);
+        settings.boat.reset_profile();
+        assert_eq!(settings.boat.tuning().lock_deg, 45.0);
+        settings.motorcycle.profile = SteeringProfile::Balanced;
+        assert_eq!(settings.motorcycle.tuning().lock_deg, 38.0);
+        let saved = settings.render_ini(ini, |_| None);
+        assert_eq!(Settings::parse_with_env(&saved, |_| None), settings);
+        assert!(!Settings::default().boat.enabled);
+    }
+
+    #[test]
     fn plane_opt_in_and_axis_settings_round_trip_without_changing_car_controls() {
         let ini = "steering = true\nsteering_sensitivity = 2.30\n";
         let mut settings = Settings::parse_with_env(ini, |_| None);
@@ -1876,6 +2028,24 @@ mod tests {
         assert_eq!(Settings::parse_with_env(&saved, |_| None), s);
         let s = Settings::parse_with_env(ini, |k| (k == "LARP_DS_GYRO_INVERT_X").then(|| "off".into()));
         assert_eq!(s.gains(false), [1.5, 1.0]);
+    }
+
+    #[test]
+    fn new_steering_profiles_preserve_unprofiled_ini_tuning() {
+        let fresh = Settings::parse_with_env(DEFAULT_INI, |_| None);
+        assert_eq!(fresh.steering_profile, SteeringProfile::Balanced);
+        assert_eq!(fresh.motorcycle.profile, SteeringProfile::Balanced);
+        assert_eq!(fresh.boat.profile, SteeringProfile::Comfort);
+        assert!(!fresh.steering && !fresh.motorcycle.enabled && !fresh.boat.enabled);
+
+        let existing = "steering_lock_deg = 58\nmotorcycle_sensitivity = 1.7\nboat_expo = 0.42\n";
+        let saved = Settings::parse_with_env(existing, |_| None);
+        assert_eq!(saved.steering_profile, SteeringProfile::Custom);
+        assert_eq!(saved.motorcycle.profile, SteeringProfile::Custom);
+        assert_eq!(saved.boat.profile, SteeringProfile::Custom);
+        assert_eq!(saved.steering_tuning().lock_deg, 58.0);
+        assert_eq!(saved.motorcycle.tuning().sensitivity, 1.7);
+        assert_eq!(saved.boat.tuning().expo, 0.42);
     }
 
     #[test]

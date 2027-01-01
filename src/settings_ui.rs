@@ -10,7 +10,7 @@ pub(crate) enum Value {
     Bool(fn(Settings) -> bool, fn(&mut Settings, bool)),
     Float(fn(Settings) -> f32, fn(&mut Settings, f32), f32, f32, f32),
     List(fn(Settings) -> i32, fn(&mut Settings, i32), &'static [&'static CStr]),
-    RestoreSteeringProfile,
+    RestoreSteeringProfile(fn(&mut Settings)),
     RecordSteering,
     SaveSteeringCapture,
     OpenRemapping,
@@ -40,6 +40,41 @@ macro_rules! steering_slider {
     ($field:ident, $min:literal, $max:literal, $step:literal) => {
         Value::Float(|s| s.steering_tuning().$field, |s, value| s.steering_tuning_mut().$field = value, $min, $max, $step)
     };
+}
+
+macro_rules! lateral_slider {
+    ($vehicle:ident, $field:ident, $min:literal, $max:literal, $step:literal) => {
+        Value::Float(|s| s.$vehicle.tuning().$field, |s, value| s.$vehicle.tuning_mut().$field = value, $min, $max, $step)
+    };
+}
+
+macro_rules! lateral_rows {
+    ($vehicle:ident) => {&[
+        (c"Gyro Steering", switch!($vehicle.enabled)),
+        (c"Steering Mode", Value::List(
+            |s| s.$vehicle.mode as i32,
+            |s, value| s.$vehicle.mode = SteeringMode::from_index(value),
+            &[c"Wheel (A)", c"Side Tilt (B)", c"Auto (Grip)"],
+        )),
+        (c"Steering Profile", Value::List(
+            |s| s.$vehicle.profile as i32,
+            |s, value| s.$vehicle.profile = SteeringProfile::from_index(value),
+            &[c"Custom", c"Responsive", c"Balanced", c"Comfort"],
+        )),
+        (c"Restore Selected Profile", Value::RestoreSteeringProfile(|s| s.$vehicle.reset_profile())),
+        (c"Steering Sensitivity", lateral_slider!($vehicle, sensitivity, 0.2, 5.0, 0.1)),
+        (c"Steering Deadzone (degrees)", lateral_slider!($vehicle, deadzone_deg, 0.0, 15.0, 0.5)),
+        (c"Steering Lock (degrees)", lateral_slider!($vehicle, lock_deg, 10.0, 90.0, 1.0)),
+        (c"Invert Steering", switch!($vehicle.invert)),
+        (c"Steering Response Curve", lateral_slider!($vehicle, expo, 0.0, 1.0, 0.05)),
+        (c"Steering Smoothing (ms)", lateral_slider!($vehicle, smoothing_ms, 0.0, 100.0, 5.0)),
+        (c"High-Speed Center Softening (%)", Value::Float(
+            |s| s.$vehicle.tuning().speed_softening * 100.0,
+            |s, value| s.$vehicle.tuning_mut().speed_softening = value / 100.0,
+            0.0, 80.0, 5.0,
+        )),
+        (c"Steering Touchpad Gate", touch_gate!($vehicle.touch_gate)),
+    ]};
 }
 
 pub(crate) static TABS: &[Tab] = &[
@@ -73,7 +108,7 @@ pub(crate) static TABS: &[Tab] = &[
             |s, value| s.steering_profile = SteeringProfile::from_index(value),
             &[c"Custom", c"Responsive", c"Balanced", c"Comfort"],
         )),
-        (c"Restore Selected Profile", Value::RestoreSteeringProfile),
+        (c"Restore Selected Profile", Value::RestoreSteeringProfile(Settings::reset_steering_profile)),
         (c"Steering Sensitivity", steering_slider!(sensitivity, 0.2, 5.0, 0.1)),
         (c"Steering Deadzone (degrees)", steering_slider!(deadzone_deg, 0.0, 15.0, 0.5)),
         (c"Steering Lock (degrees)", steering_slider!(lock_deg, 10.0, 90.0, 1.0)),
@@ -110,21 +145,23 @@ pub(crate) static TABS: &[Tab] = &[
     (c"Remapping", c"Controller to Keyboard", &[
         (c"Choose a Button or Combo", Value::OpenRemapping),
     ]),
+    (c"Motorcycle", c"Motorcycle Steering", lateral_rows!(motorcycle)),
+    (c"Boat", c"Boat Steering", lateral_rows!(boat)),
 ];
 
 pub(crate) fn requires_vise(tab: &CStr, label: &str) -> bool {
-    tab == c"Plane" || label == "High-Speed Center Softening (%)"
+    [c"Plane", c"Motorcycle", c"Boat"].contains(&tab) || label == "High-Speed Center Softening (%)"
 }
 
 pub(crate) fn row_help(label: &CStr) -> &'static CStr {
     match label.to_bytes() {
-        b"Gyro Steering" => c"Use motion to steer from the driver's seat. If the car pulls to one side, use Steering Touchpad Gate to pause gyro and set a new center.",
+        b"Gyro Steering" => c"Use motion to steer this vehicle from the driver's seat. If steering pulls to one side, use Steering Touchpad Gate to pause gyro and set a new center.",
         b"Steering Mode" => c"Wheel (A): turn the controller like a wheel. Side Tilt (B): lower one grip and raise the other. Auto (Grip): use B flat or triggers-down, then blend to A as you raise the controller.",
         b"Steering Touchpad Gate" => c"Off leaves steering active while you touch the pad. Enable Pause on Touch to pause gyro, hold the controller straight and release to recenter. The left stick still works. A quick two-finger tap resets center in any gate mode.",
         b"Steering Profile" => c"Balanced is a starting point. Responsive turns quicker. Comfort softens small corrections. Custom starts with your existing settings. Each profile saves its own tuning.",
         b"Restore Selected Profile" => c"Restore the selected preset's sliders. Custom goes back to factory values. Other profiles and shared controls keep their settings.",
         b"Steering Sensitivity" => c"Scales how much steering the same tilt gives you. Start at 1.0. Raise it for quicker turns and lower it for finer control.",
-        b"Steering Deadzone (degrees)" => c"Controller tilt ignored around center. Raise it if the car wanders with steady hands. Lower it if fine corrections are hard to make. Try 1.5 to 2 degrees.",
+        b"Steering Deadzone (degrees)" => c"Controller tilt ignored around center. Raise it if the vehicle wanders with steady hands. Lower it if fine corrections are hard to make. Try 1.5 to 2 degrees.",
         b"Steering Lock (degrees)" => c"Controller tilt needed for full steering at sensitivity 1.0. A larger angle makes steering less abrupt. Try 45 degrees.",
         b"Invert Steering" => c"Reverse the direction of gyro steering. The left stick keeps its usual direction.",
         b"Steering Response Curve" => c"Higher values soften small movements around center while keeping full steering at the end. Try 0.55 for precise corrections.",

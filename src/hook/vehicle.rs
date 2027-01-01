@@ -266,14 +266,14 @@ unsafe extern "system" fn normalize_stick_detour(
             }
         }
     }
-    if vehicle_stick && steering::is_active(steering::VehicleMode::Car) {
+    if vehicle_stick && let Some(mode) = steering::active_mode().filter(|mode| !mode.is_flight()) {
         if !CAR_STICK_SEEN.swap(true, Ordering::Relaxed) {
             tracing::info!("GyroAim Native driving stick active in the driver seat");
         }
         // SAFETY: the verified left-stick caller passed this initialized X-channel
         // output to the original normalizer. Preserve its deadzone and Y axis.
         let manual = unsafe { output_x.read_unaligned() };
-        let sample = steering::current_car_sample();
+        let sample = steering::current_lateral_sample(mode);
         let gyro = sample.map_or(0.0, |sample| sample.car);
         let speed_tuning = CAR_SPEED_TUNING.load(Ordering::Relaxed);
         let low = f32::from_bits((speed_tuning >> 32) as u32);
@@ -294,7 +294,7 @@ unsafe extern "system" fn normalize_stick_detour(
         } else {
             manual
         };
-        if steering_capture::recording() {
+        if mode == steering::VehicleMode::Car && steering_capture::recording() {
             steering_capture::record(now, Event::Axis {
                 raw_stick_x: x,
                 manual,

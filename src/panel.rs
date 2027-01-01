@@ -182,7 +182,7 @@ pub fn act(act: Act) {
         Value::Bool(get, set) => set(&mut next, !get(before)),
         Value::Float(get, set, min, max, step) => set(&mut next, (get(before) + direction as f32 * step).clamp(min, max)),
         Value::List(get, set, options) => set(&mut next, (get(before) + direction).rem_euclid(options.len() as i32)),
-        Value::RestoreSteeringProfile if act == Act::Go => next.reset_steering_profile(),
+        Value::RestoreSteeringProfile(restore) if act == Act::Go => restore(&mut next),
         #[cfg(not(pengvin))]
         Value::OpenRemapping if act == Act::Go => { crate::menu::open_binding_picker(); }
         #[cfg(all(not(pengvin), feature = "vise"))]

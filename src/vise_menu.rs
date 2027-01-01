@@ -116,7 +116,7 @@ struct Page {
     api: GameUi,
     id: Id,
     rows: Vec<(Id, Value)>,
-    steering_mode_row: Option<Id>,
+    steering_mode_rows: Vec<(Id, fn(Settings) -> i32)>,
     requested: Option<Instant>,
     was_open: bool,
     route: Option<Route>,
@@ -256,7 +256,8 @@ pub(crate) fn poll() {
     let before = config::current();
     let mut after = before;
     let mut go_to_remap = false;
-    let mut restore_profile = false;
+    let mut sync_controls = false;
+    let mut restore_profile = Vec::new();
     let mut recording = None;
     let mut save_capture = false;
     for (row, value) in &page.rows {
@@ -264,18 +265,22 @@ pub(crate) fn poll() {
         match value {
             Value::Bool(_, set) => set(&mut after, integer != 0),
             Value::Float(_, set, min, max, _) if float.is_finite() => set(&mut after, float.clamp(*min, *max)),
-            Value::List(_, set, options) if (0..options.len() as i32).contains(&integer) => set(&mut after, integer),
-            Value::RestoreSteeringProfile => restore_profile = true,
+            Value::List(_, set, options) if (0..options.len() as i32).contains(&integer) => {
+                set(&mut after, integer);
+                sync_controls = true;
+            }
+            Value::RestoreSteeringProfile(restore) => restore_profile.push(restore),
             Value::RecordSteering if open != 0 => recording = Some(integer != 0),
             Value::SaveSteeringCapture if open != 0 => save_capture = true,
             Value::OpenRemapping => go_to_remap = true,
             _ => {}
         }
     }
-    if restore_profile {
-        after.reset_steering_profile();
+    for restore in restore_profile {
+        restore(&mut after);
+        sync_controls = true;
     }
-    if open != 0 && (restore_profile || after.steering_profile != before.steering_profile) {
+    if open != 0 && sync_controls {
         page.sync(after);
     }
     if open != 0 && go_to_remap {
@@ -289,10 +294,16 @@ pub(crate) fn poll() {
         page.requested = None;
     }
     let mut focused = 0;
-    let show_guide = open != 0 && !page.picker_active
-        && api.focused_row.is_some_and(|get| get(api.ctx, page.id, &mut focused) == OK
-            && page.steering_mode_row == Some(focused));
-    steering_guide::show(show_guide.then_some(after.steering_mode));
+    let guide_mode = if open != 0 && !page.picker_active
+        && api.focused_row.is_some_and(|get| get(api.ctx, page.id, &mut focused) == OK)
+    {
+        page.steering_mode_rows.iter()
+            .find(|(row, _)| *row == focused)
+            .map(|(_, get)| crate::config::SteeringMode::from_index(get(after)))
+    } else {
+        None
+    };
+    steering_guide::show(guide_mode);
     drop(state);
     if after != before {
         config::update_and_save(after);
@@ -334,7 +345,7 @@ impl Page {
         let mut id = 0;
         if create(api.ctx, c"gVIro Aim".as_ptr(), &mut id) != OK { return None }
         let mut page = Self {
-            api, id, rows: Vec::new(), steering_mode_row: None, requested: None, was_open: false, route: None, picker_active: false,
+            api, id, rows: Vec::new(), steering_mode_rows: Vec::new(), requested: None, was_open: false, route: None, picker_active: false,
         };
         let rows = (|| {
             let mut rows = Vec::new();
@@ -374,14 +385,14 @@ impl Page {
                         Value::RecordSteering => {
                             desc.int_value = steering_capture::recording().into();
                         }
-                        Value::OpenRemapping | Value::RestoreSteeringProfile | Value::SaveSteeringCapture => {
+                        Value::OpenRemapping | Value::RestoreSteeringProfile(_) | Value::SaveSteeringCapture => {
                             desc.kind = 4;
                         }
                     }
                     let mut row = 0;
                     if add_row(api.ctx, section, &desc, &mut row) != OK { return None }
-                    if *label == c"Steering Mode" {
-                        page.steering_mode_row = Some(row);
+                    if *label == c"Steering Mode" && let Value::List(get, _, _) = *value {
+                        page.steering_mode_rows.push((row, get));
                     }
                     rows.push((row, *value));
                 }
