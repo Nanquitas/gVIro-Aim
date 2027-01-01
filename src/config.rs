@@ -527,6 +527,8 @@ pub struct Settings {
     pub steering_invert: bool,
     pub steering_touch_gate: TouchGate,
     pub steering_recenter_gesture: RecenterGesture,
+    pub adaptive_vehicle_response: bool,
+    pub vehicle_response_strength: f32,
     pub plane: PlaneSettings,
     pub helicopter: PlaneSettings,
     pub motorcycle: LateralSettings,
@@ -795,7 +797,7 @@ fn reset_and_save() {
 
 /// Writes `text` to `path` by replacing a temporary file, so a failed write
 /// never truncates the user's existing configuration.
-fn save_text(path: &Path, text: &str) -> std::io::Result<()> {
+pub(crate) fn save_text(path: &Path, text: &str) -> std::io::Result<()> {
     if let Some(parent) = path.parent()
         && !parent.as_os_str().is_empty()
     {
@@ -876,6 +878,19 @@ impl Settings {
             self.menu_vk = Some(DEFAULT_MENU_VK);
         }
     }
+}
+
+#[test]
+fn automatic_response_preserves_the_old_opt_out_and_strength() {
+    let legacy = Settings::parse_with_env("adaptive_car_response = false\ncar_response_strength = 0.8\n", |_| None);
+    assert!(!legacy.adaptive_vehicle_response);
+    assert_eq!(legacy.vehicle_response_strength, 0.8);
+    let current = Settings::parse_with_env(
+        "adaptive_car_response = false\ncar_response_strength = 0.8\nadaptive_vehicle_response = true\nvehicle_response_strength = 0.35\n",
+        |_| None,
+    );
+    assert!(current.adaptive_vehicle_response);
+    assert_eq!(current.vehicle_response_strength, 0.35);
 }
 
 #[test]
@@ -992,6 +1007,8 @@ impl Default for Settings {
             steering_invert: false,
             steering_touch_gate: TouchGate::Off,
             steering_recenter_gesture: RecenterGesture::default(),
+            adaptive_vehicle_response: true,
+            vehicle_response_strength: 0.5,
             plane: PlaneSettings::default(),
             helicopter: PlaneSettings::default(),
             motorcycle: LateralSettings::new(SteeringProfile::Balanced),
@@ -1140,6 +1157,8 @@ impl Settings {
             ("steering_invert", self.steering_invert.to_string()),
             ("steering_touch_gate", self.steering_touch_gate.as_str().into()),
             ("steering_recenter_gesture", self.steering_recenter_gesture.key().into()),
+            ("adaptive_vehicle_response", self.adaptive_vehicle_response.to_string()),
+            ("vehicle_response_strength", format!("{:?}", self.vehicle_response_strength)),
         ];
         macro_rules! flight_values {
             ($field:ident, $prefix:literal) => {[
@@ -1307,6 +1326,10 @@ impl Settings {
             steering_invert,
             steering_touch_gate,
             steering_recenter_gesture: recenter_gesture("steering_recenter_gesture"),
+            adaptive_vehicle_response: get_bool("adaptive_vehicle_response", "",
+                get_bool("adaptive_car_response", "", true)),
+            vehicle_response_strength: get_f32("vehicle_response_strength", "",
+                get_f32("car_response_strength", "", 0.5, 0.0, 1.0), 0.0, 1.0),
             plane,
             helicopter,
             motorcycle,
@@ -2220,8 +2243,8 @@ mod tests {
     }
 
     const PRECISE_INI: &str = concat!(
-        "check_updates = true  # enabled by choice\r\n",
-        "steering_speed_softening = 0.2340\r\n",
+        "adaptive_vehicle_response = true  # enabled by choice\r\n",
+        "vehicle_response_strength = 0.2340\r\n",
         "  Helicopter_Deadzone_deg = 1.240  # precision matters\r\n",
         "motorcycle = true\r\n",
         "motorcycle_sensitivity = 1.2345\r\n",
@@ -2249,19 +2272,19 @@ mod tests {
         std::fs::write(&path.0, bad_bytes).unwrap();
         assert_eq!(file.read().unwrap_err().kind(), io::ErrorKind::InvalidData);
         let before = Settings::default();
-        let after = Settings { check_updates: false, ..before };
+        let after = Settings { adaptive_vehicle_response: false, ..before };
         assert_eq!(save_edit(&mut file, before, after), after);
         assert_eq!(std::fs::read(&path.0).unwrap(), bad_bytes);
         assert_eq!(file.pending.0.len(), 1);
     }
 
     #[test]
-    fn settings_switch_only_edits_its_own_line() {
+    fn response_switch_only_edits_its_own_line() {
         let path = TempIni::new();
         let mut file = IniFile::new(&path.0);
         std::fs::write(&path.0, PRECISE_INI).unwrap();
         let before = Settings::parse_with_env(PRECISE_INI, |_| None);
-        let after = Settings { check_updates: false, ..before };
+        let after = Settings { adaptive_vehicle_response: false, ..before };
         assert_eq!(save_edit(&mut file, before, after), after);
         let saved = std::fs::read_to_string(&path.0).unwrap();
         assert_eq!(saved, PRECISE_INI.replacen(" = true", " = false", 1));
@@ -2280,7 +2303,7 @@ mod tests {
             assert_eq!(file.read().unwrap_err().raw_os_error(), Some(32));
 
             let before = Settings::default();
-            let after = Settings { check_updates: false, ..before };
+            let after = Settings { adaptive_vehicle_response: false, ..before };
             if edit_while_locked {
                 assert_eq!(save_edit(&mut file, before, after), after);
                 assert_eq!(file.pending.0.len(), 1);

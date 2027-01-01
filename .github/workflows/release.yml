@@ -88,7 +88,7 @@ jobs:
           $asi = 'target\dist\windows\vise\GyroAim.asi'
 
           function Copy-PluginDocs([string] $Destination) {
-            Copy-Item -LiteralPath 'README.md', 'screenshots' -Destination $Destination -Recurse
+            Copy-Item -LiteralPath 'README.md', 'VEHICLE_RESPONSE.md', 'screenshots' -Destination $Destination -Recurse
             $linuxDocs = New-Item -ItemType Directory -Force -Path (Join-Path $Destination 'pengvin')
             Copy-Item -LiteralPath 'pengvin/README.md' -Destination $linuxDocs.FullName
           }

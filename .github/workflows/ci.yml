@@ -26,6 +26,7 @@ jobs:
             GyroAim.ini.example
             GyroRemap.ini.example
             README.md
+            VEHICLE_RESPONSE.md
             screenshots/
             pengvin/README.md
             LICENSE
@@ -37,6 +38,7 @@ jobs:
             GyroAim.ini.example
             GyroRemap.ini.example
             README.md
+            VEHICLE_RESPONSE.md
             screenshots/
             pengvin/README.md
             LICENSE

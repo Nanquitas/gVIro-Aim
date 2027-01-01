@@ -36,6 +36,8 @@ pub mod sdl;
 #[cfg(all(not(pengvin), feature = "vise"))]
 mod steering_capture;
 #[cfg(all(not(pengvin), feature = "vise"))]
+mod vehicle_response;
+#[cfg(all(not(pengvin), feature = "vise"))]
 mod vise;
 #[cfg(not(pengvin))]
 pub mod vodka;

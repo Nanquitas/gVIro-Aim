@@ -95,6 +95,12 @@ steering_speed_softening = 0.0
 steering_touch_gate = false
 # Choose double_tap (one finger), two_finger_tap (one tap) or off for each type.
 steering_recenter_gesture = double_tap
+# Automatic response for small vehicle gyro inputs in the VISE build.
+# Built-in measurements adjust gain and smoothing by model, axis and speed.
+# Cars can also use wheelbase and mass. Your profile remains active.
+# Strength ranges from 0.0 to 1.0. Zero disables the automatic adjustment.
+adaptive_vehicle_response = true
+vehicle_response_strength = 0.50
 
 # Airplane roll and pitch from the gyro, available through VISE on Windows.
 # The pilot-seat grip sets the neutral position. Throttle and rudder stay on their usual controls.

@@ -112,7 +112,7 @@ The ASI requires a runner with [VISE](https://github.com/letilav0/VISE) and a gy
 
 The VISE Settings page lives in Pause so each mod does not need its own menu shortcut. The keyboard and controller shortcuts remain optional ways to reach the standalone overlay.
 
-**4 Wheels → Cars & Trucks** holds road steering sensitivity, deadzone, lock angle, inversion, response curve, and smoothing. With Auto (Grip), lower one grip when the controller is flat and turn the controller like a wheel when it is upright. Gravity corrects a near-center angle while you raise the controller and preserves the angle of a held turn. On Native, smaller gyro movements are softened at parking and city speeds, while tight turns reach full lock with less rotation. This assist fades out by 34 km/h. The left stick is always available, and countersteering progressively hands control back to it. Throttle and brake use their usual controls.
+**4 Wheels → Cars & Trucks** holds road steering sensitivity, deadzone, lock angle, inversion, response curve, and smoothing. Sports cars and trucks share these controls. Automatic response can use wheelbase and speed to moderate their differences. With Auto (Grip), lower one grip when the controller is flat and turn the controller like a wheel when it is upright. Gravity corrects a near-center angle while you raise the controller and preserves the angle of a held turn. On Native, smaller gyro movements are softened at parking and city speeds, while tight turns reach full lock with less rotation. This assist fades out by 34 km/h. The left stick is always available, and countersteering progressively hands control back to it. Throttle and brake use their usual controls.
 
 Choose **Custom**, **Responsive**, **Balanced**, or **Comfort** under **Steering Profile**. Each profile saves its own sensitivity, deadzone, lock angle, response curve, smoothing and high-speed softening. **Restore Selected Profile** returns that profile to its original values. For Custom, that means the factory values. Inversion, gyro activation and the touchpad gate are shared across profiles.
 
@@ -135,13 +135,21 @@ Updating the plugin keeps your saved profiles and sliders. If your INI has no pr
 
 Use **Record Inputs** in the diagnostic section for the vehicle type. Diagnostics are at the bottom of each vehicle tab, in the same order as the sections above. Each VISE vehicle type has a separate rolling buffer of up to 10 minutes of active recording. Pausing the recorder or leaving that vehicle type stops its timer. CSV timestamps still show the time between segments. A buffer receives data only while you are at the controls of that type with its gyro mode enabled. You can arm several types and switch off any recorder to pause it.
 
-**Save Capture** stops only that recorder and exports its CSVs to a vehicle-named folder in `mods\GyroAim-captures`. Captures include the controller stream, game input and vehicle speed and model. Aircraft exports include both roll and pitch. In `vehicle.csv`, `gyro_active` means the selected pad has a fresh motion sample and its touchpad gate allows input. It can still read 1 at neutral. Save the capture before closing the game. Recording starts off in every game session.
+**Save Capture** stops only that recorder and exports its CSVs to a vehicle-named folder in `mods\GyroAim-captures`. Captures include the controller stream, game input and vehicle speed and model. Aircraft exports include both roll and pitch. In `vehicle.csv`, `gyro_active` means the selected pad has a fresh motion sample and its touchpad gate allows input. It can still read 1 at neutral. Check `transitions.csv` for changes to the vehicle, gyro gate or automatic response. The `response_source_x` and `response_source_y` columns show where the correction came from. [Reading a capture](VEHICLE_RESPONSE.md#reading-a-capture) explains the speed and tuning columns. Save the capture before closing the game. Recording starts off in every game session.
 
 **2 Wheels → Motorcycles** has independent gesture, touchpad, inversion and profile controls. The left stick remains available, and throttle and brake keep their usual controls. Motorcycle steering is off by default. Its INI keys use the `motorcycle` prefix.
 
 **Marine → Boats** offers the same tuning for boat steering. The gyro adds lateral steering with manual stick priority. Boat steering is off by default, and its INI keys use the `boat` prefix.
 
 **High-Speed Center Softening (%)** reduces small gyro corrections by up to the displayed percentage. The effect starts at 25 km/h, reaches the displayed percentage at 100 km/h and stays at that level above 100 km/h. The full gyro input and the left stick keep their range. The VISE build uses HID and SDL3 for controller input and leaves XInput-only remapping to the standalone build.
+
+**Other → Vehicle Adaptation → Automatic Vehicle Response** is on by default in VISE at **50%** strength. It adjusts small gyro inputs after your profile, so a similar movement gives a more consistent turn across vehicles. Your profile still determines sensitivity, deadzone, curve and smoothing. The stick stays available and full lock is preserved.
+
+Model and speed curves are built into the plugin and work from the first drive. No vehicle calibration file is needed. The plugin uses your usual profile wherever it has no measurements or car geometry estimate. Driving and saving diagnostics leave the curves unchanged.
+
+Car speed bands are centered at 16, 36, 60, 95, 145, 210 and 250 km/h. The correction blends across bands. Wheelbase helps at city speeds and its influence fades to zero by 190 km/h. The mass adjustment fades to zero by 60 km/h. Each other family has its own bands. Helicopters use horizontal speed when available.
+
+**Response Strength (%)** scales automatic gain and extra smoothing. At zero or with the option off, your profile and speed assists stay active. See [Automatic Vehicle Response](VEHICLE_RESPONSE.md) for speed bands, coverage and how to interpret diagnostic captures.
 
 Enable **Aircraft → Planes → Gyro Flight** in the VISE plugin to fly a fixed-wing plane from the pilot seat. Turn the controller like a yoke to bank, or raise and lower its trigger edge to pitch the nose. The initial grip is the neutral position. Use **Reset Center** to set a new neutral position. Planes have separate roll and pitch sensitivity, full-input angles and inversion, plus a shared deadzone. Moving the left stick takes priority on that axis. Throttle, rudder and landing gear use the usual controls.
 
@@ -160,7 +168,7 @@ The Pause page and Windows overlay open on **Aiming**, followed by **4 Wheels**,
 | **Aiming** | Camera gyro on foot and in vehicles, including activation, touchpad gate, reference space, regular and sniper sensitivity, inversion and filtering. **Camera Gyro in Vehicles** sets the driver's camera activation. Vehicle steering or flight gyro takes priority when active. |
 | **4 Wheels**, **2 Wheels**, **Marine** | Cars and trucks, quads, motorcycles, bicycles, boats and jet skis each have a steering mode, touchpad gate, reset gesture, inversion, profiles and diagnostics. **Restore Selected Profile** resets the six tuning sliders in the current profile. |
 | **Aircraft** | Planes and helicopters each have an enable switch, touchpad gate, reset gesture and deadzone. Sensitivity, full-input angle and inversion are separate for roll and pitch. |
-| **Other** | **Calibration** holds the shared shoulder-button pause and **Auto Calibrate**. On DualSense and DualShock 4, sensor drift correction is shared by aiming, steering and flight. The keyboard and controller shortcuts open the standalone overlay. The update setting applies to the plugin. |
+| **Other** | **Calibration** holds the shared shoulder-button pause and **Auto Calibrate**. On DualSense and DualShock 4, sensor drift correction is shared by aiming, steering and flight. **Keyboard Menu Shortcut** and **Controller Menu Shortcut** open the overlay. **Vehicle Adaptation** controls automatic response for all VISE vehicles. The update setting applies to the plugin. |
 | **Remapping** | Controller bindings are stored separately from tuning. Rules can have gameplay conditions, such as a vehicle or weapon requirement. |
 
 Each vehicle type and Aiming have a touchpad gate with **Off**, **Enable on Touch** and **Pause on Touch**. Gates default to **Off**. In vehicles, **Pause on Touch** lets you hold the controller in a neutral grip and release the touchpad to recenter. With **Other → Calibration → Hold L1 + R1 / LB + RB to Pause Gyro** enabled, holding both shoulder buttons pauses aiming, steering and flight.
@@ -220,7 +228,7 @@ Environment variables `LARP_DS_GYRO_*` override values from `GyroAim.ini` when s
 | `steering_expo` | `LARP_DS_GYRO_STEERING_EXPO` | `0.0` | Blend from a linear response to a softer center (`0.0`–`1.0`) |
 | `steering_profile` | — | `balanced` | Select `custom`, `responsive`, `balanced`, or `comfort`. Existing steering sliders belong to Custom. |
 | `steering_touch_gate` | `LARP_DS_GYRO_STEERING_TOUCH` | `false` | Car steering touchpad gate |
-| `steering_smoothing_ms` | `LARP_DS_GYRO_STEERING_SMOOTHING` | `20.0` | Profile smoothing (`0.0`–`100.0` ms). At zero, low-speed assistance can still smooth steering. |
+| `steering_smoothing_ms` | `LARP_DS_GYRO_STEERING_SMOOTHING` | `20.0` | Profile smoothing (`0.0`–`100.0` ms). At zero, low-speed assistance and Automatic Vehicle Response can still smooth steering. |
 | `steering_speed_softening` | `LARP_DS_GYRO_STEERING_SPEED_SOFTENING` | `0.0` | Additional center softening at high speed on Native (`0.0`–`0.8`, shown as 0–80% in the menu) |
 | `plane` | `LARP_DS_GYRO_PLANE` | `false` | Enable fixed-wing gyro controls in the VISE build |
 | `plane_roll_sensitivity` / `plane_pitch_sensitivity` | `LARP_DS_GYRO_PLANE_ROLL_SENS` / `LARP_DS_GYRO_PLANE_PITCH_SENS` | `1.0` / `1.0` | Flight axis gain (`0.2`–`5.0`) |
@@ -232,6 +240,10 @@ Environment variables `LARP_DS_GYRO_*` override values from `GyroAim.ini` when s
 | `quad` / `bicycle` / `watercraft` | — | `false` | Enable gyro steering for quads, bicycles or jet skis. Each type has its own profile in a new INI. |
 | `helicopter` | — | `false` | Enable helicopter controls in VISE. Replace `plane_` with `helicopter_` for the axis settings and touchpad gate. |
 | `<type>_recenter_gesture` | — | `double_tap` | Choose `double_tap` (one finger), `two_finger_tap` (one tap) or `off` per vehicle type. |
+| `adaptive_vehicle_response` | — | `true` | Use built-in vehicle response curves in VISE. |
+| `vehicle_response_strength` | — | `0.50` | Scale automatic gain and smoothing from `0.0` to `1.0` (0–100% in the menu). Zero suspends adaptation. |
+
+If the two automatic response keys are absent, the plugin also accepts `adaptive_car_response` and `car_response_strength` respectively.
 
 Use `steering` for cars and trucks, or the vehicle key above (including `plane`) as the type prefix. Steering profiles store their six sliders separately. For example, `boat_lock_deg` changes Custom and `boat_balanced_lock_deg` changes Balanced. The enable switch, mode, inversion, touchpad gate and reset gesture apply across that type's profiles.
 

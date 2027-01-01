@@ -4,13 +4,15 @@
 use std::ffi::c_void;
 use std::mem::size_of;
 use std::ptr;
+use std::sync::{LazyLock, Mutex, PoisonError};
 use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicU8, Ordering};
 use std::time::Instant;
 
 use crate::{config, game, gyro, menu, menu_guard, steering, vodka};
 use crate::hook::vehicle as steering_input;
-use crate::steering_capture::{self, Event};
+use crate::steering_capture::{self, Event, TelemetryIssue, VehicleFrame};
 use crate::steering::VehicleMode;
+use crate::vehicle_response::{Adaptation, Family, ResponseSource, Vehicle};
 
 #[path = "vise_menu.rs"]
 pub(super) mod pause;
@@ -25,6 +27,16 @@ const VEHICLE_IN_USE: u64 = 0xE5D1_5782_9F6B_52FE;
 const PED_IN_SEAT: u64 = 0x8F49_AC99_44BF_22DD;
 const ENTITY_MODEL: u64 = 0x6DEF_2C9A_2589_560C;
 const ENTITY_SPEED: u64 = 0x5ACC_207E_0494_5AEF;
+const ENTITY_SPEED_VECTOR: u64 = 0x95BE_623A_0D24_F67E;
+const ENTITY_MASS: u64 = 0xA558_E927_B96D_D88C;
+const ENTITY_HEADING: u64 = 0x91D0_AAF8_3DCF_226A;
+const ENTITY_ROTATION: u64 = 0x3CD3_4B70_1F63_5079;
+const ENTITY_COLLIDED: u64 = 0x38B0_6F00_20E7_8AE1;
+const ENTITY_IN_AIR: u64 = 0xB68D_FF49_7791_C813;
+const ENTITY_IN_WATER: u64 = 0x53BB_98DC_221A_3EDA;
+const BONE_INDEX: u64 = 0x3893_EDB1_4535_7016;
+const BONE_POSITION: u64 = 0xCB97_E35A_7D30_5AF1;
+const GAME_TIMER: u64 = 0x582C_0998_B098_1713;
 const VEHICLE_STEERING_ANGLE: u64 = 0x44C7_D18B_3358_FD04;
 const IS_CAR: u64 = 0x5385_2E42_645E_00E9;
 const IS_PLANE: u64 = 0x5350_7852_9427_C5E3;
@@ -39,6 +51,8 @@ const PHONE_ACTIVE: u64 = 0x7030_AF24_5D52_AA90;
 static HOST: AtomicPtr<Host> = AtomicPtr::new(ptr::null_mut());
 static DRIVING: AtomicU8 = AtomicU8::new(0);
 static FIRST_TICK: AtomicBool = AtomicBool::new(true);
+static ADAPTATION: LazyLock<Mutex<Adaptation>> = LazyLock::new(Mutex::default);
+
 #[repr(C)]
 #[derive(Clone, Copy)]
 struct View {
@@ -175,6 +189,7 @@ pub extern "C" fn vise_plugin_shutdown(_host: *const Host) {
     let now = Instant::now();
     steering::update_context(false, false, true, now);
     steering_capture::set_active_mode(None, now);
+    reset_response(true);
 }
 
 extern "C" fn script_tick(_user: *mut c_void, _seconds: f64) {
@@ -201,6 +216,7 @@ fn tick() {
         DRIVING.store(0, Ordering::Release);
         steering::update_context(false, false, false, now);
         steering_capture::set_active_mode(None, now);
+        reset_response(true);
         return;
     }
     let ctx = gyro::game_ctx();
@@ -210,6 +226,7 @@ fn tick() {
     if !game::camera_active() || ctx.radio || menu::is_open() || !querying_menu || menu_open != 0 {
         steering::update_vehicle(driver_mode(), true, now);
         steering_capture::set_active_mode(None, now);
+        reset_response(false);
         return;
     }
 
@@ -231,25 +248,165 @@ fn tick() {
     let soften = mode.and_then(|mode| mode.lateral_settings(&settings))
         .map_or_else(|| settings.steering_tuning().speed_softening, |controls| controls.tuning().speed_softening);
     let capturing = mode.is_some_and(steering_capture::recording);
-    let speed = vehicle.filter(|(_, mode, _)| !phone_open && (!mode.is_flight() || capturing))
+    let adapting = settings.adaptive_vehicle_response && settings.vehicle_response_strength > 0.0;
+    let speed = vehicle.filter(|(_, mode, _)| !phone_open && (!mode.is_flight() || capturing || adapting))
         .and_then(|(vehicle, _, _)| host.call(ENTITY_SPEED, vehicle, 1))
         .map(|ret| f32::from_bits(ret[0] as u32))
         .filter(|value| value.is_finite() && *value >= 0.0);
     steering_input::update_steering_speed(speed.filter(|_| !mode.is_some_and(VehicleMode::is_flight)), soften);
     steering::update_vehicle(mode, phone_open, now);
     steering_capture::set_active_mode(mode.filter(|_| !phone_open), now);
-    if capturing && !phone_open && let Some((vehicle, mode, model)) = vehicle {
-        let angle = (!mode.is_flight()).then(|| host.call(VEHICLE_STEERING_ANGLE, vehicle, 1)).flatten()
-            .map(|ret| f32::from_bits(ret[0] as u32))
-            .filter(|angle| angle.is_finite());
-        let sample = if mode.is_flight() {
-            steering::current_flight_sample(mode)
-        } else {
-            steering::current_lateral_sample(mode)
-        };
-        let gyro_active = sample.is_some_and(|sample| !sample.clutched);
-        steering_capture::record(mode, now, Event::Vehicle { model, gyro_active, speed_mps: speed, steering_deg: angle });
+    if !adapting || !driving || phone_open {
+        reset_response(!adapting || !driving);
     }
+    if let Some((entity, mode, model)) = vehicle.filter(|_| !phone_open && (capturing || adapting)) {
+        let vehicle = Vehicle { entity, mode, model };
+        let mut frame = VehicleFrame {
+            model, speed_mps: speed,
+            adaptive_response: settings.adaptive_vehicle_response,
+            response_strength: settings.vehicle_response_strength,
+            response_speed_kmh: response_speed_kmh(host, vehicle, speed),
+            ..VehicleFrame::default()
+        };
+        if adapting {
+            update_response(host, vehicle, now, &mut frame, capturing);
+        }
+        if capturing {
+            read_vehicle_telemetry(host, vehicle, &mut frame);
+            frame.steering_deg = (!mode.is_flight()).then(|| read_float(host, VEHICLE_STEERING_ANGLE, entity)).flatten();
+            let sample = if mode.is_flight() {
+                steering::current_flight_sample(mode)
+            } else {
+                steering::current_lateral_sample(mode)
+            };
+            frame.gyro_active = sample.is_some_and(|sample| !sample.clutched);
+            steering_capture::record(mode, now, Event::Vehicle(frame));
+        }
+    }
+}
+
+fn reset_response(leave: bool) {
+    let mut adaptation = ADAPTATION.lock().unwrap_or_else(PoisonError::into_inner);
+    if leave { adaptation.leave(); } else { adaptation.pause(); }
+    steering_input::set_response(None, Default::default(), false);
+}
+
+fn update_response(host: &Host, vehicle: Vehicle, now: Instant, frame: &mut VehicleFrame, capturing: bool) {
+    let mut adaptation = ADAPTATION.lock().unwrap_or_else(PoisonError::into_inner);
+    let changed = adaptation.select(vehicle);
+    if changed {
+        let family = Family::for_mode(vehicle.mode);
+        let (geometry, mass) = if vehicle.mode == VehicleMode::Car {
+            let mass = host.call(ENTITY_MASS, vehicle.entity, 1).map(|raw| f32::from_bits(raw[0] as u32));
+            (wheelbase(host, vehicle.entity), mass)
+        } else {
+            (None, None)
+        };
+        adaptation.set_road_geometry(geometry, mass);
+        tracing::info!(mode=?vehicle.mode, ?family, model=vehicle.model, wheelbase_m=?geometry,
+            mass_kg=?mass, "GyroAim automatic vehicle response active");
+    }
+    if capturing && !changed {
+        frame.command = steering_input::vehicle_command(vehicle.mode, now);
+    }
+    frame.control_speed_kmh = adaptation.control_speed(now, frame.response_speed_kmh);
+    if let Some(speed) = frame.control_speed_kmh {
+        (frame.tuning, frame.source) = adaptation.response(speed, frame.response_strength);
+    } else {
+        frame.source = [ResponseSource::MissingSpeed; 2];
+    }
+    steering_input::set_response(Some(vehicle.mode), frame.tuning, changed);
+}
+
+fn response_speed_kmh(host: &Host, vehicle: Vehicle, speed: Option<f32>) -> Option<f32> {
+    let response_speed = if vehicle.mode == VehicleMode::Helicopter {
+        // A climb in place still calls for the hover response. Fixed-wing
+        // flight keeps the full velocity magnitude, including climbs/dives.
+        host.call(ENTITY_SPEED_VECTOR, [vehicle.entity[0], vehicle.entity[1], 0], 2)
+            .and_then(vector)
+            .map(|[x, y, _]| x.hypot(y))
+            .filter(|value| value.is_finite())
+            .or(speed)
+    } else {
+        speed
+    };
+    response_speed.map(|value| value * 3.6).filter(|speed| speed.is_finite())
+}
+
+fn read_vehicle_telemetry(host: &Host, vehicle: Vehicle, frame: &mut VehicleFrame) {
+    use TelemetryIssue::*;
+    let entity = vehicle.entity;
+    let support = match vehicle.mode {
+        VehicleMode::Plane | VehicleMode::Helicopter => native_flag(host, ENTITY_IN_AIR, entity),
+        VehicleMode::Boat | VehicleMode::Watercraft => native_flag(host, ENTITY_IN_WATER, entity),
+        _ => native_flag(host, ENTITY_IN_AIR, entity).map(|in_air| !in_air),
+    };
+    frame.telemetry_rejection = match (native_flag(host, ENTITY_COLLIDED, entity), support) {
+        (Some(true), _) => Some(Collision),
+        (Some(false), Some(false)) => Some(UnsupportedMotion),
+        (Some(false), Some(true)) => None,
+        _ => Some(MissingTelemetry),
+    };
+
+    frame.game_ms = host.call(GAME_TIMER, [], 1).map(|raw| raw[0] as u32);
+    let (angles, rejected) = if vehicle.mode.is_flight() {
+        let attitude = host.call(ENTITY_ROTATION, [entity[0], entity[1], 2], 2).and_then(vector);
+        let extreme = attitude.is_some_and(|[pitch, roll, _]| pitch.abs() > 0.78 || roll.abs() > 0.85);
+        (attitude.map(|[pitch, roll, _]| [roll, pitch]), extreme.then_some(ExtremeAttitude))
+    } else {
+        // The benchmark measures forward motion. A reverse or a
+        // sideways slide changes the relation between steering and heading.
+        let rejected = frame.response_speed_kmh.and_then(|speed| {
+            match host.call(ENTITY_SPEED_VECTOR, [entity[0], entity[1], 1], 2).and_then(vector) {
+                Some([_, forward, _]) if forward < 0.65 * (speed / 3.6) => Some(ReverseOrSlide),
+                Some(_) => None,
+                None => Some(MissingTelemetry),
+            }
+        });
+        (read_float(host, ENTITY_HEADING, entity).map(|heading| [heading, 0.0]), rejected)
+    };
+    frame.angles_rad = angles;
+    frame.telemetry_rejection = frame.telemetry_rejection.or(rejected)
+        .or_else(|| (angles.is_none() || frame.game_ms.is_none()).then_some(MissingTelemetry));
+}
+
+fn read_float<const N: usize>(host: &Host, hash: u64, args: [u64; N]) -> Option<f32> {
+    host.call(hash, args, 1).map(|ret| f32::from_bits(ret[0] as u32)).filter(|value| value.is_finite())
+}
+
+fn native_flag(host: &Host, hash: u64, entity: [u64; 2]) -> Option<bool> {
+    Some(host.call(hash, entity, 1)?[0] & 0xFF != 0)
+}
+
+fn vector(raw: [u64; 4]) -> Option<[f32; 3]> {
+    let components = [raw[0] as u32, (raw[0] >> 32) as u32, raw[1] as u32].map(f32::from_bits);
+    components.into_iter().all(f32::is_finite).then_some(components)
+}
+
+fn wheelbase(host: &Host, entity: [u64; 2]) -> Option<f32> {
+    let bone = |name| {
+        let index = host.call(BONE_INDEX, [entity[0], entity[1], u64::from(joaat(name))], 1)?[0] as i32;
+        if index < 0 { return None; }
+        vector(host.call(BONE_POSITION, [entity[0], entity[1], index as u64], 2)?)
+    };
+    let (lf, rf, lr, rr) = (bone(b"wheel_lf")?, bone(b"wheel_rf")?, bone(b"wheel_lr")?, bone(b"wheel_rr")?);
+    let distance = |a: [f32; 3], b: [f32; 3]| a.into_iter().zip(b).map(|(x, y)| (x - y).powi(2)).sum::<f32>().sqrt();
+    if distance(lf, rf) < 0.3 || distance(lr, rr) < 0.3 { return None; }
+    let midpoint = |a: [f32; 3], b: [f32; 3]| std::array::from_fn(|i| (a[i] + b[i]) * 0.5);
+    let length = distance(midpoint(lf, rf), midpoint(lr, rr));
+    (1.4..=6.8).contains(&length).then_some(length)
+}
+
+fn joaat(name: &[u8]) -> u32 {
+    let mut hash = 0u32;
+    for &byte in name {
+        hash = hash.wrapping_add(u32::from(byte));
+        hash = hash.wrapping_add(hash << 10);
+        hash ^= hash >> 6;
+    }
+    hash = hash.wrapping_add(hash << 3);
+    hash ^= hash >> 11;
+    hash.wrapping_add(hash << 15)
 }
 
 fn vehicle_types(settings: &config::Settings) -> impl Iterator<Item = (VehicleMode, u64, bool)> {
@@ -306,6 +463,58 @@ impl Host {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn helicopter_telemetry_uses_horizontal_speed_and_retains_rejected_attitude() {
+        struct Telemetry {
+            airborne: bool,
+            pitch: f32,
+            velocity_available: bool,
+        }
+
+        unsafe extern "C" fn invoke(ctx: *mut c_void, hash: u64, call: *mut NativeCall) -> i32 {
+            // SAFETY: the test supplies a live context and the call owns the writable buffer.
+            let (state, call) = unsafe { (&*ctx.cast::<Telemetry>(), &mut *call) };
+            let pack = |x: f32, y: f32| u64::from(x.to_bits()) | (u64::from(y.to_bits()) << 32);
+            match hash {
+                ENTITY_SPEED_VECTOR if state.velocity_available => {
+                    assert_eq!(&call.args[..3], &[1, 2, 0]);
+                    call.returns[..2].copy_from_slice(&[pack(3.0, 4.0), pack(12.0, 0.0)]);
+                }
+                ENTITY_ROTATION => {
+                    assert_eq!(&call.args[..3], &[1, 2, 2]);
+                    call.returns[..2].copy_from_slice(&[pack(state.pitch, 0.2), 0]);
+                }
+                ENTITY_COLLIDED => call.returns[0] = 0,
+                ENTITY_IN_AIR => call.returns[0] = u64::from(state.airborne),
+                GAME_TIMER => call.returns[0] = 1900,
+                _ => return UNAVAILABLE,
+            }
+            OK
+        }
+
+        let mut state = Telemetry { airborne: false, pitch: 0.4, velocity_available: true };
+        let mut host = Host {
+            size: size_of::<Host>() as u32, major: 1, minor: 2, ctx: ptr::from_mut(&mut state).cast(),
+            log: None, register_tick: None, unregister_tick: None, query_capability: 0,
+            register_ui: 0, unregister_ui: 0, invoke_native: Some(invoke), invoke_interface: 0,
+            resolve_native_name: 0, is_menu_open: None,
+        };
+        let vehicle = Vehicle { entity: [1, 2], mode: VehicleMode::Helicopter, model: 4 };
+        assert_eq!(response_speed_kmh(&host, vehicle, Some(13.0)), Some(18.0));
+        let mut frame = VehicleFrame { response_speed_kmh: Some(18.0), ..VehicleFrame::default() };
+        read_vehicle_telemetry(&host, vehicle, &mut frame);
+        assert_eq!(frame.telemetry_rejection, Some(TelemetryIssue::UnsupportedMotion));
+        assert_eq!(frame.angles_rad, Some([0.2, 0.4]));
+        assert_eq!(frame.game_ms, Some(1900));
+
+        state = Telemetry { airborne: true, pitch: 1.0, velocity_available: false };
+        host.ctx = ptr::from_mut(&mut state).cast();
+        assert_eq!(response_speed_kmh(&host, vehicle, Some(13.0)), Some(13.0 * 3.6));
+        read_vehicle_telemetry(&host, vehicle, &mut frame);
+        assert_eq!(frame.telemetry_rejection, Some(TelemetryIssue::ExtremeAttitude));
+        assert_eq!(frame.angles_rad, Some([0.2, 1.0]));
+    }
 
     #[test]
     fn vise_selects_only_enabled_vehicle_types_when_the_local_ped_is_the_driver() {

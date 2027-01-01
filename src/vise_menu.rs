@@ -478,8 +478,8 @@ mod tests {
         let mut page = Page {
             api, id: 1, shown_settings: initial, recorders: Vec::new(),
             rows: vec![(2, Value::Float(
-                |s| s.gain_x,
-                |s, strength| s.gain_x = strength,
+                |s| s.vehicle_response_strength,
+                |s, strength| s.vehicle_response_strength = strength,
                 0.0, 1.0, 0.05,
             ))],
             steering_mode_rows: Vec::new(), requested: Some(Instant::now()),
@@ -487,7 +487,7 @@ mod tests {
         };
 
         page.refresh(initial, false);
-        let edited = Settings { gain_x: 0.65, ..initial };
+        let edited = Settings { vehicle_response_strength: 0.65, ..initial };
         page.refresh(edited, false);
         page.refresh(edited, false);
         assert_eq!(writes, [(2, 0.65)]);

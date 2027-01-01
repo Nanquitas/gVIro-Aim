@@ -12,6 +12,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use crate::config::{self, Settings};
 use crate::gyro::SonyImu;
 use crate::steering::{self, Correction, FlightObservation, Sample, SteeringObservation, VehicleMode};
+use crate::vehicle_response::{ResponseSource, Tuning};
 
 const WINDOW: Duration = Duration::from_secs(10 * 60);
 const MAX_ROWS: usize = 320_000;
@@ -65,6 +66,7 @@ struct Trace {
     segment: u64,
     settings: Settings,
     last_by_stream: [Option<Instant>; 3],
+    last_vehicle_state: Option<VehicleState>,
     rows: VecDeque<Row>,
 }
 
@@ -98,10 +100,53 @@ pub(crate) enum Event {
         softening: f32,
         output: f32,
         filtered_gyro: f32,
+        low_speed_gyro: f32,
         low_speed_weight: f32,
+        tuning: Option<[Tuning; 2]>,
     },
-    FlightAxes { raw: [f32; 2], gyro: Option<Sample>, output: [f32; 2] },
-    Vehicle { model: u64, gyro_active: bool, speed_mps: Option<f32>, steering_deg: Option<f32> },
+    FlightAxes {
+        raw: [f32; 2],
+        gyro: Option<Sample>,
+        output: [f32; 2],
+        adapted: [f32; 2],
+        tuning: Option<[Tuning; 2]>,
+    },
+    Vehicle(VehicleFrame),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum TelemetryIssue {
+    MissingTelemetry,
+    Collision,
+    UnsupportedMotion,
+    ExtremeAttitude,
+    ReverseOrSlide,
+}
+
+type VehicleState = (u64, bool, bool, f32);
+
+#[derive(Clone, Copy, Default)]
+pub(crate) struct VehicleFrame {
+    pub model: u64,
+    pub speed_mps: Option<f32>,
+    pub steering_deg: Option<f32>,
+    pub gyro_active: bool,
+    pub game_ms: Option<u32>,
+    pub angles_rad: Option<[f32; 2]>,
+    pub adaptive_response: bool,
+    pub response_strength: f32,
+    pub response_speed_kmh: Option<f32>,
+    pub control_speed_kmh: Option<f32>,
+    pub command: Option<[f32; 2]>,
+    pub source: [ResponseSource; 2],
+    pub telemetry_rejection: Option<TelemetryIssue>,
+    pub tuning: [Tuning; 2],
+}
+
+impl VehicleFrame {
+    fn state(self) -> VehicleState {
+        (self.model, self.gyro_active, self.adaptive_response, self.response_strength)
+    }
 }
 
 impl Event {
@@ -109,7 +154,8 @@ impl Event {
         match self {
             Self::Sensor(_) => (0, Duration::from_micros(3600)),
             Self::Axis { .. } | Self::FlightAxes { .. } => (1, Duration::from_millis(7)),
-            Self::Vehicle { .. } => (2, Duration::from_millis(12)),
+            Self::Vehicle(frame) if frame.adaptive_response && frame.response_strength > 0.0 => (2, Duration::ZERO),
+            Self::Vehicle(_) => (2, Duration::from_millis(12)),
         }
     }
 }
@@ -123,6 +169,7 @@ impl Trace {
             segment: 0,
             settings: config::current(),
             last_by_stream: [None; 3],
+            last_vehicle_state: None,
             rows: VecDeque::with_capacity(capacity),
         }
     }
@@ -145,8 +192,13 @@ impl Trace {
     fn record(&mut self, now: Instant, event: Event) {
         let Some(start) = self.phase_start else { return };
         let (stream, interval) = event.stream();
-        if now < start || self.last_by_stream[stream].is_some_and(|last| now < last + interval) {
+        let vehicle_state = match event { Event::Vehicle(frame) => Some(frame.state()), _ => None };
+        let transition = vehicle_state.is_some() && self.last_vehicle_state != vehicle_state;
+        if now < start || self.last_by_stream[stream].is_some_and(|last| now < last || (!transition && now < last + interval)) {
             return;
+        }
+        if vehicle_state.is_some() {
+            self.last_vehicle_state = vehicle_state;
         }
         self.last_by_stream[stream] = Some(now);
         let active_time = self.completed_time + now.duration_since(start);
@@ -287,57 +339,74 @@ fn write_capture(root: &Path, mode: VehicleMode, trace: &mut Trace, missed: u64)
     let axis_name = if mode.is_flight() { "flight.csv" } else { "steering.csv" };
     let mut axis = BufWriter::new(File::create(path.join(axis_name))?);
     let mut vehicle = BufWriter::new(File::create(path.join("vehicle.csv"))?);
+    let mut transitions = BufWriter::new(File::create(path.join("transitions.csv"))?);
     write!(sensor, "time_us,pad,report,sensor_tick,sensor_dt_us,raw_gx_dps,raw_gy_dps,raw_gz_dps,gx_dps,gy_dps,gz_dps,ax_g,ay_g,az_g,left_x_u8,left_y_u8,l2_u8,r2_u8,touched,touchpad_clicked,pose_valid,up_x,up_y,up_z,wheel_deg,steady_s,correction,gravity_target_deg,correction_step_deg,recenter_count,clutched,unfiltered,smoothed,wheel_weight")?;
     if mode.is_flight() {
         writeln!(sensor, ",roll_deg,pitch_deg,unclutched_roll,unclutched_pitch,gyro_roll,gyro_pitch")?;
-        writeln!(axis, "time_us,raw_stick_x,raw_stick_y,gyro_pad,gyro_sample_age_us,gyro_roll,gyro_pitch,game_input_x,game_input_y")?;
+        writeln!(axis, "time_us,raw_stick_x,raw_stick_y,gyro_pad,gyro_sample_age_us,gyro_roll,gyro_pitch,game_input_x,game_input_y,adapted_roll,adapted_pitch,adaptive_response,gain_delta_roll,smoothing_s_roll,gain_delta_pitch,smoothing_s_pitch")?;
     } else {
         writeln!(sensor)?;
-        writeln!(axis, "time_us,raw_stick_x,manual_x,gyro_pad,gyro_sample_age_us,gyro_x,speed_softening,game_input_x,filtered_gyro_x,low_speed_weight")?;
+        writeln!(axis, "time_us,raw_stick_x,manual_x,gyro_pad,gyro_sample_age_us,gyro_x,speed_softening,game_input_x,filtered_gyro_x,low_speed_weight,low_speed_gyro_x,adaptive_response,gain_delta_x,smoothing_s_x")?;
     }
-    writeln!(vehicle, "time_us,speed_kmh,vehicle_steering_deg,gyro_active,vehicle_model,segment")?;
-    for Row { at, event: row, segment, .. } in &trace.rows {
+    writeln!(vehicle, "time_us,speed_kmh,vehicle_steering_deg,gyro_active,vehicle_model,game_ms,heading_rad,roll_rad,pitch_rad,adaptive_response,response_strength,response_speed_kmh,control_speed_kmh,command_x,command_y,response_source_x,response_source_y,gain_delta_x,smoothing_s_x,gain_delta_y,smoothing_s_y,telemetry_rejection,segment")?;
+    writeln!(transitions, "time_us,segment,vehicle_model,gyro_active,adaptive_response,response_strength")?;
+    let mut last_state = None;
+    for row in &trace.rows {
+        let at = row.at;
         let time = at.duration_since(origin.at).as_micros();
-        match row {
-            Event::Sensor(row) => write_sensor(&mut sensor, time, *row, mode.is_flight())?,
-            Event::Axis { raw_stick_x, manual, gyro, softening, output, filtered_gyro, low_speed_weight } => {
+        match row.event {
+            Event::Sensor(row) => write_sensor(&mut sensor, time, row, mode.is_flight())?,
+            Event::Axis { raw_stick_x, manual, gyro, softening, output, filtered_gyro, low_speed_gyro, low_speed_weight, tuning } => {
                 write!(axis, "{time},{raw_stick_x:.6},{manual:.6},")?;
                 if let Some(sample) = gyro {
-                    write!(axis, "{},{},{:.6}", sample.id, at.duration_since(sample.at).as_micros(), sample.car)?;
+                    write!(axis, "{},{},{:.6}", sample.id, at.saturating_duration_since(sample.at).as_micros(), sample.car)?;
                 } else {
                     write!(axis, ",,")?;
                 }
-                writeln!(axis, ",{softening:.6},{output:.6},{filtered_gyro:.6},{low_speed_weight:.6}")?;
+                write!(axis, ",{softening:.6},{output:.6},{filtered_gyro:.6},{low_speed_weight:.6},{low_speed_gyro:.6},{}", u8::from(tuning.is_some()))?;
+                write_tuning(&mut axis, tuning.map(|axes| axes[0]))?;
+                writeln!(axis)?;
             }
-            Event::FlightAxes { raw: [x, y], gyro, output: [output_x, output_y] } => {
+            Event::FlightAxes { raw: [x, y], gyro, output: [output_x, output_y], adapted: [roll, pitch], tuning } => {
                 write!(axis, "{time},{x:.6},{y:.6},")?;
                 if let Some(sample) = gyro {
                     let [roll, pitch] = sample.plane;
-                    write!(axis, "{},{},{roll:.6},{pitch:.6}", sample.id, at.duration_since(sample.at).as_micros())?;
+                    write!(axis, "{},{},{roll:.6},{pitch:.6}", sample.id, at.saturating_duration_since(sample.at).as_micros())?;
                 } else {
                     write!(axis, ",,,")?;
                 }
-                writeln!(axis, ",{output_x:.6},{output_y:.6}")?;
+                write!(axis, ",{output_x:.6},{output_y:.6},{roll:.6},{pitch:.6},{}", u8::from(tuning.is_some()))?;
+                for index in 0..2 {
+                    write_tuning(&mut axis, tuning.map(|axes| axes[index]))?;
+                }
+                writeln!(axis)?;
             }
-            Event::Vehicle { model, gyro_active, speed_mps, steering_deg } => {
-                write!(vehicle, "{time}")?;
-                write_float(&mut vehicle, speed_mps.map(|speed| speed * 3.6))?;
-                write_float(&mut vehicle, *steering_deg)?;
-                writeln!(vehicle, ",{},{model:016x},{segment}", u8::from(*gyro_active))?;
+            Event::Vehicle(frame) => {
+                write_vehicle(&mut vehicle, time, row.segment, mode, frame)?;
+                let state = (row.segment, frame.state());
+                if last_state != Some(state) {
+                    let (segment, (model, active, adaptation, strength)) = state;
+                    writeln!(transitions, "{time},{segment},{model:016x},{},{},{strength:.6}", u8::from(active), u8::from(adaptation))?;
+                    last_state = Some(state);
+                }
             }
         }
     }
     sensor.flush()?;
     axis.flush()?;
     vehicle.flush()?;
+    transitions.flush()?;
     let mut info = BufWriter::new(File::create(path.join("capture.txt"))?);
     let settings = trace.settings;
-    writeln!(info, "gVIro Aim vehicle capture v2")?;
+    writeln!(info, "gVIro Aim vehicle capture v3")?;
     writeln!(info, "Vehicle type: {}", mode_name(mode))?;
     writeln!(info, "Duration: {:.3} s", elapsed.as_secs_f32())?;
     writeln!(info, "Active recording time: {:.3} s", active_elapsed.as_secs_f32())?;
+    writeln!(info, "gyro_active marks a fresh vehicle gyro sample with the clutch released.")?;
     writeln!(info, "Rows: {}", trace.rows.len())?;
     writeln!(info, "Samples dropped due to contention (session): {missed}")?;
+    writeln!(info, "Initial automatic vehicle response: {}; strength: {:.2}",
+        settings.adaptive_vehicle_response, settings.vehicle_response_strength)?;
     match mode {
         VehicleMode::Car => {
             writeln!(info, "Initial profile: {:?}", settings.steering_profile)?;
@@ -355,6 +424,41 @@ fn write_capture(root: &Path, mode: VehicleMode, trace: &mut Trace, missed: u64)
     }
     info.flush()?;
     Ok(path)
+}
+
+fn write_tuning(file: &mut impl Write, tuning: Option<Tuning>) -> io::Result<()> {
+    write_float(file, tuning.map(|tuning| tuning.gain_delta))?;
+    write_float(file, tuning.map(|tuning| tuning.smoothing_s))
+}
+
+fn write_vehicle(file: &mut impl Write, time: u128, segment: u64, mode: VehicleMode, frame: VehicleFrame) -> io::Result<()> {
+    write!(file, "{time}")?;
+    write_float(file, frame.speed_mps.map(|speed| speed * 3.6))?;
+    write_float(file, frame.steering_deg)?;
+    write!(file, ",{},{:016x},", u8::from(frame.gyro_active), frame.model)?;
+    if let Some(ms) = frame.game_ms {
+        write!(file, "{ms}")?;
+    }
+    let primary_angle = frame.angles_rad.map(|angles| angles[0]);
+    write_float(file, primary_angle.filter(|_| !mode.is_flight()))?;
+    write_float(file, primary_angle.filter(|_| mode.is_flight()))?;
+    write_float(file, frame.angles_rad.filter(|_| mode.is_flight()).map(|angles| angles[1]))?;
+    write!(file, ",{},{:.6}", u8::from(frame.adaptive_response), frame.response_strength)?;
+    write_float(file, frame.response_speed_kmh)?;
+    write_float(file, frame.control_speed_kmh)?;
+    write_float(file, frame.command.map(|axes| axes[0]))?;
+    write_float(file, frame.command.filter(|_| mode.is_flight()).map(|axes| axes[1]))?;
+    write!(file, ",{:?},", frame.source[0])?;
+    if mode.is_flight() {
+        write!(file, "{:?}", frame.source[1])?;
+    }
+    write_tuning(file, frame.adaptive_response.then_some(frame.tuning[0]))?;
+    write_tuning(file, (frame.adaptive_response && mode.is_flight()).then_some(frame.tuning[1]))?;
+    write!(file, ",")?;
+    if let Some(reason) = frame.telemetry_rejection {
+        write!(file, "{reason:?}")?;
+    }
+    writeln!(file, ",{segment}")
 }
 
 fn write_float(file: &mut impl Write, value: Option<f32>) -> io::Result<()> {
@@ -416,15 +520,19 @@ fn write_sensor(file: &mut impl Write, time: u128, row: Sensor, flight: bool) ->
 mod tests {
     use super::*;
 
+    fn lateral_event() -> Event {
+        Event::Axis {
+            raw_stick_x: 0.1, manual: 0.0, gyro: None, softening: 0.0, output: 0.0,
+            filtered_gyro: 0.0, low_speed_weight: 1.0, low_speed_gyro: 0.0, tuning: None,
+        }
+    }
+
     #[test]
     fn capture_keeps_ten_minutes_and_throttles_each_stream_independently() {
         let start = Instant::now();
         let mut trace = Trace::new(start, 8);
-        let event = Event::Vehicle { model: 42, gyro_active: true, speed_mps: Some(5.0), steering_deg: None };
-        let axis = Event::Axis {
-            raw_stick_x: 0.1, manual: 0.0, gyro: None, softening: 0.0, output: 0.0,
-            filtered_gyro: 0.0, low_speed_weight: 1.0,
-        };
+        let event = Event::Vehicle(VehicleFrame { model: 42, speed_mps: Some(5.0), ..VehicleFrame::default() });
+        let axis = lateral_event();
         trace.record(start, event);
         trace.record(start + Duration::from_millis(1), event);
         trace.record(start + Duration::from_millis(1), axis);
@@ -434,22 +542,6 @@ mod tests {
         assert_eq!(trace.rows[0].at, start + Duration::from_millis(1));
         trace.record(start + WINDOW + Duration::from_secs(1), event);
         assert_eq!(trace.rows[0].at, start + WINDOW);
-    }
-
-    #[test]
-    fn paused_time_does_not_consume_the_capture_window() {
-        let start = Instant::now();
-        let event = Event::Vehicle { model: 42, gyro_active: true, speed_mps: Some(5.0), steering_deg: None };
-        let mut trace = Trace::new(start, 8);
-        trace.record(start, event);
-        trace.set_active(false, start + Duration::from_secs(60));
-        let resumed = start + Duration::from_secs(666);
-        trace.record(resumed - Duration::from_secs(1), event);
-        trace.set_active(true, resumed);
-        trace.record(resumed, event);
-        assert_eq!(trace.rows.len(), 2);
-        assert_eq!(trace.rows[1].active_time, Duration::from_secs(60));
-        assert_ne!(trace.rows[0].segment, trace.rows[1].segment);
     }
 
     #[test]
@@ -494,6 +586,16 @@ mod tests {
         assert!(missing[3..14].iter().all(|field| field.is_empty()));
         assert_eq!(&missing[14..21], &["127", "128", "1", "200", "1", "0", "0"]);
         assert_eq!(complete[20], "1");
+
+        row.flight = Some(FlightObservation {
+            angles_deg: [8.0, -4.0], input: [0.2, -0.3], output: [0.0; 2],
+        });
+        let mut flight = Vec::new();
+        write_sensor(&mut flight, 1, row, true).unwrap();
+        let fields = std::str::from_utf8(&flight).unwrap().trim_end().split(',').collect::<Vec<_>>();
+        assert_eq!(fields.len(), 40);
+        assert_eq!(&fields[31..34], &["", "", ""]);
+        assert_eq!(&fields[34..], &["8.000000", "-4.000000", "0.200000", "-0.300000", "0.000000", "0.000000"]);
     }
 
     #[test]
@@ -504,16 +606,21 @@ mod tests {
         assert!(set_recording(car, true));
         assert!(set_recording(plane, true));
         let now = Instant::now();
-        let car_event = Event::Vehicle { model: 42, gyro_active: true, speed_mps: Some(5.0), steering_deg: Some(3.0) };
-        let flight_event = Event::FlightAxes { raw: [0.1, -0.3], gyro: None, output: [0.15, -0.3] };
+        let car_event = Event::Vehicle(VehicleFrame {
+            model: 42, speed_mps: Some(5.0), steering_deg: Some(3.0), ..VehicleFrame::default()
+        });
+        let flight_event = Event::FlightAxes {
+            raw: [0.1, -0.3], gyro: None, output: [0.15, -0.3], adapted: [0.15, 0.0], tuning: None,
+        };
         steering::update_vehicle(Some(car), false, now);
         set_active_mode(Some(car), now);
         record(car, now, car_event);
         record(plane, now, flight_event);
-        steering::update_vehicle(Some(plane), false, now);
-        set_active_mode(Some(plane), now);
-        record(car, now + Duration::from_secs(1), car_event);
-        record(plane, now + Duration::from_secs(1), flight_event);
+        let changed_at = now + Duration::from_millis(1);
+        steering::update_vehicle(Some(plane), false, changed_at);
+        set_active_mode(Some(plane), changed_at);
+        record(car, changed_at, car_event);
+        record(plane, changed_at, flight_event);
         assert!(set_recording(plane, false));
         assert!(recording(car));
         record(plane, now + Duration::from_secs(2), flight_event);
@@ -537,9 +644,10 @@ mod tests {
             assert!(info.contains(&format!("Vehicle type: {}", mode_name(mode))));
             if mode.is_flight() {
                 let csv = fs::read_to_string(path.join(axis))?;
-                assert!(csv.lines().nth(1).unwrap().ends_with(",0.150000,-0.300000"));
+                let fields = csv.lines().nth(1).unwrap().split(',').collect::<Vec<_>>();
+                assert_eq!(&fields[7..11], &["0.150000", "-0.300000", "0.150000", "0.000000"]);
             }
-            for name in ["sensors.csv", axis, "vehicle.csv", "capture.txt"] {
+            for name in ["sensors.csv", axis, "vehicle.csv", "transitions.csv", "capture.txt"] {
                 fs::remove_file(path.join(name))?;
             }
             fs::remove_dir(path)?;
@@ -549,14 +657,80 @@ mod tests {
     }
 
     #[test]
+    fn paused_capture_preserves_rows_and_marks_resume_and_adaptation_toggle() -> io::Result<()> {
+        let start = Instant::now();
+        let mut trace = Trace::new(start, 8);
+        let frame = VehicleFrame {
+            model: 42,
+            speed_mps: Some(10.0),
+            response_speed_kmh: Some(9.0),
+            control_speed_kmh: Some(8.0),
+            game_ms: Some(1100),
+            angles_rad: Some([0.3, -0.2]),
+            command: Some([0.15, 0.0]),
+            adaptive_response: true,
+            response_strength: 0.5,
+            source: [ResponseSource::Measured, ResponseSource::Profile],
+            telemetry_rejection: Some(TelemetryIssue::Collision),
+            tuning: [Tuning { gain_delta: 0.10, smoothing_s: 0.03 }, Tuning::default()],
+            ..VehicleFrame::default()
+        };
+        trace.record(start, Event::Vehicle(frame));
+        trace.record(start + Duration::from_secs(60), Event::Vehicle(frame));
+        trace.set_active(false, start + Duration::from_secs(60));
+        let resumes = start + Duration::from_secs(666);
+        trace.record(resumes - Duration::from_secs(1), Event::Vehicle(frame));
+        trace.set_active(true, resumes);
+        trace.record(resumes, Event::Vehicle(frame));
+        let off = VehicleFrame { adaptive_response: false, gyro_active: true, ..frame };
+        // A transition must survive the normal vehicle-stream throttling.
+        trace.record(resumes + Duration::from_millis(1), Event::Vehicle(off));
+        assert_eq!(trace.rows.len(), 4);
+        let root = std::env::temp_dir().join(format!(
+            "gviro-paused-capture-{}-{}",
+            std::process::id(),
+            SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos(),
+        ));
+        let path = write_capture(&root, VehicleMode::Helicopter, &mut trace, 0)?;
+        let vehicle_csv = fs::read_to_string(path.join("vehicle.csv"))?;
+        let mut lines = vehicle_csv.lines();
+        let header = lines.next().unwrap().split(',').collect::<Vec<_>>();
+        let first = lines.next().unwrap().split(',').collect::<Vec<_>>();
+        assert!(lines.all(|row| row.split(',').count() == header.len()));
+        let field = |key| first[header.iter().position(|name| *name == key).unwrap()];
+        for (key, value) in [
+            ("gyro_active", "0"), ("speed_kmh", "36.000000"), ("game_ms", "1100"),
+            ("roll_rad", "0.300000"), ("pitch_rad", "-0.200000"),
+            ("response_speed_kmh", "9.000000"), ("control_speed_kmh", "8.000000"),
+            ("response_source_x", "Measured"), ("response_source_y", "Profile"),
+            ("gain_delta_x", "0.100000"), ("smoothing_s_x", "0.030000"), ("telemetry_rejection", "Collision"),
+        ] {
+            assert_eq!(field(key), value, "{key}");
+        }
+        let transitions = fs::read_to_string(path.join("transitions.csv"))?;
+        let rows = transitions.lines().collect::<Vec<_>>();
+        assert_eq!(rows.len(), 4);
+        assert!(rows[2].starts_with("666000000,1,"));
+        assert!(rows[3].ends_with(",1,0,0.500000"));
+        let metadata = fs::read_to_string(path.join("capture.txt"))?;
+        assert!(metadata.contains("Active recording time: 60.001 s"));
+        for name in ["sensors.csv", "flight.csv", "vehicle.csv", "transitions.csv", "capture.txt"] {
+            fs::remove_file(path.join(name))?;
+        }
+        fs::remove_dir(path)?;
+        fs::remove_dir(root)?;
+        Ok(())
+    }
+
+    #[test]
     fn export_aligns_the_streams_after_the_buffer_rolls_over() -> io::Result<()> {
         let start = Instant::now();
         let mut trace = Trace::new(start, 1024);
-        let vehicle = Event::Vehicle { model: 42, gyro_active: true, speed_mps: Some(5.0), steering_deg: Some(-3.0) };
-        let axis = Event::Axis {
-            raw_stick_x: 0.1, manual: 0.0, gyro: None, softening: 0.0, output: 0.0,
-            filtered_gyro: 0.0, low_speed_weight: 1.0,
-        };
+        let vehicle = Event::Vehicle(VehicleFrame {
+            model: 42, speed_mps: Some(5.0), steering_deg: Some(-3.0), gyro_active: true,
+            ..VehicleFrame::default()
+        });
+        let axis = lateral_event();
         for second in 0..=660 {
             let now = start + Duration::from_secs(second);
             trace.record(now + Duration::from_millis(5), axis);
@@ -571,7 +745,7 @@ mod tests {
         let steering = fs::read_to_string(path.join("steering.csv"))?;
         let vehicle = fs::read_to_string(path.join("vehicle.csv"))?;
         let metadata = fs::read_to_string(path.join("capture.txt"))?;
-        for name in ["sensors.csv", "steering.csv", "vehicle.csv", "capture.txt"] {
+        for name in ["sensors.csv", "steering.csv", "vehicle.csv", "transitions.csv", "capture.txt"] {
             fs::remove_file(path.join(name))?;
         }
         fs::remove_dir(&path)?;

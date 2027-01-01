@@ -224,6 +224,14 @@ pub(crate) static TABS: &[Tab] = &[
             (c"Auto Calibrate", switch!(auto_calibrate)),
             (c"Hold L1 + R1 / LB + RB to Pause Gyro", switch!(shoulder_clutch)),
         ]),
+        (c"Vehicle Adaptation", &[
+            (c"Automatic Vehicle Response", switch!(adaptive_vehicle_response)),
+            (c"Response Strength (%)", Value::Float(
+                |s| s.vehicle_response_strength * 100.0,
+                |s, value| s.vehicle_response_strength = value / 100.0,
+                0.0, 100.0, 5.0,
+            )),
+        ]),
         (c"Menu Shortcuts", &[
             (c"Keyboard Menu Shortcut", Value::Bool(|s| s.menu_hotkey().is_some(), Settings::set_keyboard_menu)),
             (c"Controller Menu Shortcut", switch!(controller_menu)),
@@ -255,7 +263,7 @@ pub(crate) fn tab_lines(tab: usize) -> impl Iterator<Item = (&'static CStr, &'st
 
 pub(crate) fn requires_vise(tab: &CStr, section: &CStr, label: &str) -> bool {
     [c"2 Wheels", c"Marine", c"Aircraft"].contains(&tab) || section == c"Quads"
-        || label == "High-Speed Center Softening (%)"
+        || matches!(label, "High-Speed Center Softening (%)" | "Automatic Vehicle Response" | "Response Strength (%)")
 }
 
 pub(crate) fn row_help(section: &CStr, label: &CStr) -> &'static CStr {
@@ -278,8 +286,10 @@ pub(crate) fn row_help(section: &CStr, label: &CStr) -> &'static CStr {
         b"Steering Lock (degrees)" => c"Controller tilt needed for full steering at sensitivity 1.0. Try 45 degrees. The lock must be at least 5 degrees above the deadzone.",
         b"Invert Steering" => c"Reverse the direction of gyro steering. The left stick keeps its usual direction.",
         b"Steering Response Curve" => c"Higher values soften small movements around center while keeping full steering at the end. Try 0.55 for precise corrections.",
-        b"Steering Smoothing (ms)" => c"Higher values reduce jitter and add lag. Try 20 ms. Zero disables profile smoothing. Low-speed assistance can still smooth steering.",
+        b"Steering Smoothing (ms)" => c"Higher values reduce jitter and add lag. Try 20 ms. Zero disables profile smoothing. Low-speed assistance and Automatic Vehicle Response can still smooth steering.",
         b"High-Speed Center Softening (%)" => c"Reduces small gyro corrections by up to this percentage. It starts at 25 km/h, reaches the setting at 100 km/h and stays there at any higher speed. Try 25%.",
+        b"Automatic Vehicle Response" => c"Fine-tunes small gyro movements for the vehicle and its speed, after your profile is applied. The curves are built into the plugin. Full steering range and stick priority still apply.",
+        b"Response Strength (%)" => c"Scales automatic sensitivity and smoothing. At 50%, the plugin applies half its correction. At 0%, correction stops. Your profile and speed assists stay active.",
         b"Aiming Touchpad Gate" => c"Controls camera gyro activation. Enable on Touch uses gyro with a finger on the touchpad. Pause on Touch pauses it with a finger on the touchpad. Off ignores touch.",
         b"Reset Center" => c"Choose one gesture to set your neutral grip. Double-tap with one finger or tap once with two, without clicking. With Pause on Touch, releasing the pad also recenters, even if Reset Center is Off.",
         b"Flight Touchpad Gate" => c"Controls gyro for this aircraft type. With Pause on Touch, hold the controller in a neutral grip and release the touchpad to recenter roll and pitch. The left stick stays available.",

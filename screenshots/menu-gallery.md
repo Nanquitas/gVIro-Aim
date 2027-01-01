@@ -38,7 +38,7 @@ Captured at the airport under Vodka-Continued Native with PlayStation prompts. T
 
 | VISE pause menu | Windows overlay |
 | --- | --- |
-| ![Other in VISE](gallery/vise-other-layout.jpg) | ![Other in the Windows overlay](gallery/overlay-other-layout.jpg) |
+| ![Other in VISE](gallery/vise-other-adaptation.jpg) | ![Other in the Windows overlay](gallery/overlay-other-adaptation.jpg) |
 
 ### Remapping
 
@@ -92,5 +92,11 @@ Captured at the airport under Vodka-Continued Native with PlayStation prompts. T
 | VISE pause menu | Windows overlay |
 | --- | --- |
 | ![Helicopter in VISE](gallery/vise-heli.jpg) | ![Helicopter in the Windows overlay](gallery/overlay-heli.jpg) |
+
+### Other before automatic vehicle response
+
+| VISE pause menu | Windows overlay |
+| --- | --- |
+| ![Other before automatic vehicle response in VISE](gallery/vise-other-layout.jpg) | ![Other before automatic vehicle response in the Windows overlay](gallery/overlay-other-layout.jpg) |
 
 </details>
