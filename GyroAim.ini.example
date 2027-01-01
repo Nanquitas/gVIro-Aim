@@ -101,6 +101,13 @@ steering_recenter_gesture = double_tap
 # Strength ranges from 0.0 to 1.0. Zero disables the automatic adjustment.
 adaptive_vehicle_response = true
 vehicle_response_strength = 0.50
+# Choose Home, End, F1-F12 or none. An enabled menu key takes priority.
+# Either shortcut shows the new state on the right for 1.4 seconds.
+response_toggle_key = none
+# With Sony HID vehicle gyro active, choose r3_left, hold_touchpad_edge or none.
+# Hold R3 first. Left is reserved on that pad until Left is released.
+# For the touch option, hold the rightmost quarter for 350-1000 ms, then lift.
+response_toggle_pad = none
 
 # Airplane roll and pitch from the gyro, available through VISE on Windows.
 # The pilot-seat grip sets the neutral position. Throttle and rudder stay on their usual controls.

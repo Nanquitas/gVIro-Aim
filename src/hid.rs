@@ -185,6 +185,12 @@ fn read_loop(
     let mut logged_short = false;
     #[cfg(feature = "vise")]
     let mut report_number = 0u64;
+    #[cfg(feature = "vise")]
+    let mut response_pad = config::current().response_toggle_pad;
+    #[cfg(feature = "vise")]
+    let mut response_touch = touchpad::ResponseTouch::default();
+    #[cfg(feature = "vise")]
+    let mut response_chord = input::ResponseChord::default();
     let mut buf = vec![0u8; input_len];
     let event = unsafe { CreateEventW(std::ptr::null(), 1, 0, std::ptr::null()) };
     if !event.is_null() {
@@ -233,17 +239,37 @@ fn read_loop(
             }
             if let Some(buttons) = parse_buttons(kind, report, bluetooth) {
                 let ParsedButtons { l2, r3, menu, remap, .. } = buttons;
-                input::publish_buttons(input::Source::Hid, id, menu, remap, layout);
                 let rev = config::revision();
                 if rev != last_rev {
                     last_rev = rev;
                     let latest = config::current();
                     tracker.set_settings(latest);
                     tilt.set_settings(latest);
+                    #[cfg(feature = "vise")]
+                    {
+                        response_pad = latest.response_toggle_pad;
+                    }
                 }
+                #[cfg(feature = "vise")]
+                let menu = {
+                    let active = response_pad == config::ResponseTogglePad::RightStickLeft && steering::is_live();
+                    let (toggled, flags) = response_chord.update(active, r3, menu & input::LEFT != 0);
+                    if toggled { crate::menu::request_response_pad_toggle(response_pad); }
+                    menu | flags
+                };
+                input::publish_buttons(input::Source::Hid, id, menu, remap, layout);
                 let now = Instant::now();
                 let (touch, clicked) = touchpad::parse_report(kind, report, bluetooth);
                 let touched = touch.any_touch();
+                #[cfg(feature = "vise")]
+                let touch = {
+                    let mut touch = touch;
+                    let active = response_pad == config::ResponseTogglePad::HoldTouchpadEdge && steering::is_live();
+                    if response_touch.update(&mut touch, clicked, active, now) {
+                        crate::menu::request_response_pad_toggle(response_pad);
+                    }
+                    touch
+                };
                 let (motion, imu) = tracker.sample_sony_report(
                     kind,
                     report,

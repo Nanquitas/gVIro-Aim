@@ -149,6 +149,15 @@ Model and speed curves are built into the plugin and work from the first drive. 
 
 Car speed bands are centered at 16, 36, 60, 95, 145, 210 and 250 km/h. The correction blends across bands. Wheelbase helps at city speeds and its influence fades to zero by 190 km/h. The mass adjustment fades to zero by 60 km/h. Each other family has its own bands. Helicopters use horizontal speed when available.
 
+**Response Toggle Key** switches automatic response on or off while the game is focused. A small notice on the right shows the new state for 1.4 seconds. At zero strength, it shows **Inactive** when the switch is on. Choose a free key. The enabled menu shortcut takes precedence if both use the same key.
+
+**Response Controller Shortcut** works while driving or flying with the corresponding gyro controls enabled on a supported Sony HID pad. Choose one of these gestures in either Windows menu.
+
+- **R3 + D-pad Left** — Hold R3 first and tap Left. That pad's Left input is reserved until you release Left, even if you release R3 first. Remapping rules that need that press will not fire.
+- **Hold Right Touchpad Edge** — Rest one thumb on the rightmost quarter for 350–1,000 ms and lift without clicking or swiping. Use the rest of the pad for touch gating and reset gestures.
+
+Both shortcuts default to **Unbound**. You can enable the keyboard and controller shortcuts together.
+
 **Response Strength (%)** scales automatic gain and extra smoothing. At zero or with the option off, your profile and speed assists stay active. See [Automatic Vehicle Response](VEHICLE_RESPONSE.md) for speed bands, coverage and how to interpret diagnostic captures.
 
 Enable **Aircraft → Planes → Gyro Flight** in the VISE plugin to fly a fixed-wing plane from the pilot seat. Turn the controller like a yoke to bank, or raise and lower its trigger edge to pitch the nose. The initial grip is the neutral position. Use **Reset Center** to set a new neutral position. Planes have separate roll and pitch sensitivity, full-input angles and inversion, plus a shared deadzone. Moving the left stick takes priority on that axis. Throttle, rudder and landing gear use the usual controls.
@@ -168,7 +177,7 @@ The Pause page and Windows overlay open on **Aiming**, followed by **4 Wheels**,
 | **Aiming** | Camera gyro on foot and in vehicles, including activation, touchpad gate, reference space, regular and sniper sensitivity, inversion and filtering. **Camera Gyro in Vehicles** sets the driver's camera activation. Vehicle steering or flight gyro takes priority when active. |
 | **4 Wheels**, **2 Wheels**, **Marine** | Cars and trucks, quads, motorcycles, bicycles, boats and jet skis each have a steering mode, touchpad gate, reset gesture, inversion, profiles and diagnostics. **Restore Selected Profile** resets the six tuning sliders in the current profile. |
 | **Aircraft** | Planes and helicopters each have an enable switch, touchpad gate, reset gesture and deadzone. Sensitivity, full-input angle and inversion are separate for roll and pitch. |
-| **Other** | **Calibration** holds the shared shoulder-button pause and **Auto Calibrate**. On DualSense and DualShock 4, sensor drift correction is shared by aiming, steering and flight. **Keyboard Menu Shortcut** and **Controller Menu Shortcut** open the overlay. **Vehicle Adaptation** controls automatic response for all VISE vehicles. The update setting applies to the plugin. |
+| **Other** | **Calibration** holds the shared shoulder-button pause and **Auto Calibrate**. On DualSense and DualShock 4, sensor drift correction is shared by aiming, steering and flight. **Keyboard Menu Shortcut** and **Controller Menu Shortcut** open the overlay. **Vehicle Adaptation** sets automatic response for all VISE vehicles. **Response Toggle Key** and **Response Controller Shortcut** toggle that feature during play. The update setting applies to the plugin. |
 | **Remapping** | Controller bindings are stored separately from tuning. Rules can have gameplay conditions, such as a vehicle or weapon requirement. |
 
 Each vehicle type and Aiming have a touchpad gate with **Off**, **Enable on Touch** and **Pause on Touch**. Gates default to **Off**. In vehicles, **Pause on Touch** lets you hold the controller in a neutral grip and release the touchpad to recenter. With **Other → Calibration → Hold L1 + R1 / LB + RB to Pause Gyro** enabled, holding both shoulder buttons pauses aiming, steering and flight.
@@ -242,6 +251,8 @@ Environment variables `LARP_DS_GYRO_*` override values from `GyroAim.ini` when s
 | `<type>_recenter_gesture` | — | `double_tap` | Choose `double_tap` (one finger), `two_finger_tap` (one tap) or `off` per vehicle type. |
 | `adaptive_vehicle_response` | — | `true` | Use built-in vehicle response curves in VISE. |
 | `vehicle_response_strength` | — | `0.50` | Scale automatic gain and smoothing from `0.0` to `1.0` (0–100% in the menu). Zero suspends adaptation. |
+| `response_toggle_key` | — | `none` | VISE keyboard toggle. Choose `Home`, `End`, `F1`–`F12` or `none`. |
+| `response_toggle_pad` | — | `none` | VISE controller toggle. Choose `r3_left`, `hold_touchpad_edge` or `none`. |
 
 If the two automatic response keys are absent, the plugin also accepts `adaptive_car_response` and `car_response_strength` respectively.
 

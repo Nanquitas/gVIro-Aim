@@ -3,7 +3,7 @@
 
 use std::ffi::CStr;
 
-use crate::config::{ActivationMode, DrivingMode, GyroSpace, RecenterGesture, Settings, SteeringMode, SteeringProfile, TouchGate};
+use crate::config::{ActivationMode, DrivingMode, GyroSpace, RecenterGesture, ResponseTogglePad, Settings, SteeringMode, SteeringProfile, TouchGate};
 use crate::steering::VehicleMode;
 
 #[derive(Clone, Copy)]
@@ -226,6 +226,15 @@ pub(crate) static TABS: &[Tab] = &[
         ]),
         (c"Vehicle Adaptation", &[
             (c"Automatic Vehicle Response", switch!(adaptive_vehicle_response)),
+            (c"Response Toggle Key", Value::List(
+                |s| s.response_key_index(), Settings::set_response_key_index,
+                &[c"Unbound", c"Home", c"End", c"F1", c"F2", c"F3", c"F4", c"F5", c"F6", c"F7", c"F8", c"F9", c"F10", c"F11", c"F12"],
+            )),
+            (c"Response Controller Shortcut", Value::List(
+                |s| s.response_toggle_pad as i32,
+                |s, value| s.response_toggle_pad = ResponseTogglePad::from_index(value),
+                &[c"Unbound", c"Hold Right Touchpad Edge", c"R3 + D-pad Left"],
+            )),
             (c"Response Strength (%)", Value::Float(
                 |s| s.vehicle_response_strength * 100.0,
                 |s, value| s.vehicle_response_strength = value / 100.0,
@@ -263,7 +272,7 @@ pub(crate) fn tab_lines(tab: usize) -> impl Iterator<Item = (&'static CStr, &'st
 
 pub(crate) fn requires_vise(tab: &CStr, section: &CStr, label: &str) -> bool {
     [c"2 Wheels", c"Marine", c"Aircraft"].contains(&tab) || section == c"Quads"
-        || matches!(label, "High-Speed Center Softening (%)" | "Automatic Vehicle Response" | "Response Strength (%)")
+        || matches!(label, "High-Speed Center Softening (%)" | "Automatic Vehicle Response" | "Response Strength (%)" | "Response Toggle Key" | "Response Controller Shortcut")
 }
 
 pub(crate) fn row_help(section: &CStr, label: &CStr) -> &'static CStr {
@@ -289,6 +298,8 @@ pub(crate) fn row_help(section: &CStr, label: &CStr) -> &'static CStr {
         b"Steering Smoothing (ms)" => c"Higher values reduce jitter and add lag. Try 20 ms. Zero disables profile smoothing. Low-speed assistance and Automatic Vehicle Response can still smooth steering.",
         b"High-Speed Center Softening (%)" => c"Reduces small gyro corrections by up to this percentage. It starts at 25 km/h, reaches the setting at 100 km/h and stays there at any higher speed. Try 25%.",
         b"Automatic Vehicle Response" => c"Fine-tunes small gyro movements for the vehicle and its speed, after your profile is applied. The curves are built into the plugin. Full steering range and stick priority still apply.",
+        b"Response Toggle Key" => c"Press this key in-game to turn automatic vehicle response on or off. A notification shows the new state. Choose Unbound to disable the shortcut. Use a different key from your menu shortcut and other game bindings.",
+        b"Response Controller Shortcut" => c"With vehicle gyro active, hold R3 then tap Left. This reserves Left on that pad until release. Or hold the right quarter of the touchpad for about half a second, then lift without clicking.",
         b"Response Strength (%)" => c"Scales automatic sensitivity and smoothing. At 50%, the plugin applies half its correction. At 0%, correction stops. Your profile and speed assists stay active.",
         b"Aiming Touchpad Gate" => c"Controls camera gyro activation. Enable on Touch uses gyro with a finger on the touchpad. Pause on Touch pauses it with a finger on the touchpad. Off ignores touch.",
         b"Reset Center" => c"Choose one gesture to set your neutral grip. Double-tap with one finger or tap once with two, without clicking. With Pause on Touch, releasing the pad also recenters, even if Reset Center is Off.",

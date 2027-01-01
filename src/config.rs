@@ -529,6 +529,8 @@ pub struct Settings {
     pub steering_recenter_gesture: RecenterGesture,
     pub adaptive_vehicle_response: bool,
     pub vehicle_response_strength: f32,
+    pub response_toggle_key: Option<u32>,
+    pub response_toggle_pad: ResponseTogglePad,
     pub plane: PlaneSettings,
     pub helicopter: PlaneSettings,
     pub motorcycle: LateralSettings,
@@ -867,7 +869,58 @@ pub fn format_vk(vk: Option<u32>) -> String {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ResponseTogglePad {
+    #[default]
+    Unbound,
+    HoldTouchpadEdge,
+    RightStickLeft,
+}
+
+impl ResponseTogglePad {
+    pub fn from_index(index: i32) -> Self {
+        match index {
+            1 => Self::HoldTouchpadEdge,
+            2 => Self::RightStickLeft,
+            _ => Self::Unbound,
+        }
+    }
+
+    fn parse(value: &str) -> Self {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "hold_touchpad_edge" | "hold_create" | "create_left" | "create_right" => Self::HoldTouchpadEdge,
+            "r3_left" => Self::RightStickLeft,
+            _ => Self::Unbound,
+        }
+    }
+
+    fn name(self) -> &'static str {
+        match self {
+            Self::Unbound => "none",
+            Self::HoldTouchpadEdge => "hold_touchpad_edge",
+            Self::RightStickLeft => "r3_left",
+        }
+    }
+}
+
 impl Settings {
+    const RESPONSE_KEYS: [Option<u32>; 15] = [
+        None, Some(0x24), Some(0x23), Some(0x70), Some(0x71), Some(0x72), Some(0x73),
+        Some(0x74), Some(0x75), Some(0x76), Some(0x77), Some(0x78), Some(0x79), Some(0x7A), Some(0x7B),
+    ];
+
+    pub fn response_hotkey(&self) -> Option<u32> {
+        self.response_toggle_key.filter(|&vk| self.menu_hotkey() != Some(vk))
+    }
+
+    pub fn response_key_index(&self) -> i32 {
+        Self::RESPONSE_KEYS.iter().position(|&key| key == self.response_toggle_key).unwrap_or(0) as i32
+    }
+
+    pub fn set_response_key_index(&mut self, index: i32) {
+        self.response_toggle_key = Self::RESPONSE_KEYS.get(index as usize).copied().flatten();
+    }
+
     pub fn menu_hotkey(self) -> Option<u32> {
         self.menu_vk.filter(|_| self.keyboard_menu)
     }
@@ -891,6 +944,35 @@ fn automatic_response_preserves_the_old_opt_out_and_strength() {
     );
     assert!(current.adaptive_vehicle_response);
     assert_eq!(current.vehicle_response_strength, 0.35);
+}
+
+#[test]
+fn response_hotkey_is_opt_in_and_yields_to_the_menu_hotkey() {
+    let mut settings = Settings::parse_with_env("menu_key = Home\nkeyboard_menu = true\n", |_| None);
+    assert_eq!(settings.response_hotkey(), None);
+    settings.set_response_key_index(1);
+    assert_eq!(settings.response_hotkey(), None);
+    settings.set_keyboard_menu(false);
+    assert_eq!(settings.response_hotkey(), Some(0x24));
+
+    let supported = settings.render_ini("", |_| None);
+    assert_eq!(Settings::parse_with_env(&supported, |_| None).response_hotkey(), Some(0x24));
+    let unsupported = Settings::parse_with_env("response_toggle_key = Pause\n", |_| None);
+    assert_eq!(unsupported.response_hotkey(), None);
+}
+
+#[test]
+fn response_gesture_preserves_an_existing_opt_in() {
+    for key in ["hold_touchpad_edge", "hold_create", "create_left", "create_right"] {
+        let settings = Settings::parse_with_env(&format!("response_toggle_pad = {key}\n"), |_| None);
+        assert_eq!(settings.response_toggle_pad, ResponseTogglePad::HoldTouchpadEdge);
+        assert!(settings.render_ini("", |_| None).contains("response_toggle_pad = hold_touchpad_edge\n"));
+    }
+    let unbound = Settings::parse_with_env("response_toggle_pad = none\n", |_| None);
+    assert_eq!(unbound.response_toggle_pad, ResponseTogglePad::Unbound);
+    let chord = Settings::parse_with_env("response_toggle_pad = r3_left\n", |_| None);
+    assert_eq!(chord.response_toggle_pad, ResponseTogglePad::RightStickLeft);
+    assert!(chord.render_ini("", |_| None).contains("response_toggle_pad = r3_left\n"));
 }
 
 #[test]
@@ -1009,6 +1091,8 @@ impl Default for Settings {
             steering_recenter_gesture: RecenterGesture::default(),
             adaptive_vehicle_response: true,
             vehicle_response_strength: 0.5,
+            response_toggle_key: None,
+            response_toggle_pad: ResponseTogglePad::default(),
             plane: PlaneSettings::default(),
             helicopter: PlaneSettings::default(),
             motorcycle: LateralSettings::new(SteeringProfile::Balanced),
@@ -1159,6 +1243,8 @@ impl Settings {
             ("steering_recenter_gesture", self.steering_recenter_gesture.key().into()),
             ("adaptive_vehicle_response", self.adaptive_vehicle_response.to_string()),
             ("vehicle_response_strength", format!("{:?}", self.vehicle_response_strength)),
+            ("response_toggle_key", format_vk(self.response_toggle_key)),
+            ("response_toggle_pad", self.response_toggle_pad.name().to_owned()),
         ];
         macro_rules! flight_values {
             ($field:ident, $prefix:literal) => {[
@@ -1330,6 +1416,11 @@ impl Settings {
                 get_bool("adaptive_car_response", "", true)),
             vehicle_response_strength: get_f32("vehicle_response_strength", "",
                 get_f32("car_response_strength", "", 0.5, 0.0, 1.0), 0.0, 1.0),
+            response_toggle_key: get("response_toggle_key", "")
+                .and_then(|key| parse_vk(&key))
+                .filter(|&key| Self::RESPONSE_KEYS.contains(&Some(key))),
+            response_toggle_pad: get("response_toggle_pad", "")
+                .map_or_else(ResponseTogglePad::default, |value| ResponseTogglePad::parse(&value)),
             plane,
             helicopter,
             motorcycle,

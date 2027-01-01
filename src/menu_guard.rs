@@ -92,11 +92,14 @@ const ACTION_NAMES: &[&str] = &[
 // Unnamed D-pad actions from the build 1.0.2.1 control table.
 const ACTION_RAW_HASHES: &[u32] = &[
     0x548B_5C3F, 0x8A7B_8833, 0xF848_0EED, // Down
-    0x1C69_712E, 0x3C99_CA5C, 0x540B_2C5C, 0x73AE_2036, 0x7851_FB31, 0x7D7C_F35A, 0x9046_260A, 0x9EDC_8D65, 0xB727_B129,
-    0xC977_92B7, 0xE0D7_5B00, 0xE4FB_A92E, // Left
     0x2019_0AB4, 0x23B3_BDBA, 0x2872_5E5D, 0x35FE_20E3, 0x41E8_0497, 0x51B5_B887, 0x52BE_9169, 0x5D1B_FA76, 0x953B_1C10,
     0xF72F_6DE8, // Right
     0x125A_70E5, 0x4689_11EE, 0x6BE9_C207, 0xF3B8_79F1, // Up
+];
+
+const LEFT_PAD_RAW_HASHES: &[u32] = &[
+    0x1C69_712E, 0x3C99_CA5C, 0x540B_2C5C, 0x73AE_2036, 0x7851_FB31, 0x7D7C_F35A, 0x9046_260A, 0x9EDC_8D65, 0xB727_B129,
+    0xC977_92B7, 0xE0D7_5B00, 0xE4FB_A92E,
 ];
 
 const fn joaat(name: &str) -> u32 {
@@ -115,8 +118,9 @@ const fn joaat(name: &str) -> u32 {
     hash
 }
 
-const ACTIONS: [u32; ACTION_NAMES.len() + ACTION_RAW_HASHES.len()] = {
-    let mut out = [0u32; ACTION_NAMES.len() + ACTION_RAW_HASHES.len()];
+const ACTION_COUNT: usize = ACTION_NAMES.len() + ACTION_RAW_HASHES.len() + LEFT_PAD_RAW_HASHES.len();
+const ACTIONS: [u32; ACTION_COUNT] = {
+    let mut out = [0u32; ACTION_COUNT];
     let mut i = 0;
     while i < ACTION_NAMES.len() {
         out[i] = joaat(ACTION_NAMES[i]);
@@ -127,8 +131,29 @@ const ACTIONS: [u32; ACTION_NAMES.len() + ACTION_RAW_HASHES.len()] = {
         out[i + j] = ACTION_RAW_HASHES[j];
         j += 1;
     }
+    let mut k = 0;
+    while k < LEFT_PAD_RAW_HASHES.len() {
+        out[i + j + k] = LEFT_PAD_RAW_HASHES[k];
+        k += 1;
+    }
     out
 };
+
+#[cfg(feature = "vise")]
+pub(crate) fn block_response_left(mut disable: impl FnMut(u32)) {
+    const LEFT_PAD_VEHICLE_ACTIONS: &[u32] = &[
+        joaat("INPUT_VEH_PREV_RADIO"),
+        joaat("INPUT_VEH_PREV_RADIO_TRACK"),
+        joaat("INPUT_VEH_SELECT_PREV_WEAPON"),
+        joaat("INPUT_VEH_FLY_SELECT_PREV_WEAPON"),
+        joaat("INPUT_VEH_FLY_SELECT_TARGET_LEFT"),
+        joaat("INPUT_VEH_INDICATOR_LEFT"),
+        joaat("INPUT_SCRIPT_PAD_LEFT"),
+    ];
+    for &action in LEFT_PAD_RAW_HASHES.iter().chain(LEFT_PAD_VEHICLE_ACTIONS) {
+        disable(action);
+    }
+}
 
 #[derive(Default)]
 struct Guard {
@@ -212,8 +237,8 @@ mod tests {
     #[test]
     fn action_list_has_expected_entries_and_excludes_movement_and_combat() {
         assert_eq!(ACTION_NAMES.len(), 155);
-        assert_eq!(ACTION_RAW_HASHES.len(), 29);
-        assert_eq!(ACTIONS.len(), ACTION_NAMES.len() + ACTION_RAW_HASHES.len());
+        assert_eq!(ACTION_RAW_HASHES.len() + LEFT_PAD_RAW_HASHES.len(), 29);
+        assert_eq!(ACTIONS.len(), ACTION_COUNT);
 
         let mut seen = HashSet::new();
         for &hash in &ACTIONS {

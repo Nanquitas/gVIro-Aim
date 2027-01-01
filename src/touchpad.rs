@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! Capacitive touchpad packet decoding and recenter gesture detection for
+//! Capacitive touchpad packet decoding and gesture detection for
 //! DualSense / DualSense Edge and DualShock 4 (USB & Bluetooth).
 //!
 //! Report layouts follow Linux `drivers/hid/hid-playstation.c` and
@@ -128,6 +128,72 @@ pub fn parse_report(pad: Sony, report: &[u8], bluetooth: bool) -> (TouchPackets,
     (TouchPackets { frames }, clicked)
 }
 
+#[cfg(all(not(pengvin), feature = "vise"))]
+#[derive(Default)]
+pub(crate) struct ResponseTouch {
+    contact: ResponseContact,
+}
+
+#[cfg(all(not(pengvin), feature = "vise"))]
+#[derive(Default)]
+enum ResponseContact {
+    #[default]
+    PassThrough,
+    Ready,
+    Reserved(Option<(Instant, TouchPoint)>),
+}
+
+#[cfg(all(not(pengvin), feature = "vise"))]
+impl ResponseTouch {
+    const MIN_HOLD: Duration = Duration::from_millis(350);
+    const MAX_HOLD: Duration = Duration::from_millis(1000);
+
+    /// Reserves single-finger contacts that start at the right edge, so they
+    /// don't pause or recenter the vehicle gyro. A stationary hold fires on
+    /// release. A physical click or a second finger cancels the gesture.
+    pub(crate) fn update(&mut self, touch: &mut TouchPackets, clicked: bool, active: bool, now: Instant) -> bool {
+        if !active || clicked {
+            self.contact = ResponseContact::PassThrough;
+            return false;
+        }
+
+        let mut toggled = false;
+        for frame in &mut touch.frames {
+            let finger = match frame.points {
+                [None, None] => {
+                    if let ResponseContact::Reserved(Some((since, _))) = self.contact {
+                        toggled |= (Self::MIN_HOLD..=Self::MAX_HOLD).contains(&now.saturating_duration_since(since));
+                    }
+                    self.contact = ResponseContact::Ready;
+                    continue;
+                }
+                [Some(_), Some(_)] => {
+                    self.contact = ResponseContact::PassThrough;
+                    continue;
+                }
+                [Some(finger), None] | [None, Some(finger)] => finger,
+            };
+            if matches!(self.contact, ResponseContact::Ready) {
+                self.contact = if finger.x >= frame.width * 3 / 4 {
+                    ResponseContact::Reserved(Some((now, finger)))
+                } else {
+                    ResponseContact::PassThrough
+                };
+            }
+            if let ResponseContact::Reserved(hold) = &mut self.contact {
+                if hold.is_some_and(|(_, origin)| {
+                    let slip = f32::from(finger.x.abs_diff(origin.x)).hypot(f32::from(finger.y.abs_diff(origin.y)));
+                    finger.id != origin.id || slip > TAP_SLIP_FRAC * f32::from(frame.width)
+                }) {
+                    *hold = None;
+                }
+                frame.points = [None, None];
+            }
+        }
+        toggled
+    }
+}
+
 #[derive(Default)]
 pub struct RecenterTap {
     contact: Contact,
@@ -233,6 +299,40 @@ mod tests {
         assert!(!clicked_bt);
         assert!(pkts_bt.any_touch());
         assert_eq!(pkts_bt.as_slice()[0].points[1], Some(TouchPoint { id: 2, x: 1200, y: 300 }));
+    }
+
+    #[cfg(all(not(pengvin), feature = "vise"))]
+    #[test]
+    fn response_edge_hold_fires_only_on_release_and_keeps_other_touches_visible() {
+        let start = Instant::now();
+        let mut gesture = ResponseTouch::default();
+        let contact = |x| Some(TouchPoint { id: 1, x, y: 470 });
+        let mut sample = |ms, point, clicked, active| {
+            let mut touch = TouchPackets::one(TouchFrame { width: DS_WIDTH, points: [point, None] });
+            let fired = gesture.update(&mut touch, clicked, active, start + Duration::from_millis(ms));
+            (fired, touch.any_touch())
+        };
+        assert_eq!(sample(0, None, false, true), (false, false));
+        assert_eq!(sample(10, contact(1700), false, true), (false, false));
+        assert_eq!(sample(400, contact(1705), false, true), (false, false));
+        assert_eq!(sample(420, None, false, true), (true, false));
+        assert_eq!(sample(425, None, false, true), (false, false));
+
+        assert_eq!(sample(450, contact(1700), false, true), (false, false));
+        assert_eq!(sample(550, None, false, true), (false, false)); // Tap.
+        assert_eq!(sample(560, contact(1700), false, true), (false, false));
+        assert_eq!(sample(760, contact(1650), true, true), (false, true)); // Click.
+        assert_eq!(sample(970, None, false, true), (false, false));
+        assert_eq!(sample(980, contact(1700), false, true), (false, false));
+        assert_eq!(sample(1080, contact(1450), false, true), (false, false)); // Slide.
+        assert_eq!(sample(1380, None, false, true), (false, false));
+
+        assert_eq!(sample(1400, contact(960), false, true), (false, true)); // Normal clutch.
+        assert_eq!(sample(1450, contact(1700), false, true), (false, true));
+        assert_eq!(sample(1800, None, false, true), (false, false));
+        assert_eq!(sample(1850, contact(1700), false, false), (false, true)); // Outside the driver's seat.
+        assert_eq!(sample(1900, contact(1700), false, true), (false, true));
+        assert_eq!(sample(2300, None, false, true), (false, false));
     }
 
     #[test]

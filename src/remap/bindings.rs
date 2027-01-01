@@ -255,6 +255,9 @@ pub(crate) fn choices(layout: Layout) -> Vec<Selection> {
     choices
 }
 
+#[cfg(all(not(pengvin), feature = "vise"))]
+pub(crate) const LEFT_BUTTON: u32 = 1 << 7;
+
 #[cfg(not(pengvin))]
 pub(crate) fn sony_buttons(face: u8, shoulder: u8, system: u8, full_dualsense: bool) -> u32 {
     const HAT: [u32; 8] = [1 << 4, (1 << 4) | (1 << 5), 1 << 5, (1 << 5) | (1 << 6),
@@ -367,5 +370,44 @@ mod tests {
         assert_eq!(choices(Layout::Xbox)[0].label(Layout::Xbox), "A + B");
         assert_eq!(choices(Layout::Nintendo)[0].label(Layout::Nintendo), "B + A");
         assert!(choices(Layout::DualShock).iter().all(|choice| !choice.label(Layout::DualShock).contains("Fn")));
+    }
+
+    #[cfg(all(not(pengvin), feature = "vise"))]
+    #[test]
+    fn response_shortcut_consumes_left_for_remapping_on_only_its_pad() {
+        use crate::input::{self, LEFT, ResponseChord, Source};
+        let rules = [
+            Binding::parse("driving.r3+left", "KEY_E").unwrap(),
+            Binding::parse("driving.left", "KEY_F").unwrap(),
+        ];
+        let combined_keys = (1 << key_index("E").unwrap()) | (1 << key_index("F").unwrap());
+        let keys = || input::with_remap_buttons(|pads| {
+            KeyState::default().update(&rules, Some(Ctx::Driving), pads) & combined_keys
+        });
+        let mut chord = ResponseChord::default();
+        let mut publish = |face, buttons, r3| {
+            let menu = input::from_sony(face, buttons);
+            let remap = sony_buttons(face, buttons, 0, true);
+            let (toggle, flags) = chord.update(true, r3, menu & LEFT != 0);
+            input::publish_buttons(Source::Hid, 85, menu | flags, remap, Layout::DualSense);
+            toggle
+        };
+        assert!(!publish(8, 0x80, true));
+        assert!(publish(6, 0x80, true));
+        assert_eq!(keys(), 0);
+        assert!(input::pad_samples().iter().any(|pad| {
+            pad.id == (Source::Hid, 85) && pad.buttons & LEFT_BUTTON != 0
+        }));
+        assert!(!publish(6, 0, false));
+        assert_eq!(keys(), 0);
+
+        input::publish_buttons(Source::Hid, 86, LEFT, LEFT_BUTTON, Layout::DualSense);
+        assert_eq!(keys(), 1 << key_index("F").unwrap());
+        input::forget(Source::Hid, 86);
+
+        assert!(!publish(8, 0, false));
+        assert!(!publish(6, 0, false));
+        assert_eq!(keys(), 1 << key_index("F").unwrap());
+        input::forget(Source::Hid, 85);
     }
 }

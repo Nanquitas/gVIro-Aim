@@ -245,6 +245,13 @@ fn tick() {
         tracing::info!(driving, ?mode, "GyroAim VISE driver seat changed");
     }
     let phone_open = driving && host.call(PHONE_ACTIVE, player, 1).is_some_and(|ret| ret[0] & 0xFF != 0);
+    if driving && !phone_open && settings.response_toggle_pad == config::ResponseTogglePad::RightStickLeft
+        && crate::input::response_left_reserved()
+    {
+        menu_guard::block_response_left(|action| {
+            host.call(menu_guard::DISABLE_CONTROL_ACTION, [0, u64::from(action), 0], 0);
+        });
+    }
     let soften = mode.and_then(|mode| mode.lateral_settings(&settings))
         .map_or_else(|| settings.steering_tuning().speed_softening, |controls| controls.tuning().speed_softening);
     let capturing = mode.is_some_and(steering_capture::recording);
