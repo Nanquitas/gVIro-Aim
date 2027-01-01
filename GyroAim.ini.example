@@ -1,4 +1,4 @@
-# GyroAim configuration (place beside GyroAim.dll in VODKA's mods/ folder).
+# GyroAim configuration for the standalone DLL or VISE ASI. Place in the mods/ folder.
 # Environment variables LARP_DS_GYRO_* override values in this file when set.
 
 [gyro]
@@ -9,6 +9,13 @@ enabled = true
 # Accepts F1-F12, Insert, Home, End, PgUp, PgDn, ScrollLock, Pause, 0x.., or none.
 # On a controller, press RB + D-pad down (R1 + D-pad down on PlayStation pads).
 menu_key = F4
+
+# Enable or disable each shortcut independently. You can also change these under Other in VISE.
+keyboard_menu = true
+controller_menu = true
+
+# Use the native VISE Settings page when available (auto), or the standalone overlay.
+menu_ui = auto
 
 # Check GitHub once per session for a newer GyroAim release (true / false).
 # When one is out, a notice pops up in-game and the settings menu shows it.
@@ -57,12 +64,40 @@ auto_calibrate = true
 # Touchpad-touch gating / ratcheting for DualSense & DualShock 4 (true / false)
 # When true, gyro aiming only turns the camera while a finger touches the touchpad.
 touch_gate = false
+# Hold L1 + R1 or LB + RB to pause gyro in all modes.
+shoulder_clutch = false
 
-# Gravity-based gyro steering wheel while driving (true / false)
+# Gyro steering wheel with automatic compensation for grip pitch (true / false)
 # Tilting the controller left/right steers; auto-recenters on entering a vehicle
 # and on a quick two-finger tap on the touchpad. Suspends gyro aiming while driving.
-# Requires XInput (Xbox / DS4Windows / Steam Input) to inject steering via xinput1_4.dll.
+# GyroAim.dll uses XInput (Xbox, DS4Windows, or Steam Input).
+# GyroAim.asi uses VISE for steering in cars without an XInput controller.
 steering = false
+# wheel = rotate the face (A), side_tilt = lower one grip (B),
+# auto = B when flat or triggers-down, blending to A when upright.
+steering_mode = auto
+# The existing steering sliders belong to Custom. Choose responsive,
+# balanced, or comfort to use a separately stored tuning profile.
+steering_profile = custom
 steering_sensitivity = 1.0
 steering_deadzone_deg = 1.5
 steering_lock_deg = 45.0
+steering_invert = false
+steering_expo = 0.0
+steering_smoothing_ms = 20.0
+steering_speed_softening = 0.0
+# Touchpad gates accept false, true (enable on touch), or pause_while_touched.
+# Touch to let the stick take over, then release in your neutral grip to recenter.
+steering_touch_gate = false
+
+# Airplane roll and pitch from the gyro, available through VISE on Windows.
+# The pilot-seat grip sets the neutral position. Throttle and rudder stay on their usual controls.
+plane = false
+plane_roll_sensitivity = 1.0
+plane_pitch_sensitivity = 1.0
+plane_deadzone_deg = 2.0
+plane_roll_lock_deg = 35.0
+plane_pitch_lock_deg = 25.0
+plane_invert_roll = false
+plane_invert_pitch = false
+plane_touch_gate = false

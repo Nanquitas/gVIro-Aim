@@ -32,6 +32,7 @@ pub enum Kind {
     /// Changes with left / right too.
     Value,
     Danger,
+    Disabled,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -44,6 +45,7 @@ pub struct Row {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Pick {
     NewRule,
+    Combo,
     Source,
     Off,
     Shift,
@@ -56,6 +58,7 @@ struct Capture {
     /// Inputs already held, which must be released before they count.
     held: (u32, u32),
     touch: Option<(u8, Instant)>,
+    first_button: Option<u8>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -85,6 +88,7 @@ enum RuleRow {
 struct Draft {
     rule: Rule,
     line: Option<(usize, String)>,
+    combo_modifier: Option<Source>,
 }
 
 pub struct Pages {
@@ -100,6 +104,8 @@ pub struct Pages {
     capture: Option<Capture>,
     delete_armed: bool,
     message: Option<String>,
+    #[cfg(not(pengvin))]
+    picker: Option<super::picker::Picker>,
 }
 
 type NumSetting = (&'static str, &'static str, fn(&RemapConfig) -> f32, f32, f32, f32, fn(f32) -> String);
@@ -178,6 +184,48 @@ impl Pages {
         RULES_PATH.read().unwrap_or_else(|e| e.into_inner()).clone().map(|p| Self::at(p, true))
     }
 
+    #[cfg(not(pengvin))]
+    pub(crate) fn open_picker() -> Option<Self> {
+        let mut pages = Self::open()?;
+        pages.picker = Some(super::picker::Picker::new(crate::input::layout()));
+        Some(pages)
+    }
+
+    #[cfg(not(pengvin))]
+    pub(crate) fn is_picker(&self) -> bool {
+        self.picker.is_some()
+    }
+
+    #[cfg(not(pengvin))]
+    pub(crate) fn picker_row_count(&self) -> Option<usize> {
+        self.picker.as_ref().map(super::picker::Picker::row_count)
+    }
+
+    #[cfg(not(pengvin))]
+    pub(crate) fn update_picker_layout(&mut self) {
+        if let Some(picker) = &mut self.picker { picker.set_layout(crate::input::layout()); }
+    }
+
+    #[cfg(not(pengvin))]
+    pub(crate) fn picker_capturing(&self) -> bool {
+        self.picker.as_ref().is_some_and(super::picker::Picker::capturing)
+    }
+
+    #[cfg(not(pengvin))]
+    pub(crate) fn picker_capturing_keyboard(&self) -> bool {
+        self.picker.as_ref().is_some_and(super::picker::Picker::capturing_keyboard)
+    }
+
+    #[cfg(not(pengvin))]
+    pub(crate) fn poll_picker_capture(&mut self, now: Instant, in_front: bool) -> bool {
+        self.picker.as_mut().is_some_and(|picker| picker.poll_capture(now, in_front))
+    }
+
+    #[cfg(not(pengvin))]
+    pub(crate) fn capture_picker_key(&mut self, key: usize) {
+        if let Some(picker) = &mut self.picker { picker.captured_key(key); }
+    }
+
     fn at(path: PathBuf, live: bool) -> Self {
         let mut p = Self {
             path,
@@ -191,6 +239,8 @@ impl Pages {
             capture: None,
             delete_armed: false,
             message: None,
+            #[cfg(not(pengvin))]
+            picker: None,
         };
         p.refresh();
         p
@@ -201,10 +251,14 @@ impl Pages {
     }
 
     pub fn selected(&self) -> usize {
+        #[cfg(not(pengvin))]
+        if let Some(picker) = &self.picker { return picker.selected(); }
         self.stack.last().map_or(0, |s| s.1)
     }
 
     pub fn select(&mut self, index: usize) {
+        #[cfg(not(pengvin))]
+        if let Some(picker) = &mut self.picker { return picker.select(index); }
         let last = self.rows().len().saturating_sub(1);
         if let Some(s) = self.stack.last_mut() {
             if s.1 != index {
@@ -215,6 +269,8 @@ impl Pages {
     }
 
     pub fn move_selection(&mut self, delta: i32) {
+        #[cfg(not(pengvin))]
+        if let Some(picker) = &mut self.picker { return picker.move_selection(delta); }
         let n = self.rows().len().max(1) as i32;
         self.message = None;
         self.select((self.selected() as i32 + delta).rem_euclid(n) as usize);
@@ -227,6 +283,8 @@ impl Pages {
 
     /// Goes back one page. `false` when this was the first one.
     pub fn back(&mut self) -> bool {
+        #[cfg(not(pengvin))]
+        if let Some(picker) = &mut self.picker { return picker.back(); }
         self.message = None;
         self.delete_armed = false;
         if self.capture.take().is_some() {
@@ -261,6 +319,8 @@ impl Pages {
         } else if self.doc.lines.is_empty() {
             self.cfg = parse("").0;
         }
+        #[cfg(not(pengvin))]
+        if self.picker.is_some() { return; }
         let sel = self.selected();
         self.select(sel);
     }
@@ -316,7 +376,16 @@ impl Pages {
         let rule = d.rule;
         let at = match d.line {
             Some((i, original)) => self.change(|doc| doc.replace_rule(i, &original, &rule)),
-            None => self.change(|doc| Some(doc.add_rule(&rule))),
+            None => self.change(|doc| {
+                if rule.shifted && let Some(modifier) = d.combo_modifier {
+                    match parse(&doc.text()).0.shift {
+                        Some(current) if current != modifier => return None,
+                        Some(_) => {}
+                        None => doc.set("shift", &super::edit::source_name(modifier)),
+                    }
+                }
+                Some(doc.add_rule(&rule))
+            }),
         };
         if let (Some(i), Some(draft)) = (at, &mut self.draft) {
             draft.line = self.doc.lines.get(i).map(|l| (i, l.clone()));
@@ -331,6 +400,8 @@ impl Pages {
     }
 
     pub fn title(&self) -> String {
+        #[cfg(not(pengvin))]
+        if let Some(picker) = &self.picker { return picker.title(); }
         match self.page() {
             Page::List => "Remapping".into(),
             Page::Settings => "Trackpad, mouse and haptics".into(),
@@ -349,8 +420,13 @@ impl Pages {
 
     /// The line under the title, and whether it needs attention.
     pub fn status(&self) -> (String, bool) {
+        #[cfg(not(pengvin))]
+        if let Some(picker) = &self.picker { return picker.status(); }
         if let Some(c) = &self.capture {
             let left = CAPTURE_FOR.saturating_sub(c.started.elapsed()).as_secs() + 1;
+            if c.pick == Pick::Combo {
+                return (format!("Hold the modifier, then press the second button   ({left})"), true);
+            }
             return (format!("Press a button or grip, click a trackpad, or rest a finger on it   ({left})"), true);
         }
         if let Some(m) = &self.message {
@@ -413,6 +489,8 @@ impl Pages {
     }
 
     pub fn rows(&self) -> Vec<Row> {
+        #[cfg(not(pengvin))]
+        if let Some(picker) = &self.picker { return picker.rows(); }
         let row = |label: &str, value: String, kind: Kind| Row { label: label.into(), value, kind };
         let waiting = |p: Pick| self.capture.as_ref().is_some_and(|c| c.pick == p);
         let press = |p: Pick, v: String| if waiting(p) { "press it now".into() } else { v };
@@ -420,6 +498,7 @@ impl Pages {
             Page::List => {
                 let mut v = vec![
                     row("+  Add a rule", press(Pick::NewRule, "press a button".into()), Kind::Link),
+                    row("Add a button combo", press(Pick::Combo, "hold two buttons".into()), Kind::Link),
                     row("Trackpad, mouse and haptics", String::new(), Kind::Link),
                 ];
                 v.extend(self.doc.rules().iter().map(|(_, r)| {
@@ -494,6 +573,21 @@ impl Pages {
     }
 
     pub fn act(&mut self, act: Act) {
+        #[cfg(not(pengvin))]
+        if let Some(picker) = &mut self.picker {
+            if act == Act::Go && let Some(selection) = picker.accept() {
+                let result = if selection.output == 0 && selection.saved_key() == 0 {
+                    Ok(())
+                } else if self.change(|doc| selection.write(doc)).is_some() {
+                    tracing::info!("GyroAim saved a keyboard binding from the VISE remapping dialog");
+                    Ok(())
+                } else {
+                    Err(self.message.take().unwrap_or_else(|| "Could not save GyroRemap.ini".into()))
+                };
+                if let Some(picker) = &mut self.picker { picker.saved(result); }
+            }
+            return;
+        }
         if self.capture.is_some() {
             return;
         }
@@ -520,10 +614,11 @@ impl Pages {
         }
         match sel {
             0 => self.start_capture(Pick::NewRule),
-            1 => self.push(Page::Settings),
+            1 => self.start_capture(Pick::Combo),
+            2 => self.push(Page::Settings),
             n => {
-                if let Some(&(i, rule)) = self.doc.rules().get(n - 2) {
-                    self.draft = Some(Draft { rule, line: Some((i, self.doc.lines[i].clone())) });
+                if let Some(&(i, rule)) = self.doc.rules().get(n - 3) {
+                    self.draft = Some(Draft { rule, line: Some((i, self.doc.lines[i].clone())), combo_modifier: None });
                     self.push(Page::Rule);
                 }
             }
@@ -648,7 +743,11 @@ impl Pages {
 
     fn start_capture(&mut self, pick: Pick) {
         self.message = None;
-        self.capture = Some(Capture { pick, started: Instant::now(), held: (u32::MAX, u32::MAX), touch: None });
+        if pick == Pick::Combo && matches!(self.cfg.shift, Some(Source::Touch(_))) {
+            self.message = Some("A trackpad is already the shift modifier. Add a regular rule and enable Shift for that rule.".into());
+            return;
+        }
+        self.capture = Some(Capture { pick, started: Instant::now(), held: (u32::MAX, u32::MAX), touch: None, first_button: None });
     }
 
     pub fn capturing(&self) -> bool {
@@ -671,6 +770,18 @@ impl Pages {
         let buttons = buttons & !SENSOR_BITS;
         c.held = (c.held.0 & buttons, c.held.1 & touch);
         let fresh = (buttons & !c.held.0, touch & !c.held.1);
+        if c.pick == Pick::Combo {
+            let existing = match self.cfg.shift { Some(Source::Btn(button)) => Some(button), _ => None };
+            let first = existing.or(c.first_button.filter(|b| fresh.0 & (1 << b) != 0))
+                .or_else(|| (fresh.0 != 0).then(|| fresh.0.trailing_zeros() as u8));
+            c.first_button = first;
+            let Some(first) = first else { return false };
+            let rest = fresh.0 & !(1 << first);
+            if fresh.0 & (1 << first) == 0 || rest.count_ones() != 1 { return false }
+            self.capture = None;
+            self.new_rule(Source::Btn(rest.trailing_zeros() as u8), Some(Source::Btn(first)));
+            return true;
+        }
         let picked = if fresh.0 != 0 {
             Some(Source::Btn(fresh.0.trailing_zeros() as u8))
         } else {
@@ -697,22 +808,10 @@ impl Pages {
 
     fn picked(&mut self, pick: Pick, source: Source) {
         match pick {
-            Pick::NewRule => {
-                // Grips do nothing on their own; anything else would do its usual job as well.
-                let suppress = matches!(source, Source::Btn(b) if !(16..=19).contains(&b));
-                let rule = Rule {
-                    ctx: CtxMatch::Any,
-                    shifted: false,
-                    source,
-                    target: Target::default(),
-                    suppress,
-                    tap: false,
-                    toggle: false,
-                    off: None,
-                };
-                self.draft = Some(Draft { rule, line: None });
-                self.push(Page::Rule);
-                self.select(1);
+            Pick::NewRule => self.new_rule(source, None),
+            Pick::Combo => {}
+            Pick::Source if self.draft.as_ref().is_some_and(|d| d.rule.shifted && d.combo_modifier.or(self.cfg.shift) == Some(source)) => {
+                self.message = Some("Choose a different button from the shift modifier".into());
             }
             Pick::Source => self.edit(|r| {
                 r.source = source;
@@ -739,6 +838,18 @@ impl Pages {
                 });
             }
         }
+    }
+
+    fn new_rule(&mut self, source: Source, combo_modifier: Option<Source>) {
+        // Grips do nothing on their own; other buttons would also do their usual job.
+        let suppress = matches!(source, Source::Btn(b) if !(16..=19).contains(&b));
+        let rule = Rule {
+            ctx: CtxMatch::Any, shifted: combo_modifier.is_some(), source,
+            target: Target::default(), suppress, tap: false, toggle: false, off: None,
+        };
+        self.draft = Some(Draft { rule, line: None, combo_modifier });
+        self.push(Page::Rule);
+        self.select(1);
     }
 }
 
@@ -814,9 +925,43 @@ mod tests {
         assert_eq!(value(&p, "Delete"), "press again");
         p.act(Act::Go);
         assert_eq!(p.title(), "Remapping");
-        assert_eq!(p.rows().len(), 2);
+        assert_eq!(p.rows().len(), 3);
         assert!(parse(&file(&p)).0.is_empty());
         assert!(!p.back());
+    }
+
+    #[test]
+    fn a_combo_detects_both_buttons_and_saves_the_modifier_with_the_rule() {
+        let (mut p, _tmp) = pages("combo", None);
+        let t = Instant::now();
+        go(&mut p, "Add a button combo", Act::Go);
+        assert!(!p.poll_capture(1, 0, t), "ignore the button that opened capture");
+        assert!(!p.poll_capture(0, 0, t));
+        assert!(!p.poll_capture(1 << 19, 0, t));
+        assert!(p.poll_capture((1 << 19) | (1 << 16), 0, t));
+        assert!(file(&p).is_empty());
+        go(&mut p, "Controller", Act::Go);
+        go(&mut p, "LB", Act::Go);
+        let (config, errors) = parse(&file(&p));
+        assert!(errors.is_empty());
+        assert_eq!(config.shift, Some(Source::Btn(19)));
+        assert!(file(&p).contains("shift+any.btn16 = LB"));
+        assert_eq!(file(&p).matches("shift = btn19").count(), 2); // example comment and live value
+    }
+
+    #[test]
+    fn combo_capture_keeps_an_existing_shift_and_ignores_controls_already_held() {
+        let (mut p, _tmp) = pages("combo-shift", Some("shift = btn19\nany.btn18 = X\n"));
+        let t = Instant::now();
+        go(&mut p, "Add a button combo", Act::Go);
+        assert!(!p.poll_capture((1 << 19) | 1, 0, t));
+        assert!(!p.poll_capture((1 << 19) | (1 << 18), 0, t));
+        assert!(!p.poll_capture(0, 0, t));
+        assert!(!p.poll_capture((1 << 17) | (1 << 18), 0, t));
+        assert!(p.poll_capture((1 << 19) | (1 << 17), 0, t));
+        go(&mut p, "Controller", Act::Go);
+        go(&mut p, "LB", Act::Go);
+        assert_eq!(file(&p), "shift = btn19\nany.btn18 = X\nshift+any.btn17 = LB\n");
     }
 
     #[test]

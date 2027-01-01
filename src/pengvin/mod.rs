@@ -88,8 +88,12 @@ fn register_actions(host: &Host, settings: &config::Settings) {
         return;
     };
     // `menu_key = none` leaves the overlay without a key; the player can still bind one in PengVIn.
-    let key = settings.menu_vk.map_or(abi::KeyChord::UNBOUND, |vk| abi::KeyChord::key(vk as u8));
-    let pad = abi::PadChord::new(abi::PAD_RIGHT_SHOULDER | abi::PAD_DOWN);
+    let key = settings.menu_hotkey().map_or(abi::KeyChord::UNBOUND, |vk| abi::KeyChord::key(vk as u8));
+    let pad = if settings.controller_menu {
+        abi::PadChord::new(abi::PAD_RIGHT_SHOULDER | abi::PAD_DOWN)
+    } else {
+        abi::PadChord::UNBOUND
+    };
     let mut ok = actions
         .register(&abi::ActionDesc {
             id: abi::Utf8::new("toggle_overlay"),
@@ -659,7 +663,7 @@ unsafe fn enter(raw: *const c_void, callbacks: *mut Callbacks) -> bool {
         driving = ?settings.driving,
         space = ?settings.space,
         steering = settings.steering,
-        menu_key = %config::format_vk(settings.menu_vk),
+        menu_key = %config::format_vk(settings.menu_hotkey()),
         settings = %settings_ini.display(),
         "GyroAim {} ready",
         update::CURRENT

@@ -22,7 +22,7 @@ const BUTTONS: [(u32, u16, u32, u32); 14] = [
     (abi::PAD_MENU, remap::XI_START, 6, 0),
     (abi::PAD_LS, remap::XI_LS, 7, 0),
     (abi::PAD_RS, remap::XI_RS, 8, 0),
-    (abi::PAD_LB, remap::XI_LB, 9, 0),
+    (abi::PAD_LB, remap::XI_LB, 9, input::LB),
     (abi::PAD_RB, remap::XI_RB, 10, input::RB),
     (abi::PAD_UP, remap::XI_UP, 11, input::UP),
     (abi::PAD_DOWN, remap::XI_DOWN, 12, input::DOWN),

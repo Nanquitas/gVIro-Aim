@@ -15,6 +15,8 @@ crate-type = ["cdylib", "rlib"]
 pengvin = []
 # Optional PengVIn self-update checker; off by default so catalog/launcher builds do not require `network = true`.
 pengvin-update-check = []
+# Build the Windows VISE plugin instead of the standalone Windows DLL.
+vise = []
 
 [dependencies]
 tracing = { version = "0.1", features = ["release_max_level_info"] }

@@ -751,7 +751,10 @@ fn the_mod_works_from_loading_to_shutdown() {
         });
     };
     let hold = |buttons: u32| *PAD.lock().unwrap() = Pad { buttons, ..Pad::default() };
-    assert!(press(&callbacks, 0x26));
+    assert!(press(&callbacks, 0x09)); // Aiming -> Other
+    assert!(press(&callbacks, 0x09)); // Other -> Remapping
+    shows("Legacy Remapping Rules");
+    assert!(press(&callbacks, 0x28));
     assert!(press(&callbacks, 0x0D));
     std::thread::sleep(Duration::from_millis(25));
     shows("3 rule(s) in GyroRemap.ini");

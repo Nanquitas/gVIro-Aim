@@ -1,36 +1,57 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! Entry point of the Windows build: `GyroAim.dll` loaded by VODKA.
+//! Entry points for the standalone Windows DLL and the VISE ASI.
 
 use std::ffi::c_void;
 use std::path::PathBuf;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
+#[cfg(feature = "vise")]
+use std::sync::atomic::AtomicUsize;
 use std::time::Duration;
 
-use windows_sys::Win32::Foundation::HMODULE;
+use windows_sys::Win32::Foundation::{ERROR_ALREADY_EXISTS, GetLastError, HMODULE};
 use windows_sys::Win32::System::LibraryLoader::{
     GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS, GET_MODULE_HANDLE_EX_FLAG_PIN, GetModuleFileNameW,
     GetModuleHandleExW,
 };
 use windows_sys::Win32::System::SystemServices::DLL_PROCESS_ATTACH;
+use windows_sys::Win32::System::Threading::{CreateMutexW, GetCurrentProcessId};
 
 use crate::{config, game, gyro, hid, hook, menu, remap, sdl, steering, update, xinput};
 
 const NAME: &str = "GyroAim";
 static STARTED: AtomicBool = AtomicBool::new(false);
+#[cfg(feature = "vise")]
+static MODULE: AtomicUsize = AtomicUsize::new(0);
 
-fn mod_dir(module: HMODULE) -> Option<PathBuf> {
+pub(crate) fn module_path(module: HMODULE) -> Option<PathBuf> {
     let mut buf = [0u16; 2048];
     let n = unsafe { GetModuleFileNameW(module, buf.as_mut_ptr(), buf.len() as u32) } as usize;
     if n == 0 || n >= buf.len() {
         return None;
     }
     use std::os::windows::ffi::OsStringExt;
-    Some(PathBuf::from(std::ffi::OsString::from_wide(&buf[..n])).parent()?.to_path_buf())
+    Some(PathBuf::from(std::ffi::OsString::from_wide(&buf[..n])))
+}
+
+fn settings_dir(module: HMODULE, vise: bool) -> Option<PathBuf> {
+    if vise {
+        // VISE loads the ASI from plugins, but the standalone mod's existing settings live in mods.
+        return std::env::var_os("LARP_MODS_DIR")
+            .filter(|dir| !dir.is_empty())
+            .map(PathBuf::from)
+            .or_else(|| std::env::var_os("VODKA_NATIVE_VISE_DIR").filter(|dir| !dir.is_empty()).map(|dir| PathBuf::from(dir).join("mods")))
+            .or_else(|| std::env::var_os("VODKA_NATIVE_INSTALL_DIR").filter(|dir| !dir.is_empty()).map(|dir| PathBuf::from(dir).join("mods")))
+            .or_else(|| module_path(module)?.parent()?.parent().map(|root| root.join("mods")));
+    }
+    Some(module_path(module)?.parent()?.to_path_buf())
 }
 
 fn init(module_raw: usize) {
-    let dir = mod_dir(module_raw as HMODULE).unwrap_or_else(|| PathBuf::from("."));
+    let vise = cfg!(feature = "vise");
+    let dir = settings_dir(module_raw as HMODULE, vise).unwrap_or_else(|| PathBuf::from("."));
+    #[cfg(feature = "vise")]
+    crate::steering_capture::set_directory(dir.join("GyroAim-captures"));
     if let Ok(file) = std::fs::File::create(dir.join(format!("{NAME}.log"))) {
         let _ = tracing_subscriber::fmt()
             .with_writer(Mutex::new(file))
@@ -51,9 +72,11 @@ fn init(module_raw: usize) {
         deadzone_dps = settings.deadzone_dps,
         accel = settings.accel_max,
         auto_calibrate = settings.auto_calibrate,
-        touch_gate = settings.touch_gate,
+        touch_gate = ?settings.touch_gate,
         steering = settings.steering,
-        menu_key = %config::format_vk(settings.menu_vk),
+        plane = settings.plane.enabled,
+        steering_output = if vise { "VISE" } else { "XInput" },
+        menu_key = %config::format_vk(settings.menu_hotkey()),
         "{NAME} initialized"
     );
     let remap_path = dir.join("GyroRemap.ini");
@@ -65,11 +88,12 @@ fn init(module_raw: usize) {
     menu::start();
     hid::start();
     sdl::start();
+    remap::start_keyboard_output();
     update::start();
     if !settings.enabled {
         tracing::info!(
             "{NAME} started disabled (press {} or RB + D-pad down to enable live)",
-            config::format_vk(settings.menu_vk)
+            config::format_vk(settings.menu_hotkey())
         );
     }
 
@@ -90,7 +114,7 @@ fn init(module_raw: usize) {
     }
 
     // The game may load XInput after the camera hook is in: keep trying.
-    let mut xinput_hooked = xinput::install_xinput_hook();
+    let mut xinput_hooked = !vise && xinput::install_xinput_hook();
     let mut last_xinput_try = std::time::Instant::now();
     let mut last_remap_check = std::time::Instant::now();
     let mut last_ctx: Option<(bool, bool, bool, bool, bool)> = None;
@@ -98,7 +122,7 @@ fn init(module_raw: usize) {
     let mut last_stats = std::time::Instant::now();
 
     loop {
-        if !xinput_hooked && last_xinput_try.elapsed() >= Duration::from_secs(2) {
+        if !vise && !xinput_hooked && last_xinput_try.elapsed() >= Duration::from_secs(2) {
             last_xinput_try = std::time::Instant::now();
             xinput_hooked = xinput::install_xinput_hook();
         }
@@ -123,32 +147,93 @@ fn init(module_raw: usize) {
             last_probe = std::time::Instant::now();
             game::probe_hud_changes();
         }
-        if last_stats.elapsed() >= Duration::from_secs(15) {
+        if !vise && last_stats.elapsed() >= Duration::from_secs(15) {
             last_stats = std::time::Instant::now();
             tracing::info!(calls = ?xinput::xinput_call_counts(), "GyroAim XInputGetState calls per slot");
         }
-        steering::update_context(cur.steering, driving, blocked, std::time::Instant::now());
+        if !vise {
+            steering::update_context(cur.steering, driving, blocked, std::time::Instant::now());
+        }
         std::thread::sleep(Duration::from_millis(4));
     }
+}
+
+#[cfg(feature = "vise")]
+pub(super) fn start_vise() -> bool {
+    start(MODULE.load(Ordering::Acquire))
+}
+
+/// Claims this process for one copy of the mod. The standalone DLL and the VISE
+/// ASI can both be installed, and two running copies would apply the gyro twice.
+fn claim_process(name: &str) -> bool {
+    let name: Vec<u16> = name.encode_utf16().chain(Some(0)).collect();
+    // SAFETY: the name is NUL-terminated. The handle stays open on purpose, so
+    // the claim lasts as long as the process.
+    unsafe { !CreateMutexW(std::ptr::null(), 0, name.as_ptr()).is_null() && GetLastError() != ERROR_ALREADY_EXISTS }
+}
+
+/// Releases before the claim existed only shipped as `GyroAim.dll`. One that is
+/// loaded without holding the claim is such a release, already running.
+#[cfg(feature = "vise")]
+fn older_dll_loaded() -> bool {
+    use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
+    // SAFETY: a lookup by name that takes no reference to the module.
+    unsafe { !GetModuleHandleW(windows_sys::w!("GyroAim.dll")).is_null() }
+}
+
+#[cfg(not(feature = "vise"))]
+fn older_dll_loaded() -> bool {
+    false
+}
+
+fn start(module: usize) -> bool {
+    if module == 0 || STARTED.swap(true, Ordering::AcqRel) {
+        return false;
+    }
+    // SAFETY: no arguments, and it cannot fail.
+    let process = unsafe { GetCurrentProcessId() };
+    if !claim_process(&format!("Local\\gVIroAim-{process}")) || older_dll_loaded() {
+        return false;
+    }
+    // The camera hook and worker threads stay in place until the process exits.
+    let mut pinned: HMODULE = std::ptr::null_mut();
+    unsafe {
+        let _ = GetModuleHandleExW(
+            GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_PIN,
+            module as *const u16,
+            &mut pinned,
+        );
+    }
+    std::thread::Builder::new()
+        .name("gyro-aim-init".into())
+        .spawn(move || init(module))
+        .is_ok()
 }
 
 #[unsafe(no_mangle)]
 #[allow(non_snake_case)]
 pub extern "system" fn DllMain(module: HMODULE, reason: u32, _reserved: *mut c_void) -> i32 {
-    if reason == DLL_PROCESS_ATTACH && !STARTED.swap(true, Ordering::AcqRel) {
-        // Pin the module because our MinHook detour stays installed for process lifetime.
-        let mut pinned: HMODULE = std::ptr::null_mut();
-        unsafe {
-            let _ = GetModuleHandleExW(
-                GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_PIN,
-                module as *const u16,
-                &mut pinned,
-            );
+    if reason == DLL_PROCESS_ATTACH {
+        #[cfg(feature = "vise")]
+        // VISE starts the ASI after registering the script callback.
+        MODULE.store(module as usize, Ordering::Release);
+        #[cfg(not(feature = "vise"))]
+        if module_path(module).and_then(|path| path.extension()?.to_str().map(|ext| ext.eq_ignore_ascii_case("dll"))) == Some(true) {
+            let _ = start(module as usize);
         }
-        let raw = module as usize;
-        let _ = std::thread::Builder::new()
-            .name("gyro-aim-init".into())
-            .spawn(move || init(raw));
     }
     1
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_the_first_copy_claims_the_process() {
+        let name = format!("Local\\gVIroAim-test-{}", std::process::id());
+        assert!(claim_process(&name));
+        assert!(!claim_process(&name));
+        assert!(claim_process(&format!("{name}-other")));
+    }
 }

@@ -9,6 +9,8 @@
 
 use std::sync::{LazyLock, Mutex, PoisonError};
 use std::time::{Duration, Instant};
+#[cfg(not(pengvin))]
+use crate::remap::bindings::Layout;
 
 pub const UP: u32 = 1 << 0;
 pub const DOWN: u32 = 1 << 1;
@@ -20,6 +22,7 @@ pub const X: u32 = 1 << 6;
 pub const Y: u32 = 1 << 7;
 pub const VIEW: u32 = 1 << 8;
 pub const RB: u32 = 1 << 9;
+pub const LB: u32 = 1 << 10;
 
 /// Shortcut that toggles the menu from a controller (RB + D-pad down).
 pub const MENU_COMBO: u32 = RB | DOWN;
@@ -33,29 +36,90 @@ pub enum Source {
     PengVIn,
 }
 
-/// `(source, pad id, buttons, last report)`.
-type PadButtons = (Source, u64, u32, Instant);
+struct PadButtons {
+    source: Source,
+    id: u64,
+    menu: u32,
+    report: Instant,
+    #[cfg(not(pengvin))]
+    remap: u32,
+    #[cfg(not(pengvin))]
+    layout: Layout,
+    #[cfg(not(pengvin))]
+    last_press: Option<Instant>,
+}
 
 static PADS: LazyLock<Mutex<Vec<PadButtons>>> = LazyLock::new(Mutex::default);
 
 /// Records the latest buttons of one pad.
-pub fn publish(source: Source, id: u64, buttons: u32) {
+#[cfg(pengvin)]
+pub fn publish(source: Source, id: u64, menu: u32) {
+    let report = Instant::now();
+    let mut pads = PADS.lock().unwrap_or_else(PoisonError::into_inner);
+    if let Some(pad) = pads.iter_mut().find(|p| p.source == source && p.id == id) {
+        pad.menu = menu;
+        pad.report = report;
+    } else {
+        pads.push(PadButtons { source, id, menu, report });
+    }
+}
+
+/// Keeps remapping buttons per physical controller so a chord cannot span pads.
+#[cfg(not(pengvin))]
+pub(crate) fn publish_buttons(source: Source, id: u64, menu: u32, remap: u32, layout: Layout) {
     let now = Instant::now();
     let mut pads = PADS.lock().unwrap_or_else(PoisonError::into_inner);
-    match pads.iter_mut().find(|p| p.0 == source && p.1 == id) {
-        Some(p) => {
-            p.2 = buttons;
-            p.3 = now;
+    match pads.iter_mut().find(|p| p.source == source && p.id == id) {
+        Some(pad) => {
+            if remap & !pad.remap != 0 { pad.last_press = Some(now); }
+            pad.menu = menu;
+            pad.report = now;
+            pad.remap = remap;
         }
-        None => pads.push((source, id, buttons, now)),
+        None => pads.push(PadButtons { source, id, menu, report: now, remap, layout, last_press: (remap != 0).then_some(now) }),
     }
+}
+
+#[cfg(not(pengvin))]
+pub(crate) fn with_remap_buttons<T>(f: impl FnOnce(&mut dyn Iterator<Item = u32>) -> T) -> T {
+    let now = Instant::now();
+    let pads = PADS.lock().unwrap_or_else(PoisonError::into_inner);
+    f(&mut pads.iter()
+        .filter(|pad| now.saturating_duration_since(pad.report) < STALE)
+        .map(|pad| pad.remap))
+}
+
+#[cfg(not(pengvin))]
+pub(crate) fn layout() -> Layout {
+    let now = Instant::now();
+    PADS.lock().unwrap_or_else(PoisonError::into_inner).iter()
+        .filter(|pad| now.saturating_duration_since(pad.report) < STALE)
+        .max_by_key(|pad| (pad.last_press, pad.source == Source::Hid))
+        .map_or_else(Layout::default, |pad| pad.layout)
+}
+
+#[cfg(not(pengvin))]
+#[derive(Clone, Copy)]
+pub(crate) struct PadSample {
+    pub id: (Source, u64),
+    pub layout: Layout,
+    pub buttons: u32,
+}
+
+#[cfg(not(pengvin))]
+pub(crate) fn pad_samples() -> Vec<PadSample> {
+    let now = Instant::now();
+    PADS.lock().unwrap_or_else(PoisonError::into_inner).iter()
+        .filter(|pad| now.saturating_duration_since(pad.report) < STALE)
+        .map(|pad| PadSample { id: (pad.source, pad.id), layout: pad.layout, buttons: pad.remap })
+        .collect()
 }
 
 /// Drops a disconnected pad so its last buttons are not held forever.
 pub fn forget(source: Source, id: u64) {
     PADS.lock()
         .unwrap_or_else(PoisonError::into_inner)
-        .retain(|p| !(p.0 == source && p.1 == id));
+        .retain(|p| !(p.source == source && p.id == id));
 }
 
 /// Buttons currently held on any connected controller.
@@ -65,9 +129,16 @@ pub fn poll() -> u32 {
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
         .iter()
-        .filter(|p| now.saturating_duration_since(p.3) < STALE)
-        .fold(0, |acc, p| acc | p.2);
+        .filter(|p| now.saturating_duration_since(p.report) < STALE)
+        .fold(0, |acc, p| acc | p.menu);
     reported | xinput_buttons()
+}
+
+pub fn shoulder_clutch_held() -> bool {
+    let now = Instant::now();
+    PADS.lock().unwrap_or_else(PoisonError::into_inner).iter().any(|pad| {
+        now.saturating_duration_since(pad.report) < STALE && pad.menu & (LB | RB) == LB | RB
+    })
 }
 
 #[cfg(not(pengvin))]
@@ -92,6 +163,7 @@ pub fn from_xinput(b: u16) -> u32 {
         (0x0004, LEFT),
         (0x0008, RIGHT),
         (0x0020, VIEW),
+        (0x0100, LB),
         (0x0200, RB),
         (0x1000, A),
         (0x2000, B),
@@ -130,6 +202,9 @@ pub fn from_sony(face: u8, misc: u8) -> u32 {
     }
     if face & 0x80 != 0 {
         out |= Y; // Triangle
+    }
+    if misc & 0x01 != 0 {
+        out |= LB; // L1
     }
     if misc & 0x02 != 0 {
         out |= RB; // R1

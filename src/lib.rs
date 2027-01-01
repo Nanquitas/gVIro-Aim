@@ -4,6 +4,7 @@
 //! - **VODKA** (Windows): `mods/GyroAim.dll`, see [`vodka`]. No VODKA fork or
 //!   ViceHook installation is required. When ViceHook is loaded, its
 //!   `getGameBase` / `getGameVersion` helpers are used as a fast path.
+//! - **VISE** (Windows): `plugins/GyroAim.asi`, built with the `vise` feature.
 //! - **PengVIn** (Linux): `gyro-aim.so`, see [`pengvin`].
 //!
 //! Settings, gyro maths, steering, remapping and game state are shared; only
@@ -16,6 +17,7 @@ pub mod gyro;
 pub mod input;
 pub mod panel;
 pub mod remap;
+mod settings_ui;
 pub mod steering;
 pub mod touchpad;
 pub mod trackpad_haptics;
@@ -29,6 +31,10 @@ pub mod hook;
 pub mod menu;
 #[cfg(not(pengvin))]
 pub mod sdl;
+#[cfg(all(not(pengvin), feature = "vise"))]
+mod steering_capture;
+#[cfg(all(not(pengvin), feature = "vise"))]
+mod vise;
 #[cfg(not(pengvin))]
 pub mod vodka;
 #[cfg(not(pengvin))]

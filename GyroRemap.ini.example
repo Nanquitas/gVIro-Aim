@@ -2,6 +2,11 @@
 # can't carry (Steam Controller grips, trackpad touch, misc buttons).
 # Place beside GyroAim.dll. Edits are picked up within ~2 seconds.
 #
+# On Windows, Pause > VISE Plugins > gVIro Aim > Remapping opens a vertical
+# picker to bind one button or a two-button chord to a gameplay keyboard key.
+# These entries are independent of the legacy shift modifier, for example:
+# bind.driving.cross+l1 = KEY_E
+#
 # 1) Press each grip / trackpad click with the game running, then read
 #    mods\GyroAim.log. Lines like
 #      SDL input changed ... buttons=16 touch=

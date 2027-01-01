@@ -29,6 +29,8 @@ use crate::config;
 use crate::input;
 use crate::gyro::{self, ImuCalibration, Motion, Sony, Tracker};
 use crate::steering;
+#[cfg(feature = "vise")]
+use crate::steering_capture::{self, Event, Sensor};
 use crate::touchpad;
 
 const SCAN_INTERVAL: Duration = Duration::from_secs(2);
@@ -95,8 +97,14 @@ fn scan() {
         if PADS.lock().unwrap_or_else(PoisonError::into_inner).iter().any(|p| p.path == path) {
             continue;
         }
-        let Some((handle, mut input_len, mut feat_len, kind, dongle)) = open(&path) else {
+        let Some((handle, mut input_len, mut feat_len, kind, product)) = open(&path) else {
             continue;
+        };
+        let dongle = product == 0x0BA0;
+        let layout = match kind {
+            Sony::DualShock4 => crate::remap::bindings::Layout::DualShock,
+            Sony::DualSense if product == 0x0DF2 => crate::remap::bindings::Layout::DualSenseEdge,
+            Sony::DualSense => crate::remap::bindings::Layout::DualSense,
         };
         if input_len == 0 {
             input_len = 78;
@@ -150,7 +158,7 @@ fn scan() {
         let raw = handle as usize;
         if std::thread::Builder::new()
             .name("gyro-hid-reader".into())
-            .spawn(move || read_loop(raw as HANDLE, id, kind, dongle, bluetooth, input_len, tracker, tilt))
+            .spawn(move || read_loop(raw as HANDLE, id, kind, dongle, bluetooth, input_len, tracker, tilt, layout))
             .is_err()
         {
             steering::forget(id);
@@ -170,10 +178,13 @@ fn read_loop(
     input_len: usize,
     mut tracker: Tracker,
     mut tilt: steering::Tilt,
+    layout: crate::remap::bindings::Layout,
 ) {
     let mut last_rev = config::revision();
     let mut last_full_retry = Instant::now();
     let mut logged_short = false;
+    #[cfg(feature = "vise")]
+    let mut report_number = 0u64;
     let mut buf = vec![0u8; input_len];
     let event = unsafe { CreateEventW(std::ptr::null(), 1, 0, std::ptr::null()) };
     if !event.is_null() {
@@ -220,8 +231,9 @@ fn read_loop(
                     let _ = feature(handle, kind.full_reports_feature(), &mut feat);
                 }
             }
-            if let Some(ParsedButtons { l2, r3, menu }) = parse_buttons(kind, report, bluetooth) {
-                input::publish(input::Source::Hid, id, menu);
+            if let Some(buttons) = parse_buttons(kind, report, bluetooth) {
+                let ParsedButtons { l2, r3, menu, remap, .. } = buttons;
+                input::publish_buttons(input::Source::Hid, id, menu, remap, layout);
                 let rev = config::revision();
                 if rev != last_rev {
                     last_rev = rev;
@@ -231,17 +243,34 @@ fn read_loop(
                 }
                 let now = Instant::now();
                 let (touch, clicked) = touchpad::parse_report(kind, report, bluetooth);
-                let (motion, imu) = tracker.sample_sony_full(
+                let touched = touch.any_touch();
+                let (motion, imu) = tracker.sample_sony_report(
                     kind,
                     report,
                     bluetooth,
                     l2,
                     r3,
-                    touch.any_touch(),
+                    touched,
                     now,
                 );
-                if let Some((cal_gyro, accel_g, dt_s)) = imu {
-                    tilt.update(id, cal_gyro, accel_g, dt_s, &touch, clicked, now);
+                if let Some(imu) = imu {
+                    tilt.update(id, imu.gyro_dps, imu.accel_g, imu.dt_s, &touch, clicked, now);
+                }
+                #[cfg(feature = "vise")]
+                {
+                    report_number += 1;
+                    if steering_capture::recording() && steering::is_active(steering::VehicleMode::Car) {
+                        steering_capture::record(now, Event::Sensor(Sensor {
+                            pad: id,
+                            report: report_number,
+                            imu,
+                            left_stick: buttons.left_stick,
+                            triggers: buttons.triggers,
+                            touched,
+                            touchpad_clicked: clicked,
+                            steering: tilt.observation(),
+                        }));
+                    }
                 }
                 let mut pads = PADS.lock().unwrap_or_else(PoisonError::into_inner);
                 if let Some(pad) = pads.iter_mut().find(|p| p.id == id) {
@@ -264,16 +293,20 @@ struct ParsedButtons {
     r3: bool,
     /// Menu navigation buttons (see [`input`]).
     menu: u32,
+    remap: u32,
+    #[cfg(feature = "vise")]
+    left_stick: [u8; 2],
+    #[cfg(feature = "vise")]
+    triggers: [u8; 2],
 }
 
 fn parse_buttons(pad: Sony, report: &[u8], bluetooth: bool) -> Option<ParsedButtons> {
     let report_id = *report.first()?;
-    let (triggers, buttons) = match (pad, report_id, bluetooth) {
-        (Sony::DualSense, 0x01, false) => (5, 8),
-        (Sony::DualSense, 0x31, true) => (6, 9),
-        (Sony::DualSense, 0x01, true) => (8, 5),
-        (Sony::DualShock4, 0x01, _) => (8, 5),
-        (Sony::DualShock4, 0x11, _) => (10, 7),
+    let (_stick, triggers, buttons) = match (pad, report_id, bluetooth) {
+        (Sony::DualSense, 0x01, false) => (1, 5, 8),
+        (Sony::DualSense, 0x31, true) => (2, 6, 9),
+        (Sony::DualSense, 0x01, true) | (Sony::DualShock4, 0x01, _) => (1, 8, 5),
+        (Sony::DualShock4, 0x11, _) => (3, 10, 7),
         _ => return None,
     };
     if report.len() <= triggers || report.len() <= buttons + 1 {
@@ -282,8 +315,21 @@ fn parse_buttons(pad: Sony, report: &[u8], bluetooth: bool) -> Option<ParsedButt
     let l2 = f32::from(report[triggers]) / 255.0;
     let r3 = (report[buttons + 1] & 0x80) != 0;
     let _ = gyro::RIGHT_STICK_BUTTON;
-    let menu = input::from_sony(report[buttons], report[buttons + 1]);
-    Some(ParsedButtons { l2, r3, menu })
+    let (face, shoulder) = (report[buttons], report[buttons + 1]);
+    let menu = input::from_sony(face, shoulder);
+    let system = report.get(buttons + 2).copied().unwrap_or(0);
+    let full_dualsense = pad == Sony::DualSense && (!bluetooth || report_id == 0x31);
+    let remap = crate::remap::bindings::sony_buttons(face, shoulder, system, full_dualsense);
+    Some(ParsedButtons {
+        l2,
+        r3,
+        menu,
+        remap,
+        #[cfg(feature = "vise")]
+        left_stick: [report[_stick], report[_stick + 1]],
+        #[cfg(feature = "vise")]
+        triggers: [report[triggers], report.get(triggers + 1).copied().unwrap_or(0)],
+    })
 }
 
 fn feature(handle: HANDLE, id: u8, buffer: &mut [u8]) -> bool {
@@ -327,7 +373,7 @@ fn address(handle: HANDLE, pad: Sony, bluetooth: bool, buffer: &mut [u8]) -> Opt
     (mac != [0; 6]).then_some(mac)
 }
 
-fn open(path: &[u16]) -> Option<(HANDLE, usize, usize, Sony, bool)> {
+fn open(path: &[u16]) -> Option<(HANDLE, usize, usize, Sony, u16)> {
     let mut name = path.to_vec();
     name.push(0);
     let handle = unsafe {
@@ -355,13 +401,12 @@ fn open(path: &[u16]) -> Option<(HANDLE, usize, usize, Sony, bool)> {
             let status = unsafe { HidP_GetCaps(preparsed, &mut caps) };
             unsafe { HidD_FreePreparsedData(preparsed) };
             if status == HIDP_STATUS_SUCCESS {
-                let dongle = attrs.VendorID == 0x054C && attrs.ProductID == 0x0BA0;
                 return Some((
                     handle,
                     usize::from(caps.InputReportByteLength),
                     usize::from(caps.FeatureReportByteLength),
                     kind,
-                    dongle,
+                    attrs.ProductID,
                 ));
             }
         }

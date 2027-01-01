@@ -23,6 +23,17 @@ pub enum Sony {
     DualSense,
 }
 
+#[derive(Clone, Copy)]
+pub(crate) struct SonyImu {
+    #[cfg(all(not(pengvin), feature = "vise"))]
+    pub raw_gyro_dps: [f32; 3],
+    pub gyro_dps: [f32; 3],
+    pub accel_g: [f32; 3],
+    pub dt_s: f32,
+    #[cfg(all(not(pengvin), feature = "vise"))]
+    pub tick: u32,
+}
+
 impl Sony {
     pub fn of(vendor: u16, product: u16) -> Option<Self> {
         match (vendor, product) {
@@ -719,6 +730,21 @@ impl Tracker {
         touched: bool,
         now: Instant,
     ) -> (Option<Motion>, Option<([f32; 3], [f32; 3], f32)>) {
+        let (motion, imu) = self.sample_sony_report(pad, data, bluetooth, l2, r3_down, touched, now);
+        (motion, imu.map(|sample| (sample.gyro_dps, sample.accel_g, sample.dt_s)))
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn sample_sony_report(
+        &mut self,
+        pad: Sony,
+        data: &[u8],
+        bluetooth: bool,
+        l2: f32,
+        r3_down: bool,
+        touched: bool,
+        now: Instant,
+    ) -> (Option<Motion>, Option<SonyImu>) {
         let Some((gyro_off, accel_off, tick, ts_kind)) = sony_sensor_layout(pad, data, bluetooth) else {
             self.reset_timing();
             return (None, None);
@@ -742,7 +768,15 @@ impl Tracker {
             raw_gyro[1] - self.stillness.bias[1],
             raw_gyro[2] - self.stillness.bias[2],
         ];
-        (motion, Some((cal_gyro, raw_accel, dt_s)))
+        (motion, Some(SonyImu {
+            #[cfg(all(not(pengvin), feature = "vise"))]
+            raw_gyro_dps: raw_gyro,
+            gyro_dps: cal_gyro,
+            accel_g: raw_accel,
+            dt_s,
+            #[cfg(all(not(pengvin), feature = "vise"))]
+            tick,
+        }))
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -933,7 +967,9 @@ impl Tracker {
         if !ctx.in_driving_seat {
             self.driving_toggle_on = false;
         }
-        if ctx.paused || !self.settings.enabled || (self.settings.touch_gate && !ctx.touched) {
+        if ctx.paused || !self.settings.enabled || !self.settings.touch_gate.allows(ctx.touched)
+            || (self.settings.shoulder_clutch && crate::input::shoulder_clutch_held())
+        {
             return false;
         }
         if ctx.in_driving_seat && ctx.steering_live {
@@ -1245,7 +1281,7 @@ mod tests {
     fn touch_gate_and_steering_suspend_gyro_aiming() {
         let mut pad = Tracker::new(
             ImuCalibration::default(),
-            Settings { touch_gate: true, ..raw_settings() },
+            Settings { touch_gate: crate::config::TouchGate::WhileTouched, ..raw_settings() },
         );
         let t0 = Instant::now();
         let r = dualsense_usb(0, -160);

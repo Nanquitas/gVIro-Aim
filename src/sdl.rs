@@ -33,7 +33,8 @@ const SDL_GAMEPAD_AXIS_LEFT_TRIGGER: i32 = 4;
 const SDL_BUTTON_SCAN: i32 = 26;
 
 /// `SDL_GamepadButton` values (positional, so `WEST` is X on an Xbox layout).
-const SDL_MENU_BUTTONS: [(i32, u32); 10] = [
+const SDL_MENU_BUTTONS: [(i32, u32); 11] = [
+    (9, input::LB),     // LEFT_SHOULDER
     (10, input::RB),    // RIGHT_SHOULDER
     (0, input::A),      // SOUTH
     (1, input::B),      // EAST
@@ -130,10 +131,12 @@ struct SdlPad {
     id: u32,
     handle: *mut c_void,
     tracker: Tracker,
+    has_gyro: bool,
     has_accel: bool,
     touchpads: i32,
     last_buttons: u32,
     last_touch: u32,
+    layout: remap::bindings::Layout,
 }
 
 static SDL_MOTION: LazyLock<Mutex<Option<Motion>>> = LazyLock::new(Mutex::default);
@@ -188,8 +191,17 @@ pub fn start() {
                 let mut all_finger = [None; remap::MAX_TOUCHPADS as usize];
                 let ctx = crate::gyro::game_ctx();
                 for pad in &mut pads {
-                    // Raw buttons + touchpad contact for the remap layer (and probe log).
+                    // Button-only controllers participate in the new keyboard bindings,
+                    // while the legacy SDL rules still see the same motion-controller inputs.
                     let (buttons, touch, xy, finger) = read_extras(&api, pad);
+                    let triggers = unsafe { [(api.get_axis)(pad.handle, 4), (api.get_axis)(pad.handle, 5)] };
+                    let menu = SDL_MENU_BUTTONS.iter()
+                        .filter(|(button, _)| buttons & (1 << button) != 0)
+                        .fold(0, |acc, (_, ours)| acc | ours);
+                    let remap = remap::bindings::sdl_buttons(buttons, triggers, pad.layout);
+                    input::publish_buttons(input::Source::Sdl, u64::from(pad.id), menu, remap, pad.layout);
+                    if !pad.has_gyro { continue; }
+                    // Raw buttons + touchpad contact for the remap layer (and probe log).
                     all_buttons |= buttons;
                     all_touch |= touch;
                     for (i, p) in xy.iter().enumerate() {
@@ -219,16 +231,10 @@ pub fn start() {
                         None
                     };
                     // Gyro activation follows the aim / R3 the game sees, remaps included.
-                    let l2 = unsafe { (api.get_axis)(pad.handle, SDL_GAMEPAD_AXIS_LEFT_TRIGGER) };
-                    let l2 = remap::sdl_axis(SDL_GAMEPAD_AXIS_LEFT_TRIGGER, l2, ctx);
+                    let l2 = remap::sdl_axis(SDL_GAMEPAD_AXIS_LEFT_TRIGGER, triggers[0], ctx);
                     let l2 = (l2.max(0) as f32 / 32767.0).clamp(0.0, 1.0);
                     let r3 = unsafe { (api.get_button)(pad.handle, SDL_GAMEPAD_BUTTON_RIGHT_STICK) };
                     let r3 = remap::sdl_button(SDL_GAMEPAD_BUTTON_RIGHT_STICK, r3, ctx);
-                    let menu = SDL_MENU_BUTTONS
-                        .iter()
-                        .filter(|(b, _)| unsafe { (api.get_button)(pad.handle, *b) })
-                        .fold(0, |acc, (_, ours)| acc | ours);
-                    input::publish(input::Source::Sdl, u64::from(pad.id), menu);
                     let motion = pad.tracker.sample_sdl_ts(gyro_rad, accel, 0, l2, r3, now);
                     Motion::record(&mut SDL_MOTION.lock().unwrap_or_else(PoisonError::into_inner), motion);
                 }
@@ -335,17 +341,13 @@ fn rescan(api: &SdlApi, pads: &mut Vec<SdlPad>) {
         }
         let has_gyro = unsafe { (api.has_sensor)(handle, SDL_SENSOR_GYRO) }
             && unsafe { (api.set_sensor_enabled)(handle, SDL_SENSOR_GYRO, true) };
-        if !has_gyro {
-            unsafe { (api.close_gamepad)(handle) };
-            continue;
-        }
-        let has_accel = unsafe { (api.has_sensor)(handle, SDL_SENSOR_ACCEL) }
+        let has_accel = has_gyro && unsafe { (api.has_sensor)(handle, SDL_SENSOR_ACCEL) }
             && unsafe { (api.set_sensor_enabled)(handle, SDL_SENSOR_ACCEL, true) };
         let name = unsafe {
             let p = (api.get_name)(handle);
             if p.is_null() { "SDL gamepad".into() } else { CStr::from_ptr(p).to_string_lossy().into_owned() }
         };
-        let touchpads = api.num_touchpads.map_or(0, |f| unsafe { f(handle) });
+        let touchpads = if has_gyro { api.num_touchpads.map_or(0, |f| unsafe { f(handle) }) } else { 0 };
         let vendor = api.get_vendor.map_or(0, |f| unsafe { f(handle) });
         let product = api.get_product.map_or(0, |f| unsafe { f(handle) });
         let version = api.get_version.map_or(0, |f| unsafe { f() });
@@ -356,26 +358,29 @@ fn rescan(api: &SdlApi, pads: &mut Vec<SdlPad>) {
             pid = format_args!("{product:#06x}"),
             sdl_version = version,
             touchpads,
+            has_gyro,
             has_accel,
-            "GyroAim enabled SDL3 gyro sensor"
+            "GyroAim registered SDL3 controller"
         );
-        if vendor == crate::trackpad_haptics::VALVE_VID {
+        if has_gyro && vendor == crate::trackpad_haptics::VALVE_VID {
             crate::trackpad_haptics::controller_connected();
         }
-        if crate::trackpad_haptics::is_steam_controller(vendor, product) {
+        if has_gyro && crate::trackpad_haptics::is_steam_controller(vendor, product) {
             remap::steam_controller_connected();
         }
         pads.push(SdlPad {
             id,
             handle,
             tracker: Tracker::new(ImuCalibration::default(), config::current()),
+            has_gyro,
             has_accel,
             touchpads,
             last_buttons: 0,
             last_touch: 0,
+            layout: if vendor == 0x057E { remap::bindings::Layout::Nintendo } else { remap::bindings::Layout::Xbox },
         });
     }
-    HAS_CONNECTED.store(!pads.is_empty(), std::sync::atomic::Ordering::Release);
+    HAS_CONNECTED.store(pads.iter().any(|pad| pad.has_gyro), std::sync::atomic::Ordering::Release);
 }
 
 fn load_existing_sdl() -> Option<SdlApi> {

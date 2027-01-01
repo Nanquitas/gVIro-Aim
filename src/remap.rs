@@ -34,7 +34,10 @@ use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::{LazyLock, Mutex, RwLock};
 use std::time::{Duration, Instant, SystemTime};
 
+pub(crate) mod bindings;
 mod edit;
+#[cfg(not(pengvin))]
+mod picker;
 pub mod pages;
 
 pub const XI_UP: u16 = 0x0001;
@@ -367,14 +370,15 @@ pub struct RemapConfig {
     haptic_buttons: u32,
     shift: Option<Source>,
     rules: Vec<Rule>,
+    bindings: Vec<bindings::Binding>,
 }
 
 impl RemapConfig {
     pub fn is_empty(&self) -> bool {
-        self.rules.is_empty()
+        self.rules.is_empty() && self.bindings.is_empty()
     }
     pub fn len(&self) -> usize {
-        self.rules.len()
+        self.rules.len() + self.bindings.len()
     }
 }
 
@@ -489,6 +493,15 @@ pub fn parse(text: &str) -> (RemapConfig, Vec<String>) {
         };
         let key = key.trim().to_ascii_lowercase();
         let val = val.trim();
+        if let Some(name) = key.strip_prefix("bind.") {
+            if let Some(binding) = bindings::Binding::parse(name, val) {
+                cfg.bindings.retain(|other| !binding.same_source(*other));
+                cfg.bindings.push(binding);
+            } else {
+                warnings.push(format!("line {}: invalid keyboard binding '{key} = {val}'", n + 1));
+            }
+            continue;
+        }
         if key == "radio_hud" {
             let hex = val.trim_start_matches("0x").trim_start_matches("0X");
             match u32::from_str_radix(hex, 16).ok().filter(|&h| h != 0) {
@@ -957,7 +970,7 @@ pub fn reload_if_changed(path: &Path) {
 /// (Stick targets work only on the SDL path, which is what VODKA uses.)
 pub fn apply(buttons: &mut u16, lt: &mut u8, rt: &mut u8, g: GameCtx) -> bool {
     let cfg = CONFIG.read().unwrap_or_else(|e| e.into_inner());
-    if cfg.is_empty() {
+    if cfg.rules.is_empty() {
         return false;
     }
     let ev = evaluate(&cfg, context(g), SDL_BUTTONS.load(Ordering::Acquire), SDL_TOUCH.load(Ordering::Acquire));
@@ -997,7 +1010,7 @@ const SDL_BUTTON_TO_XI: [(i32, u16); 14] = [
 
 fn current_eval(g: GameCtx) -> Option<Eval> {
     let cfg = CONFIG.read().unwrap_or_else(|e| e.into_inner());
-    (!cfg.is_empty()).then(|| {
+    (!cfg.rules.is_empty()).then(|| {
         let xy = *TOUCH_XY.lock().unwrap_or_else(|e| e.into_inner());
         let ev = evaluate_xy(
             &cfg,
@@ -1373,9 +1386,9 @@ fn mouse_delta(
 /// on pads that have an active `MOUSE` rule. Only while the game window is in front.
 pub fn mouse_step(g: GameCtx) {
     let cfg = CONFIG.read().unwrap_or_else(|e| e.into_inner());
-    if cfg.is_empty() {
+    if cfg.rules.is_empty() {
         send_mouse_buttons(0);
-        send_keys(0);
+        publish_legacy_keys(0);
         return;
     }
     let touch = SDL_TOUCH.load(Ordering::Acquire);
@@ -1389,7 +1402,7 @@ pub fn mouse_step(g: GameCtx) {
         *HAPTICS.lock().unwrap_or_else(|e| e.into_inner()) = HapticState::new();
         MOUSE.lock().unwrap_or_else(|e| e.into_inner()).prev = [None; MAX_TOUCHPADS as usize];
         send_mouse_buttons(0);
-        send_keys(0);
+        publish_legacy_keys(0);
         return;
     }
     let switched = TOUCH_SWITCHED.load(Ordering::Acquire);
@@ -1433,7 +1446,7 @@ pub fn mouse_step(g: GameCtx) {
         Instant::now(),
     );
     send_mouse_buttons(eff_buttons);
-    send_keys(ev.target.keys);
+    publish_legacy_keys(ev.target.keys);
     let mut mcfg = cfg.mouse;
     if let Some((_, k)) = cfg.mouse_scales.iter().rev().find(|(c, _)| c.matches(context(g))) {
         mcfg.sens_x *= k;
@@ -1446,6 +1459,52 @@ pub fn mouse_step(g: GameCtx) {
 }
 
 static KEYS_HELD: Mutex<u128> = Mutex::new(0);
+
+#[cfg(not(pengvin))]
+static LEGACY_KEYS: Mutex<u128> = Mutex::new(0);
+
+#[cfg(not(pengvin))]
+fn publish_legacy_keys(keys: u128) {
+    *LEGACY_KEYS.lock().unwrap_or_else(|e| e.into_inner()) = keys;
+}
+
+#[cfg(pengvin)]
+fn publish_legacy_keys(keys: u128) {
+    send_keys(keys);
+}
+
+/// A single Windows worker combines legacy SDL key targets with bindings from
+/// either input source. HID can publish and release chords without SDL loaded.
+#[cfg(not(pengvin))]
+pub(crate) fn start_keyboard_output() {
+    let _ = std::thread::Builder::new().name("gyro-aim-keys".into()).spawn(|| loop {
+        let overlay = crate::menu::is_open();
+        let ctx = (!overlay).then(|| context(crate::gyro::game_ctx()));
+        let keys = {
+            let cfg = CONFIG.read().unwrap_or_else(|e| e.into_inner());
+            let legacy = if overlay || cfg.rules.is_empty() {
+                0
+            } else {
+                *LEGACY_KEYS.lock().unwrap_or_else(|e| e.into_inner())
+            };
+            legacy | binding_keys(&cfg, ctx)
+        };
+        send_keys(keys);
+        std::thread::sleep(Duration::from_millis(4));
+    });
+}
+
+#[cfg(not(pengvin))]
+fn binding_keys(cfg: &RemapConfig, ctx: Option<Ctx>) -> u128 {
+    static STATE: Mutex<bindings::KeyState> = Mutex::new(bindings::KeyState { held_through_pause: 0 });
+    let mut state = STATE.lock().unwrap_or_else(|e| e.into_inner());
+    if cfg.bindings.is_empty() {
+        *state = bindings::KeyState::default();
+        return 0;
+    }
+    let ctx = ctx.filter(|_| game_in_front());
+    crate::input::with_remap_buttons(|pads| state.update(&cfg.bindings, ctx, pads))
+}
 
 /// Presses / releases keyboard keys so they match `want` (bit = index into
 /// `KEYS`). Keys are let go whenever the game window is not in front.

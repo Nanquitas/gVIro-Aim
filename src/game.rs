@@ -220,8 +220,14 @@ pub fn refresh_context() -> (bool, bool) {
     // whole context in one store.
     let wheel = weapon_wheel_open_in(base);
     let blocked = blocked_in(base, wheel);
-    let seat = in_driving_seat_in(base).unwrap_or(false)
-        || (NATIVE_VEHICLE.load(Ordering::Acquire) && !vehicle_found_in(base));
+    let seat = || {
+        in_driving_seat_in(base).unwrap_or(false)
+            || (NATIVE_VEHICLE.load(Ordering::Acquire) && !vehicle_found_in(base))
+    };
+    #[cfg(all(not(pengvin), feature = "vise"))]
+    let seat = crate::vise::driver_seat().unwrap_or_else(seat);
+    #[cfg(any(pengvin, not(feature = "vise")))]
+    let seat = seat();
     let driving = seat && !blocked;
     let radio = !blocked && radio_open_in(base);
     gyro::set_world_paused(blocked);

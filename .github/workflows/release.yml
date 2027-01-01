@@ -70,30 +70,55 @@ jobs:
       - name: Run tests
         run: cargo test --locked
 
-      - name: Build release DLL
-        run: cargo build --release --locked
+      - name: Run VISE tests
+        run: cargo test --locked --features vise
+
+      - name: Build the standalone DLL and VISE ASI
+        shell: pwsh
+        run: ./scripts/build-windows.ps1
 
       - uses: actions/download-artifact@v4
         with:
           name: pengvin-package
 
-      - name: Package release zip and checksums
+      - name: Package release zips and checksums
         shell: pwsh
         run: |
+          $dll = 'target\dist\windows\standalone\GyroAim.dll'
+          $asi = 'target\dist\windows\vise\GyroAim.asi'
+
           $stage = Join-Path $env:RUNNER_TEMP 'GyroAim-stage'
+          if (Test-Path $stage) { Remove-Item -Recurse -Force -Path $stage }
           New-Item -ItemType Directory -Force -Path $stage | Out-Null
-          Copy-Item 'target\release\GyroAim.dll', 'GyroAim.ini.example', 'GyroRemap.ini.example', 'README.md', 'LICENSE' -Destination $stage
+          Copy-Item $dll, 'GyroAim.ini.example', 'GyroRemap.ini.example', 'README.md', 'LICENSE' -Destination $stage
 
           $zip = "GyroAim-$env:TAG-win64.zip"
           Compress-Archive -Path "$stage\*" -DestinationPath $zip -Force
 
+          $viseStage = Join-Path $env:RUNNER_TEMP 'GyroAim-VISE-stage'
+          if (Test-Path $viseStage) { Remove-Item -Recurse -Force -Path $viseStage }
+          New-Item -ItemType Directory -Force -Path $viseStage | Out-Null
+          Copy-Item $asi, 'GyroAim.ini.example', 'GyroRemap.ini.example', 'README.md', 'LICENSE' -Destination $viseStage
+
+          $viseZip = "GyroAim-VISE-$env:TAG-win64.zip"
+          Compress-Archive -Path "$viseStage\*" -DestinationPath $viseZip -Force
+
           $linuxZip = "GyroAim-PengVIn-$env:TAG-linux-x86_64.zip"
-          $dllHash = (Get-FileHash -Algorithm SHA256 'target\release\GyroAim.dll').Hash.ToLower()
+          $dllHash = (Get-FileHash -Algorithm SHA256 $dll).Hash.ToLower()
           $zipHash = (Get-FileHash -Algorithm SHA256 $zip).Hash.ToLower()
+          $asiHash = (Get-FileHash -Algorithm SHA256 $asi).Hash.ToLower()
+          $viseZipHash = (Get-FileHash -Algorithm SHA256 $viseZip).Hash.ToLower()
           $linuxHash = (Get-FileHash -Algorithm SHA256 $linuxZip).Hash.ToLower()
-          @("$zipHash  $zip", "$dllHash  GyroAim.dll", "$linuxHash  $linuxZip") | Set-Content -Path 'SHA256SUMS.txt' -Encoding ascii
+          @(
+            "$zipHash  $zip",
+            "$dllHash  GyroAim.dll",
+            "$viseZipHash  $viseZip",
+            "$asiHash  GyroAim.asi",
+            "$linuxHash  $linuxZip"
+          ) | Set-Content -Path 'SHA256SUMS.txt' -Encoding ascii
 
           "ZIP_NAME=$zip" | Out-File -FilePath $env:GITHUB_ENV -Append
+          "VISE_ZIP_NAME=$viseZip" | Out-File -FilePath $env:GITHUB_ENV -Append
           "LINUX_ZIP_NAME=$linuxZip" | Out-File -FilePath $env:GITHUB_ENV -Append
 
       # Hand-written notes live in .github/release-notes/<tag>.md; the
@@ -118,5 +143,6 @@ jobs:
           generate_release_notes: true
           files: |
             ${{ env.ZIP_NAME }}
+            ${{ env.VISE_ZIP_NAME }}
             ${{ env.LINUX_ZIP_NAME }}
             SHA256SUMS.txt

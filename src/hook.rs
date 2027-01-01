@@ -17,10 +17,12 @@ use windows_sys::w;
 
 use crate::{game, hid, sdl};
 
+#[cfg(feature = "vise")]
+pub(crate) mod vehicle;
+
 const LOOK_PULL_RVA: usize = 0x00e4_e3d0;
 const LOOK_PULL_PROLOGUE: [u8; 8] = [0x41, 0x57, 0x41, 0x56, 0x56, 0x57, 0x55, 0x53];
 const STALE_US: u64 = 100_000;
-
 static ORIG_LOOK_PULL: AtomicUsize = AtomicUsize::new(0);
 static START_TIME: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
 static HOOK_STATE: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);

@@ -2,13 +2,21 @@
 
 Standalone pure-Rust 6-DOF gyro aiming & tilt steering mod for [VODKA](https://github.com/skuza-oss/vodka), **Larp More Better** (`v0.6.3`), and **Tequila** (GTA VI Xbox Series build `1.0.2.1`).
 
-Drop `GyroAim.dll` into the layer's `mods\` folder — no custom fork or ViceHook required (uses ViceHook's `getGameBase` / `getGameVersion` as a fast path when installed, otherwise locates the mapped `1.0.2.1` image directly).
+Use the [standalone DLL](#standalone-windows-build) with a compatible Windows layer, or install the [VISE ASI](#vodka-continued-with-vise). The VISE plugin adds an in-game Settings page and drives the game's car steering and aircraft axes directly.
 
 https://github.com/user-attachments/assets/f190e0f2-e044-44b1-95f0-b73130ab2c6f
 
 ## Screenshots
 
-![GyroAim in-game live settings overlay](screenshots/overlay.jpg)
+**VISE pause menu.** Open **Pause → VISE Plugins → gVIro Aim**. Select **Steering Mode** to see how Auto (Grip) blends the two steering gestures.
+
+![Native Steering tab with Auto (Grip) selected and both diagrams visible](screenshots/vise-steering.jpg)
+
+[Plane](screenshots/vise-plane.jpg) · [Aiming](screenshots/vise-aiming.jpg) · [Other](screenshots/vise-other.jpg) · [Remapping](screenshots/vise-remapping.jpg)
+
+**Settings overlay.** The Windows and PengVIn overlays share the tab layout with the VISE pause page. Some controls depend on the build and runtime.
+
+![Windows settings overlay over the airport runway, with Steering, Plane, Aiming, Other and Remapping tabs](screenshots/overlay.jpg)
 
 ## Compatibility
 
@@ -17,14 +25,15 @@ Verified against source for build `1.0.2.1` (`b99f876b...`, PE timestamp `1_794_
 | Layer | Status | Notes |
 |---|---|---|
 | **VODKA** | Supported | Drop into `mods\`. Disable built-in `LARP_DS_GYRO=1` if your build includes it so turns don't double up. |
+| **VODKA Continued + VISE** | Tested only with the Native renderer (1.1.6 beta 1, VISE 1.2.2) | Install `GyroAim.asi` in VISE's `plugins\` folder. Car steering was tested with a USB DualSense without an XInput device. Fixed-wing flight controls have automated coverage, but have not been flight-tested in game. |
 | **Larp More Better** (`v0.6.3`) | Supported | Drop into `<larp-root>\mods`, `<exe-dir>\mods`, or `%LOCALAPPDATA%\larp\mods`. Loads after the title image is ready and chains cleanly with `mousehook`. |
 | **Tequila** (`main`) | Supported | Drop into `mods\` beside the exe (or `LARP_MODS_DIR`). Chains cleanly with `mouselook`. |
 | **PengVIn** (native Linux) | New, not yet tried in game | Uses its own package, `GyroAim-PengVIn-<version>-linux-x86_64.zip`, not `GyroAim.dll`. Same settings, overlay and remapping. See [pengvin/README.md](pengvin/README.md). |
 
-Settings and remap rules below apply to every layer. The rest describes the Windows `GyroAim.dll`; for installing, controllers and differences on PengVIn see its own README.
+Settings and remap rules below describe the Windows builds. See the PengVIn README for its installation, supported controllers, and differences.
 
-- **No hotkey conflicts:** `F4` and `RB + D-pad down` (`R1 + D-pad down`) are free on all three `GyroAim.dll` layers.
-- **Known caveats:** Tilt steering injects via `XInputGetState` (`xinput1_4.dll` / `xinput9_1_0.dll` / `xinput1_3.dll`), so it requires XInput (Xbox / DS4Windows / Steam Input). While the overlay is open, keyboard keys (`WH_KEYBOARD_LL`) and XInput / SDL3 controller buttons are held back from the game; native PlayStation HID buttons may still pass through.
+- **Optional menu shortcuts:** disable `F4` or `RB + D-pad down` (`R1 + D-pad down`) if another mod or binding uses them.
+- **Standalone Windows build:** `GyroAim.dll` sends tilt steering via `XInputGetState`, which requires an XInput device or a wrapper such as DS4Windows or Steam Input. The overlay captures keyboard and XInput/SDL3 controller buttons. Native PlayStation HID buttons may still reach the game.
 
 ## Features
 
@@ -45,13 +54,13 @@ Settings and remap rules below apply to every layer. The rest describes the Wind
   - Automatically pauses during frontend, pause/shop menus, modals, and the radial weapon wheel
 - **In-game live settings overlay (`F4` / **RB + D-pad down** / `Shift+F4`):**
   - Press **`F4`** (configurable via `menu_key`) or **RB + D-pad down** on a controller (R1 + D-pad down on PlayStation pads) to open the settings overlay. It is drawn over the game itself — no separate window, taskbar button or focus change, so fullscreen games are not minimised.
-  - Keyboard: `↑`/`↓` select, `←`/`→`/`Enter` change, `R` reload, `Esc`/`F4` close. Controller: D-pad select/change, `A` change, `B` close. Mouse click/scroll also work. While it is open these inputs are held back from the game. Every change applies immediately and saves to `GyroAim.ini`.
-  - The last row, **Button Remapping**, adds and edits remap rules in the game: see [Remapping](#remapping-gyroremapini).
+  - **Tab / Shift+Tab** and **LB / RB** switch settings tabs. Use the arrow keys or D-pad to select and change a setting, **Enter / A** to open a row, **R** to reload, and **Esc / B** to go back. Mouse clicks and scrolling also work on Windows. Settings apply immediately and save to `GyroAim.ini`.
+  - **Remapping** includes **Legacy Remapping Rules**, the existing editor for controller, mouse and trackpad rules. The Windows overlay also offers **Choose a Button or Combo** for controller-to-keyboard bindings. Options that depend on the VISE runtime show **Requires VISE** when it is unavailable.
   - Press **`Shift+F4`** to reload `GyroAim.ini` without restarting.
 - **Update notice:** once per session GyroAim asks GitHub for the latest release. If a newer one is out, a notice pops up at the top of the game for a few seconds and the overlay header shows it; press `U` / `Y` in the overlay to open the download page. Turn it off with `check_updates = false`.
 - **Advanced DualSense / DS4 features (ported from `joisful/vodka-dualsense`):**
-  - **Touchpad-touch gating / ratcheting (`touch_gate`):** Only turn the camera while at least one finger touches the DualSense or DualShock 4 touchpad — lift your thumb to reposition cleanly
-  - **Gravity-based gyro steering (`steering`):** Pitch-invariant tilt steering wheel while driving, with configurable sensitivity, deadzone, and lock angle; auto-recenters on vehicle entry and on a quick **two-finger touchpad tap**, and pauses gyro aiming while steering is live (injected via `XInputGetState` in `xinput1_4.dll` / `xinput9_1_0.dll` / `xinput1_3.dll` without patching game memory)
+  - **Touchpad gate (`touch_gate`):** Enable gyro only while touching the DualSense or DualShock 4 touchpad, or use contact to pause gyro temporarily.
+  - **Gyro steering (`steering`):** Lower one grip with the controller flat, or turn the controller like a wheel when holding it upright. **Auto (Grip)** blends those gestures by default. Sensitivity, deadzone and full-input angle are configurable. Steering centers on vehicle entry and on a quick **two-finger touchpad tap**, and pauses gyro aiming while steering is live.
 
 - **Steam Controller & extra-button remapping (experimental, new in v0.3.0):**
   - Maps inputs XInput can't carry (2026 Steam Controller grips and trackpads, plus extra buttons on other non-Sony SDL3 gyro pads) to Xbox buttons, keyboard keys or mouse buttons
@@ -61,11 +70,56 @@ Settings and remap rules below apply to every layer. The rest describes the Wind
 
 ## Installation
 
+### Build the Windows versions
+
+On Windows x64, install Rust through rustup and Visual Studio Build Tools with **Desktop development with C++**. From the repository root, run:
+
+```powershell
+.\scripts\build-windows.ps1
+```
+
+The script produces `target\dist\windows\standalone\GyroAim.dll` and `target\dist\windows\vise\GyroAim.asi`. Pass `-Variant Standalone` or `-Variant Vise` to build one version. A plain `cargo build --release --locked` still builds the standalone DLL.
+
+### Standalone Windows build
+
 1. Copy `GyroAim.dll` into your compatibility layer's `mods\` folder (see [Compatibility](#compatibility) above).
 2. Optional: copy `GyroAim.ini.example` to `mods\GyroAim.ini` and customize your settings (on first run, `GyroAim.dll` creates a default `GyroAim.ini` automatically if missing).
 3. Launch the game normally and press **`F4`** or **RB + D-pad down** (`R1 + D-pad down`) to open the overlay. Check `mods\GyroAim.log` for connection and hook diagnostics.
 
 > **Note:** If you are running a VODKA build with built-in gyro aiming (`LARP_DS_GYRO=1`), turn one of them off so gyro turns are not applied twice.
+
+### VODKA Continued with VISE
+
+The ASI requires a runner with [VISE](https://github.com/letilav0/VISE) and a gyro-capable controller. The plugin checks the VISE host interfaces and the supported title build's vehicle input handler. The documented setup was tested only with the **Native** renderer in [VODKA Continued](https://git.gtahub.st/ClemEsBot1/vodka-continued) 1.1.6 beta 1 and VISE 1.2.2. The standalone DLL needs neither VISE nor the Native renderer.
+
+1. Close the game. Download `GyroAim-VISE-<version>-win64.zip` from the release page and copy `GyroAim.asi` to the active VISE installation's `plugins\` folder. When migrating from the standalone build, move `mods\GyroAim.dll` out of the loader's search path so only the ASI loads.
+2. Keep any existing `GyroAim.ini` and `GyroRemap.ini` in the runner's `mods\` directory. The plugin creates a default `GyroAim.ini` if none exists. If the renderer has built-in gyro aiming enabled, turn it off to avoid double input.
+3. Launch the runner with VISE enabled. Open **Pause → VISE Plugins → gVIro Aim**. Enable **Gyro Steering** in **Steering**, or **Gyro Flight** in **Plane**. Under **Other**, **Keyboard Menu Shortcut** and **Controller Menu Shortcut** independently control the fallback overlay.
+4. Take the driver's seat of a car or the pilot's seat of a fixed-wing plane. Check `mods\GyroAim.log` for `steering_output="VISE"` and the controller connection if the gyro does not respond.
+
+The VISE Settings page lives in Pause so each mod does not need its own menu shortcut. The keyboard and controller shortcuts remain optional ways to reach the standalone overlay.
+
+The **Steering** tab holds car sensitivity, deadzone, lock angle, inversion, response curve, and a separate smoothing setting. Gravity corrects a near-center angle while you raise the controller and preserves the angle of a held turn. On Native, smaller gyro movements are softened at parking and city speeds, while tight turns reach full lock with less rotation. This assist fades out by 34 km/h. The left stick is always available, and countersteering progressively hands control back to it. Throttle and brake use their usual controls.
+
+Choose **Custom**, **Responsive**, **Balanced**, or **Comfort** under **Steering Profile**. Custom starts with your existing settings. Each profile saves its own sensitivity, deadzone, lock angle, response curve, smoothing and high-speed softening. **Restore Selected Profile** returns that profile to its original values. For Custom, that means the factory values. Inversion, gyro activation and the touchpad gate are shared across profiles. Start with Balanced for general driving.
+
+**Steering Mode** selects how a gesture is read, independently of the profile. **Wheel (A)** uses rotation in the controller face. **Side Tilt (B)** uses rotation about the line from the center of the triggers to the gap between the grips. Lower one grip to steer to that side. **Auto (Grip)** is the default when no mode is saved. It uses Side Tilt with the controller flat or its trigger edge lowered, and gradually blends into Wheel as the triggers rise toward an upright grip. It blends angular movements, preserving the current steering angle while your grip changes. Highlight **Steering Mode** to see its diagram in the right-hand panel. Auto shows Side Tilt on the left and Wheel on the right.
+
+To diagnose car steering on Native, turn on **Record Steering Inputs** in the **Steering** tab and drive with gyro steering enabled. The rolling buffer keeps up to the last 10 minutes, including controller motion, touchpad state, recentering decisions, the left-stick and gyro commands, vehicle speed, and steering angle. Turning off recording pauses it and keeps the buffer in memory. Choose **Save Steering Capture** after reproducing the issue to stop recording and export the CSV files to `mods\GyroAim-captures` before closing the game. Recording starts off in every game session and does not capture keyboard input.
+
+**High-Speed Center Softening (%)** reduces small gyro corrections by up to the displayed percentage. The effect starts at 25 km/h, reaches the displayed percentage at 100 km/h and stays at that level above 100 km/h. The full gyro input and the left stick keep their range. The VISE build uses HID and SDL3 for controller input and leaves XInput-only remapping to the standalone build.
+
+Enable **Plane → Gyro Flight** in the VISE plugin to fly a fixed-wing plane from the pilot seat. Turn the controller like a yoke to bank, or raise and lower its trigger edge to pitch the nose. The initial grip is the neutral position. A quick two-finger touchpad tap sets a new neutral position. The **Plane** tab has separate roll and pitch sensitivity, full-input angles and inversion, plus a shared deadzone. Moving the left stick takes priority on that axis. Throttle, rudder and landing gear use the usual controls.
+
+The Plane tab was checked in game and the flight input logic was covered by automated tests. Fixed-wing flight itself has not been tested in play.
+
+**Aiming**, **Steering**, and **Plane** each have a touchpad gate with **Off**, **Enable on Touch**, and **Pause on Touch**. With **Steering Touchpad Gate → Pause on Touch**, touch a supported pad to pause gyro, hold the controller straight, then release to set a new center. The left stick stays available. A quick two-finger tap resets the steering center in any gate mode. The gate defaults to **Off** if no setting is saved. The optional shortcut in **Other** pauses all gyro input while both shoulder buttons are held together (**L1 + R1** or **LB + RB**).
+
+The **Aiming** tab holds camera settings. Select **Remapping → Choose a Button or Combo** or **Other → Button Remapping** to open the picker over Pause. Use **Detect a two-button combo** or **Detect a single button**, or open **Browse buttons and combos** to choose manually. Pick when the binding applies. Use **Detect a keyboard key** and confirm the detected key to save, or open **Browse keyboard keys** to choose manually. **Unbound** removes the binding for the selected context directly. Press **Esc** or the controller's back button to go back. Use **Page Up / Page Down** to jump through the lists with a keyboard. Detection times out after ten seconds. Press **Esc** or click **Cancel capture** to stop it early.
+
+The dialog uses PlayStation, Xbox or Nintendo button names based on the controller, and shows keyboard or controller navigation hints. On Windows, bindings work over Sony HID even when SDL3 is unavailable. They also work with supported SDL controllers. Assign an existing gameplay keyboard key. The controller's usual actions can still occur alongside the key. Bindings are suspended in Pause and each combo picks its own modifier. The selector adds or edits a `bind.*` entry in `GyroRemap.ini`, alongside any existing rules.
+
+I do not use remapping in regular play. The VISE picker opens, but saving a binding and exercising it end to end in game has not been verified on this branch. There may be regressions in that workflow.
 
 ## Configuration (`GyroAim.ini`)
 
@@ -74,7 +128,10 @@ Environment variables `LARP_DS_GYRO_*` override values from `GyroAim.ini` when s
 | Key | Env override | Default | Description |
 |---|---|---|---|
 | `enabled` | `LARP_DS_GYRO` | `true` | Enable or disable gyro aiming |
-| `menu_key` | `LARP_DS_GYRO_MENU_KEY` | `F4` | Hotkey to toggle live settings menu (`Shift+<key>` reloads INI; `F1`–`F12`, `Insert`, `Home`, `End`, `PgUp`, `PgDn`, `ScrollLock`, `Pause`, `0x..`, `none`). RB + D-pad down always works on a controller |
+| `menu_key` | `LARP_DS_GYRO_MENU_KEY` | `F4` | Keyboard shortcut for the standalone menu (`Shift+<key>` reloads INI; `F1`–`F12`, `Insert`, `Home`, `End`, `PgUp`, `PgDn`, `ScrollLock`, `Pause`, `0x..`, `none`). |
+| `keyboard_menu` | `LARP_DS_GYRO_KEYBOARD_MENU` | `true` | Enable the configured keyboard shortcut and its Shift reload. |
+| `controller_menu` | `LARP_DS_GYRO_CONTROLLER_MENU` | `true` | Enable the RB + D-pad Down shortcut. Disable it to free that combo for gameplay. |
+| `menu_ui` | `LARP_DS_GYRO_MENU_UI` | `auto` | Register the native Pause menu entry when VISE supports it. Set `standalone` to use the overlay. |
 | `check_updates` | `LARP_DS_GYRO_UPDATES` | `true` | Check GitHub once per session for a newer GyroAim release |
 | `sensitivity_x` | `LARP_DS_GYRO_X` | `100` | Horizontal sensitivity (`1`–`300`%) |
 | `sensitivity_y` | `LARP_DS_GYRO_Y` | `100` | Vertical sensitivity (`1`–`300`%) |
@@ -92,19 +149,37 @@ Environment variables `LARP_DS_GYRO_*` override values from `GyroAim.ini` when s
 | `accel_min_dps` | `LARP_DS_GYRO_ACCEL_MIN` | `5.0` | Speed where acceleration begins (deg/s) |
 | `accel_max_dps` | `LARP_DS_GYRO_ACCEL_MAX` | `75.0` | Speed where acceleration peaks (deg/s) |
 | `auto_calibrate` | `LARP_DS_GYRO_AUTOCAL` | `true` | Learn rest gyro bias automatically while inactive |
-| `touch_gate` | `LARP_DS_GYRO_TOUCH` | `false` | Only aim while a finger touches the DualSense/DS4 touchpad (ratcheting) |
-| `steering` | `LARP_DS_GYRO_STEERING` | `false` | Tilt-based gyro steering while driving (via `XInputGetState`; requires XInput / DS4Windows / Steam Input) |
+| `touch_gate` | `LARP_DS_GYRO_TOUCH` | `false` | Aiming gate: `false`, `true` for enable on touch, or `pause_while_touched` |
+| `shoulder_clutch` | `LARP_DS_GYRO_SHOULDER_CLUTCH` | `false` | Pause gyro while holding both shoulder buttons |
+| `steering` | `LARP_DS_GYRO_STEERING` | `false` | Tilt-based gyro steering while driving. On Windows, the standalone DLL uses XInput and the VISE ASI uses the car's steering axis. |
+| `steering_mode` | — | `auto` | `wheel`, `side_tilt`, or `auto`. The selection is shared across car steering profiles. |
 | `steering_sensitivity` | `LARP_DS_GYRO_STEERING_SENS` | `1.0` | Steering sensitivity multiplier (`0.2`–`5.0`) |
 | `steering_deadzone_deg` | `LARP_DS_GYRO_STEERING_DEADZONE` | `1.5` | Steering tilt deadzone in degrees (`0.0`–`15.0`) |
 | `steering_lock_deg` | `LARP_DS_GYRO_STEERING_LOCK` | `45.0` | Tilt angle in degrees for full steering lock (`10.0`–`90.0`) |
+| `steering_invert` | `LARP_DS_GYRO_STEERING_INVERT` | `false` | Reverse left and right for car steering |
+| `steering_expo` | `LARP_DS_GYRO_STEERING_EXPO` | `0.0` | Blend from a linear response to a softer center (`0.0`–`1.0`) |
+| `steering_profile` | — | `custom` | Select `custom`, `responsive`, `balanced`, or `comfort`. Existing steering sliders belong to Custom. |
+| `steering_touch_gate` | `LARP_DS_GYRO_STEERING_TOUCH` | `false` | Car steering touchpad gate |
+| `steering_smoothing_ms` | `LARP_DS_GYRO_STEERING_SMOOTHING` | `20.0` | Time constant for smoothing gyro steering only (`0.0`–`100.0` ms) |
+| `steering_speed_softening` | `LARP_DS_GYRO_STEERING_SPEED_SOFTENING` | `0.0` | Additional center softening at high speed on Native (`0.0`–`0.8`, shown as 0–80% in the menu) |
+| `plane` | `LARP_DS_GYRO_PLANE` | `false` | Enable fixed-wing gyro controls in the VISE build |
+| `plane_roll_sensitivity` / `plane_pitch_sensitivity` | `LARP_DS_GYRO_PLANE_ROLL_SENS` / `LARP_DS_GYRO_PLANE_PITCH_SENS` | `1.0` / `1.0` | Flight axis gain (`0.2`–`5.0`) |
+| `plane_deadzone_deg` | `LARP_DS_GYRO_PLANE_DEADZONE` | `2.0` | Flight deadzone for both axes (`0.0`–`15.0`) |
+| `plane_roll_lock_deg` / `plane_pitch_lock_deg` | `LARP_DS_GYRO_PLANE_ROLL_LOCK` / `LARP_DS_GYRO_PLANE_PITCH_LOCK` | `35.0` / `25.0` | Tilt in degrees for full axis input (`10.0`–`90.0`) |
+| `plane_invert_roll` / `plane_invert_pitch` | `LARP_DS_GYRO_PLANE_INVERT_ROLL` / `LARP_DS_GYRO_PLANE_INVERT_PITCH` | `false` / `false` | Reverse either flight axis |
+| `plane_touch_gate` | `LARP_DS_GYRO_PLANE_TOUCH` | `false` | Flight touchpad gate |
 
 ## Remapping (`GyroRemap.ini`)
 
-Experimental. Works with SDL3 gyro pads such as the 2026 Steam Controller while Steam Input is not running. DualShock 4 and DualSense are not supported here by `GyroAim.dll`; on PengVIn they are.
+**Legacy Remapping Rules** is the existing rule editor. It supports context-specific controller, keyboard, mouse and trackpad outputs, including holds, toggles, and the shared `shift` layer. Existing rules use the same `GyroRemap.ini` syntax. On Windows these rules use supported SDL3 pads such as the 2026 Steam Controller with Steam Input disabled. PengVIn also supports DualShock 4 and DualSense here.
+
+On Windows, use **Choose a Button or Combo** for a direct controller-to-keyboard binding, including with a Sony HID pad. Its `bind.*` entries are independent of the legacy rules.
+
+In the standalone overlay, **Add a button combo** captures a held modifier and a second button from a supported SDL pad. Those rules share the global `shift` modifier. If a button is already configured as `shift`, hold it first. VODKA Continued Native's **F10 → Controller** still supports individual controller-to-controller assignments.
 
 ### In the game
 
-Open the overlay (`F4` or RB + D-pad down) and choose **Button Remapping** at the bottom. **Add a rule** waits for you to press the button, grip or trackpad you want to remap: click a trackpad to pick its click, or rest a finger on it to pick its touch. Then choose what it does and where it is active. Changes apply and save to `GyroRemap.ini` right away; your comments stay, and the previous file is kept as `GyroRemap.ini.bak`. Trackpad, mouse and haptic settings are in there too.
+Open the overlay (`F4` or RB + D-pad down) and choose **Remapping → Legacy Remapping Rules**. **Add a rule** waits for you to press the button, grip or trackpad you want to remap. Click a trackpad to pick its click, or rest a finger on it to pick its touch. Then choose what it does and where it is active. Changes apply and save to `GyroRemap.ini` right away. The file keeps your comments and saves the previous version as `GyroRemap.ini.bak`. Trackpad, mouse and haptic settings are in the same editor.
 
 The grips are listed as L4, L5, R4 and R5. The first time a Steam Controller connects and there is no `GyroRemap.ini`, one is created with a single rule: the left trackpad does nothing (its click would otherwise open the map). Delete that rule in the menu to get the map back.
 

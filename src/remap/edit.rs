@@ -149,7 +149,7 @@ impl Target {
     }
 }
 
-fn source_name(s: Source) -> String {
+pub(super) fn source_name(s: Source) -> String {
     match s {
         Source::Btn(n) => format!("btn{n}"),
         Source::Touch(n) => format!("touch{n}"),
@@ -286,7 +286,7 @@ fn active(line: &str) -> &str {
     line.split(['#', ';']).next().unwrap_or("").trim()
 }
 
-fn key_of(line: &str) -> Option<String> {
+pub(super) fn key_of(line: &str) -> Option<String> {
     active(line).split_once('=').map(|(k, _)| k.trim().to_ascii_lowercase())
 }
 
