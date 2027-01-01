@@ -30,6 +30,7 @@ const IS_CAR: u64 = 0x5385_2E42_645E_00E9;
 const IS_PLANE: u64 = 0x5350_7852_9427_C5E3;
 const IS_MOTORCYCLE: u64 = 0xDEDA_3388_8CCE_42E0;
 const IS_BOAT: u64 = 0xA48B_C4EA_8663_0383;
+const IS_HELICOPTER: u64 = 0x6241_EB3F_464A_92E9;
 const PHONE_ACTIVE: u64 = 0x7030_AF24_5D52_AA90;
 
 static HOST: AtomicPtr<Host> = AtomicPtr::new(ptr::null_mut());
@@ -192,7 +193,7 @@ fn tick() {
     }
     let settings = config::current();
     let now = Instant::now();
-    if !settings.steering && !settings.plane.enabled && !settings.motorcycle.enabled && !settings.boat.enabled {
+    if enabled_vehicle_types(&settings).next().is_none() {
         DRIVING.store(0, Ordering::Release);
         steering::update_context(false, false, false, now);
         return;
@@ -246,6 +247,16 @@ fn tick() {
     }
 }
 
+fn enabled_vehicle_types(settings: &config::Settings) -> impl Iterator<Item = (VehicleMode, u64)> {
+    [
+        (VehicleMode::Car, IS_CAR, settings.steering),
+        (VehicleMode::Motorcycle, IS_MOTORCYCLE, settings.motorcycle.enabled),
+        (VehicleMode::Plane, IS_PLANE, settings.plane.enabled),
+        (VehicleMode::Helicopter, IS_HELICOPTER, settings.helicopter.enabled),
+        (VehicleMode::Boat, IS_BOAT, settings.boat.enabled),
+    ].into_iter().filter_map(|(mode, hash, enabled)| enabled.then_some((mode, hash)))
+}
+
 fn driver_vehicle(host: &Host, player: [u64; 2], settings: &config::Settings) -> Option<([u64; 2], VehicleMode)> {
     if player == [0; 2] {
         return None;
@@ -260,14 +271,8 @@ fn driver_vehicle(host: &Host, player: [u64; 2], settings: &config::Settings) ->
         return None;
     }
     let model = host.call(ENTITY_MODEL, vehicle, 1)?[0];
-    let controls = [
-        (VehicleMode::Car, IS_CAR, settings.steering),
-        (VehicleMode::Plane, IS_PLANE, settings.plane.enabled),
-        (VehicleMode::Motorcycle, IS_MOTORCYCLE, settings.motorcycle.enabled),
-        (VehicleMode::Boat, IS_BOAT, settings.boat.enabled),
-    ];
-    controls.into_iter().find_map(|(mode, hash, enabled)| {
-        (enabled && host.call(hash, [model], 1).is_some_and(|ret| ret[0] & 0xFF != 0))
+    enabled_vehicle_types(settings).find_map(|(mode, hash)| {
+        host.call(hash, [model], 1).is_some_and(|ret| ret[0] & 0xFF != 0)
             .then_some((vehicle, mode))
     })
 }
@@ -311,7 +316,7 @@ mod tests {
                 }
                 PED_IN_SEAT if prefix(&[21, 22, u64::from(u32::MAX)]) => call.returns[..2].copy_from_slice(&state.driver),
                 ENTITY_MODEL if prefix(&[21, 22]) => call.returns[0] = 31,
-                IS_CAR | IS_PLANE | IS_MOTORCYCLE | IS_BOAT if prefix(&[31]) => {
+                IS_CAR | IS_PLANE | IS_MOTORCYCLE | IS_BOAT | IS_HELICOPTER if prefix(&[31]) => {
                     call.returns[0] = u64::from(hash == state.model_kind);
                 }
                 _ => return UNAVAILABLE,
@@ -343,12 +348,18 @@ mod tests {
         state.model_kind = IS_MOTORCYCLE;
         assert_eq!(run(&mut host, &mut state, &settings), None);
         settings.steering = false;
+        settings.plane.enabled = false;
         settings.motorcycle.enabled = true;
+        assert_eq!(enabled_vehicle_types(&settings).collect::<Vec<_>>(), [(VehicleMode::Motorcycle, IS_MOTORCYCLE)]);
         assert_eq!(run(&mut host, &mut state, &settings), Some(([21, 22], VehicleMode::Motorcycle)));
         state.model_kind = IS_BOAT;
         assert_eq!(run(&mut host, &mut state, &settings), None);
         settings.boat.enabled = true;
         assert_eq!(run(&mut host, &mut state, &settings), Some(([21, 22], VehicleMode::Boat)));
+        state.model_kind = IS_HELICOPTER;
+        assert_eq!(run(&mut host, &mut state, &settings), None);
+        settings.helicopter.enabled = true;
+        assert_eq!(run(&mut host, &mut state, &settings), Some(([21, 22], VehicleMode::Helicopter)));
         state.has_car = false;
         assert_eq!(run(&mut host, &mut state, &settings), None);
     }

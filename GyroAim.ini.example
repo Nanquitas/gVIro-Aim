@@ -110,3 +110,7 @@ motorcycle_profile = balanced
 # Independent boat steering in the VISE build. Its settings use the boat_* prefix.
 boat = false
 boat_profile = comfort
+
+# Independent roll and pitch controls in the VISE build. Its settings use
+# the helicopter_* prefix, with the same options as the Plane tab.
+helicopter = false

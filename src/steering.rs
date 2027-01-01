@@ -24,6 +24,7 @@ pub enum VehicleMode {
     Plane = 2,
     Motorcycle = 3,
     Boat = 4,
+    Helicopter = 5,
 }
 
 impl VehicleMode {
@@ -33,12 +34,13 @@ impl VehicleMode {
             2 => Some(Self::Plane),
             3 => Some(Self::Motorcycle),
             4 => Some(Self::Boat),
+            5 => Some(Self::Helicopter),
             _ => None,
         }
     }
 
     pub(crate) fn is_flight(self) -> bool {
-        self == Self::Plane
+        matches!(self, Self::Plane | Self::Helicopter)
     }
 }
 
@@ -76,6 +78,7 @@ pub(crate) struct Sample {
     pub car: f32,
     #[cfg(all(not(pengvin), feature = "vise"))]
     pub recenter_count: u32,
+    #[cfg(all(not(pengvin), feature = "vise"))]
     plane: [f32; 2],
     pub at: Instant,
 }
@@ -183,8 +186,9 @@ pub(crate) fn current_lateral_sample(mode: VehicleMode) -> Option<Sample> {
     latest(mode, |sample| Some(*sample))
 }
 
-pub fn current_plane() -> [f32; 2] {
-    latest(VehicleMode::Plane, |sample| sample.plane)
+#[cfg(all(not(pengvin), feature = "vise"))]
+pub fn current_flight(mode: VehicleMode) -> [f32; 2] {
+    latest(mode, |sample| sample.plane)
 }
 
 fn latest<T: Default>(mode: VehicleMode, read: impl FnOnce(&Sample) -> T) -> T {
@@ -640,7 +644,10 @@ impl Tilt {
         self.touch_gate = touch_gate;
         self.smoothing_ms = tuning.smoothing_ms;
         self.shoulder_clutch = s.shoulder_clutch;
-        self.plane = s.plane;
+        self.plane = match self.seat {
+            Some(VehicleMode::Helicopter) => s.helicopter,
+            _ => s.plane,
+        };
         if !self.enabled && !self.plane.enabled {
             self.up = None;
             self.neutral_right = None;
@@ -694,12 +701,15 @@ impl Tilt {
                 let mut pads = PADS.lock().unwrap_or_else(PoisonError::into_inner);
                 if let Some(sample) = pads.samples.iter_mut().find(|sample| sample.id == id) {
                     sample.car = 0.0;
-                    sample.plane = [0.0; 2];
+                    #[cfg(all(not(pengvin), feature = "vise"))]
+                    {
+                        sample.plane = [0.0; 2];
+                    }
                 }
             }
             return;
         }
-        self.accept_report(now, dt_s);
+        self.resume_after_gap(now);
         let tapped = self.tap.update(touch, clicked, now) && active;
         let reacquire = self.reacquire_pending;
         self.pose_valid = self.update_pose(gyro_dps, accel_g, dt_s);
@@ -710,6 +720,7 @@ impl Tilt {
             }
             return;
         }
+        self.last_fresh_report = Some(now);
         if tapped || recenter_gen != self.seen_gen || self.neutral_right.is_none()
             || (self.was_clutched && !clutched)
         {
@@ -738,6 +749,7 @@ impl Tilt {
             car: self.smoothed_car,
             #[cfg(all(not(pengvin), feature = "vise"))]
             recenter_count: self.recenter_count,
+            #[cfg(all(not(pengvin), feature = "vise"))]
             plane: if plane_allowed { self.plane_inputs() } else { [0.0; 2] },
             at: now,
         };
@@ -753,6 +765,7 @@ impl Tilt {
         invert(linear + self.expo * (linear * linear * linear - linear), self.inverted)
     }
 
+    #[cfg(any(test, all(not(pengvin), feature = "vise")))]
     fn plane_inputs(&self) -> [f32; 2] {
         let plane = self.plane;
         let roll = wheel_curve(self.plane_roll_deg, plane.deadzone_deg, plane.roll_lock_deg, plane.roll_sensitivity);
@@ -781,26 +794,42 @@ impl Tilt {
         self.reacquire_pending = self.neutral_right.is_some();
     }
 
-    fn accept_report(&mut self, now: Instant, dt_s: f32) -> bool {
-        let resumed = self.last_fresh_report.is_some_and(|last| now.saturating_duration_since(last) >= CAR_REPORT_GAP);
-        if dt_s > 0.0 {
-            self.last_fresh_report = Some(now);
+    fn resume_after_gap(&mut self, now: Instant) {
+        let flight = self.seat.is_some_and(VehicleMode::is_flight);
+        let gap = if flight { STALE } else { CAR_REPORT_GAP };
+        if self.last_fresh_report.is_none_or(|last| now.saturating_duration_since(last) < gap) {
+            return;
         }
-        let flight_active = self.seat.is_some_and(|mode| mode.is_flight() && is_active(mode));
-        if resumed && self.enabled && !flight_active {
-            if dt_s == 0.0 {
-                return false; // A duplicate report cannot revive stale steering.
-            }
-            // After a real HID gap, reacquire the attitude from the first
-            // steady accelerometer reading while keeping the calibrated neutral.
+        self.tap = TwoFingerTap::default();
+        if flight {
+            // Gravity cannot recover the relative flight attitude after missed
+            // rotation. Center both axes on the first steady grip after the gap.
+            self.up = None;
+            self.neutral_right = None;
+            self.reacquire_pending = false;
+        } else if self.enabled {
+            // Keep the calibrated lateral center and reacquire from gravity.
             self.begin_reacquire();
         }
-        true
     }
 
     fn update_pose(&mut self, gyro_dps: [f32; 3], accel_g: [f32; 3], dt_s: f32) -> bool {
         let force = dot(accel_g, accel_g).sqrt();
         let steady = (0.7..1.3).contains(&force);
+        let finite_gyro = gyro_dps.iter().all(|v| v.is_finite());
+        if !(0.0..=0.1).contains(&dt_s) || !finite_gyro {
+            if dt_s.is_finite() && dt_s > 0.1 && finite_gyro && self.enabled
+                && !self.seat.is_some_and(VehicleMode::is_flight)
+            {
+                self.begin_reacquire();
+            } else {
+                self.up = None;
+                self.neutral_right = None;
+                self.reacquire_pending = false;
+            }
+            self.wheel.correction = Correction::NoReference;
+            return false;
+        }
         let Some(up) = self.up else {
             if steady {
                 let measured = accel_g.map(|a| a / force);
@@ -816,19 +845,6 @@ impl Tilt {
             self.wheel.correction = Correction::DuplicateSample;
             return true; // Duplicate sensor timestamp.
         }
-        let finite_gyro = gyro_dps.iter().all(|v| v.is_finite());
-        if !(0.0..=0.1).contains(&dt_s) || !finite_gyro {
-            if dt_s.is_finite() && dt_s > 0.1 && finite_gyro && self.enabled && !is_active(VehicleMode::Plane) {
-                self.begin_reacquire();
-            } else {
-                self.up = None;
-                self.neutral_right = None;
-                self.reacquire_pending = false;
-            }
-            self.wheel.correction = Correction::NoReference;
-            return false;
-        }
-
         // Express both world vectors in the new controller frame. Use a
         // second-order rotation step to keep pitch and roll axes consistent.
         let step = gyro_dps.map(|rate| -rate.to_radians() * dt_s);
@@ -1041,11 +1057,12 @@ mod tests {
         let mut tilt = upright_wheel();
         let start = Instant::now();
         let contact = TouchPackets::default();
-        assert!(tilt.accept_report(start, 0.001));
+        tilt.update(734, [0.0; 3], gravity(0.0, 0.0), 0.001, &contact, false, start);
         let recenter_count = tilt.recenter_count;
         tilt.wheel.angle_deg = 57.0;
         let late = start + Duration::from_millis(220);
-        assert!(!tilt.accept_report(late, 0.0));
+        tilt.update(734, [0.0; 3], gravity(0.0, 0.0), 0.0, &contact, false, late);
+        assert_eq!(tilt.last_fresh_report, Some(start));
         let fresh = gravity(3.0, 10.0);
         tilt.update(734, [0.0; 3], fresh, 0.001, &contact, false, late);
         let expected = (-unit(fresh)[0]).asin().to_degrees();

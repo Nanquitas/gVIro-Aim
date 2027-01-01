@@ -456,6 +456,7 @@ pub struct Settings {
     pub steering_invert: bool,
     pub steering_touch_gate: TouchGate,
     pub plane: PlaneSettings,
+    pub helicopter: PlaneSettings,
     pub motorcycle: LateralSettings,
     pub boat: LateralSettings,
     /// Virtual-key code to toggle the live settings menu (`None` = disabled). Default: `VK_F4` (`0x73`).
@@ -742,6 +743,7 @@ impl Default for Settings {
             steering_invert: false,
             steering_touch_gate: TouchGate::Off,
             plane: PlaneSettings::default(),
+            helicopter: PlaneSettings::default(),
             motorcycle: LateralSettings::new(SteeringProfile::Balanced),
             boat: LateralSettings::new(SteeringProfile::Comfort),
             menu_vk: Some(DEFAULT_MENU_VK),
@@ -879,16 +881,22 @@ impl Settings {
             ("steering_profile", self.steering_profile.key().into()),
             ("steering_invert", self.steering_invert.to_string()),
             ("steering_touch_gate", self.steering_touch_gate.as_str().into()),
-            ("plane", self.plane.enabled.to_string()),
-            ("plane_roll_sensitivity", format!("{:.2}", self.plane.roll_sensitivity)),
-            ("plane_pitch_sensitivity", format!("{:.2}", self.plane.pitch_sensitivity)),
-            ("plane_deadzone_deg", format!("{:.1}", self.plane.deadzone_deg)),
-            ("plane_roll_lock_deg", format!("{:.1}", self.plane.roll_lock_deg)),
-            ("plane_pitch_lock_deg", format!("{:.1}", self.plane.pitch_lock_deg)),
-            ("plane_invert_roll", self.plane.invert_roll.to_string()),
-            ("plane_invert_pitch", self.plane.invert_pitch.to_string()),
-            ("plane_touch_gate", self.plane.touch_gate.as_str().into()),
         ];
+        macro_rules! flight_values {
+            ($field:ident, $prefix:literal) => {[
+                ($prefix, self.$field.enabled.to_string()),
+                (concat!($prefix, "_roll_sensitivity"), format!("{:.2}", self.$field.roll_sensitivity)),
+                (concat!($prefix, "_pitch_sensitivity"), format!("{:.2}", self.$field.pitch_sensitivity)),
+                (concat!($prefix, "_deadzone_deg"), format!("{:.1}", self.$field.deadzone_deg)),
+                (concat!($prefix, "_roll_lock_deg"), format!("{:.1}", self.$field.roll_lock_deg)),
+                (concat!($prefix, "_pitch_lock_deg"), format!("{:.1}", self.$field.pitch_lock_deg)),
+                (concat!($prefix, "_invert_roll"), self.$field.invert_roll.to_string()),
+                (concat!($prefix, "_invert_pitch"), self.$field.invert_pitch.to_string()),
+                (concat!($prefix, "_touch_gate"), self.$field.touch_gate.as_str().into()),
+            ]};
+        }
+        values.extend(flight_values!(plane, "plane"));
+        values.extend(flight_values!(helicopter, "helicopter"));
         for (keys, tuning) in STEERING_KEYS.into_iter().zip(self.steering_profiles) {
             values.extend(keys.into_iter().zip(tuning.values().map(|value| format!("{value:.2}"))));
         }
@@ -900,7 +908,7 @@ impl Settings {
     pub fn parse_with_env(ini: &str, env: impl Fn(&str) -> Option<String>) -> Self {
         let map = parse_ini(ini);
         let get = |ini_key: &str, env_key: &str| -> Option<String> {
-            env(env_key)
+            (!env_key.is_empty()).then(|| env(env_key)).flatten()
                 .filter(|v| !v.trim().is_empty())
                 .or_else(|| map.get(ini_key).cloned())
         };
@@ -981,6 +989,17 @@ impl Settings {
             invert_pitch: get_bool("plane_invert_pitch", "LARP_DS_GYRO_PLANE_INVERT_PITCH", false),
             touch_gate: get_touch_gate("plane_touch_gate", "LARP_DS_GYRO_PLANE_TOUCH"),
         };
+        let helicopter = PlaneSettings {
+            enabled: get_bool("helicopter", "", false),
+            roll_sensitivity: get_f32("helicopter_roll_sensitivity", "", 1.0, 0.2, 5.0),
+            pitch_sensitivity: get_f32("helicopter_pitch_sensitivity", "", 1.0, 0.2, 5.0),
+            deadzone_deg: get_f32("helicopter_deadzone_deg", "", DEFAULT_PLANE_DEADZONE_DEG, 0.0, 15.0),
+            roll_lock_deg: get_f32("helicopter_roll_lock_deg", "", DEFAULT_PLANE_ROLL_LOCK_DEG, 10.0, 90.0),
+            pitch_lock_deg: get_f32("helicopter_pitch_lock_deg", "", DEFAULT_PLANE_PITCH_LOCK_DEG, 10.0, 90.0),
+            invert_roll: get_bool("helicopter_invert_roll", "", false),
+            invert_pitch: get_bool("helicopter_invert_pitch", "", false),
+            touch_gate: get_touch_gate("helicopter_touch_gate", ""),
+        };
         let menu_vk = get("menu_key", "LARP_DS_GYRO_MENU_KEY")
             .map(|v| parse_vk(&v))
             .unwrap_or(Some(DEFAULT_MENU_VK));
@@ -1015,6 +1034,7 @@ impl Settings {
             steering_invert,
             steering_touch_gate,
             plane,
+            helicopter,
             motorcycle: LateralSettings::read(&map, &MOTORCYCLE_KEYS),
             boat: LateralSettings::read(&map, &BOAT_KEYS),
             menu_vk,
@@ -1931,6 +1951,21 @@ mod tests {
         let saved = settings.render_ini(ini, |_| None);
         assert_eq!(Settings::parse_with_env(&saved, |_| None), settings);
         assert!(!Settings::default().boat.enabled);
+    }
+
+    #[test]
+    fn helicopter_uses_separate_ini_settings_from_plane() {
+        let ini = "helicopter = true\nhelicopter_pitch_lock_deg = 33\nhelicopter_invert_roll = true\nplane_pitch_lock_deg = 48\n";
+        let settings = Settings::parse_with_env(ini, |_| None);
+        assert!(settings.helicopter.enabled);
+        assert!(!settings.plane.enabled);
+        assert_eq!(settings.helicopter.pitch_lock_deg, 33.0);
+        assert_eq!(settings.plane.pitch_lock_deg, 48.0);
+        assert!(settings.helicopter.invert_roll);
+        assert!(!settings.plane.invert_roll);
+        let saved = settings.render_ini(ini, |_| None);
+        assert_eq!(Settings::parse_with_env(&saved, |_| None), settings);
+        assert!(!Settings::default().helicopter.enabled);
     }
 
     #[test]

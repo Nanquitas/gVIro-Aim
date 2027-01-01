@@ -27,7 +27,7 @@ Verified against source for build `1.0.2.1` (`b99f876b...`, PE timestamp `1_794_
 | Layer | Status | Notes |
 |---|---|---|
 | **VODKA** | Supported | Drop into `mods\`. Disable built-in `LARP_DS_GYRO=1` if your build includes it so turns don't double up. |
-| **VODKA Continued + VISE** | Tested only with the Native renderer (1.1.6 beta 1, VISE 1.2.2) | Install `GyroAim.asi` in VISE's `plugins\` folder. Car steering was tested with a USB DualSense without an XInput device. Fixed-wing flight controls have automated coverage, but have not been flight-tested in game. |
+| **VODKA Continued + VISE** | Tested only with the Native renderer (1.1.6 beta 1, VISE 1.2.2) | Install `GyroAim.asi` in VISE's `plugins\` folder. Car steering was tested with a USB DualSense without XInput. Flight tests used scripted inputs in Native. Hands-on flight with a physical controller still needs validation. |
 | **Larp More Better** (`v0.6.3`) | Supported | Drop into `<larp-root>\mods`, `<exe-dir>\mods`, or `%LOCALAPPDATA%\larp\mods`. Loads after the title image is ready and chains cleanly with `mousehook`. |
 | **Tequila** (`main`) | Supported | Drop into `mods\` beside the exe (or `LARP_MODS_DIR`). Chains cleanly with `mouselook`. |
 | **PengVIn** (native Linux) | New, not yet tried in game | Uses its own package, `GyroAim-PengVIn-<version>-linux-x86_64.zip`, not `GyroAim.dll`. Same settings, overlay and remapping. See [pengvin/README.md](pengvin/README.md). |
@@ -119,7 +119,9 @@ For motorcycles, enable **Motorcycle → Gyro Steering** in the VISE build. This
 
 Enable **Plane → Gyro Flight** in the VISE plugin to fly a fixed-wing plane from the pilot seat. Turn the controller like a yoke to bank, or raise and lower its trigger edge to pitch the nose. The initial grip is the neutral position. A quick two-finger touchpad tap sets a new neutral position. The **Plane** tab has separate roll and pitch sensitivity, full-input angles and inversion, plus a shared deadzone. Moving the left stick takes priority on that axis. Throttle, rudder and landing gear use the usual controls.
 
-The Plane tab was checked in game and the flight input logic was covered by automated tests. Fixed-wing flight itself has not been tested in play.
+After a long interruption in motion reports, hold the controller in a neutral grip as the flight controls reconnect.
+
+**Helicopter → Gyro Helicopter** has its own roll and pitch controls with the same neutral-grip and manual stick behavior. Yaw and collective stay on the usual controls. Helicopter gyro is off by default, and its INI keys use the `helicopter` prefix in place of `plane`.
 
 **Aiming**, **Steering**, and **Plane** each have a touchpad gate with **Off**, **Enable on Touch**, and **Pause on Touch**. With **Steering Touchpad Gate → Pause on Touch**, touch a supported pad to pause gyro, hold the controller straight, then release to set a new center. The left stick stays available. A quick two-finger tap resets the steering center in any gate mode. The gate defaults to **Off** if no setting is saved. The optional shortcut in **Other** pauses all gyro input while both shoulder buttons are held together (**L1 + R1** or **LB + RB**).
 

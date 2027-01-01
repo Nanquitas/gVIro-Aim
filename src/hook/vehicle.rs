@@ -249,13 +249,14 @@ unsafe extern "system" fn normalize_stick_detour(
         // SAFETY: the left-stick caller's output is a field in a live engine pad.
         && unsafe { output_x.cast::<u8>().sub(LEFT_STICK_X_OFFSET - PAD_SLOT_OFFSET).cast::<u32>().read_unaligned() } == 0
         && game::camera_active();
+    let mode = vehicle_stick.then(steering::active_mode).flatten();
     // SAFETY: forward the same output fields and calibration to the engine.
     unsafe { original(output_x, output_y, x, y, deadzone_x, deadzone_y) };
-    if vehicle_stick && !output_y.is_null() && steering::is_active(steering::VehicleMode::Plane) {
+    if let Some(mode) = mode.filter(|mode| mode.is_flight() && !output_y.is_null()) {
         // Written after the normalizer: its radial deadzone would swallow small
         // tilts. It only scales the stick, so the signs are the same on both sides:
         // X is positive to the right, and Y is positive toward the player.
-        let [roll, pitch] = steering::current_plane();
+        let [roll, pitch] = steering::current_flight(mode);
         for (output, raw, gyro) in [(output_x, x, roll), (output_y, y, pitch)] {
             if let Some(value) = flight_axis(raw, gyro) {
                 // SAFETY: the original call above wrote both of these output fields.
@@ -266,7 +267,7 @@ unsafe extern "system" fn normalize_stick_detour(
             }
         }
     }
-    if vehicle_stick && let Some(mode) = steering::active_mode().filter(|mode| !mode.is_flight()) {
+    if let Some(mode) = mode.filter(|mode| !mode.is_flight()) {
         if !CAR_STICK_SEEN.swap(true, Ordering::Relaxed) {
             tracing::info!("GyroAim Native driving stick active in the driver seat");
         }

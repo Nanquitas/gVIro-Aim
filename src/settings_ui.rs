@@ -77,6 +77,20 @@ macro_rules! lateral_rows {
     ]};
 }
 
+macro_rules! flight_rows {
+    ($vehicle:ident, $label:literal) => {&[
+        ($label, switch!($vehicle.enabled)),
+        (c"Roll Sensitivity", slider!($vehicle.roll_sensitivity, 0.2, 5.0, 0.1)),
+        (c"Pitch Sensitivity", slider!($vehicle.pitch_sensitivity, 0.2, 5.0, 0.1)),
+        (c"Flight Deadzone (degrees)", slider!($vehicle.deadzone_deg, 0.0, 15.0, 0.5)),
+        (c"Full Roll Input (degrees)", slider!($vehicle.roll_lock_deg, 10.0, 90.0, 1.0)),
+        (c"Full Pitch Input (degrees)", slider!($vehicle.pitch_lock_deg, 10.0, 90.0, 1.0)),
+        (c"Invert Roll", switch!($vehicle.invert_roll)),
+        (c"Invert Pitch", switch!($vehicle.invert_pitch)),
+        (c"Touchpad Gate", touch_gate!($vehicle.touch_gate)),
+    ]};
+}
+
 pub(crate) static TABS: &[Tab] = &[
     (c"Aiming", c"Camera", &[
         (c"Gyro Aiming", switch!(enabled)),
@@ -124,17 +138,7 @@ pub(crate) static TABS: &[Tab] = &[
         (c"Record Steering Inputs", Value::RecordSteering),
         (c"Save Steering Capture", Value::SaveSteeringCapture),
     ]),
-    (c"Plane", c"Gyro Flight Controls", &[
-        (c"Gyro Flight", switch!(plane.enabled)),
-        (c"Roll Sensitivity", slider!(plane.roll_sensitivity, 0.2, 5.0, 0.1)),
-        (c"Pitch Sensitivity", slider!(plane.pitch_sensitivity, 0.2, 5.0, 0.1)),
-        (c"Flight Deadzone (degrees)", slider!(plane.deadzone_deg, 0.0, 15.0, 0.5)),
-        (c"Full Roll Input (degrees)", slider!(plane.roll_lock_deg, 10.0, 90.0, 1.0)),
-        (c"Full Pitch Input (degrees)", slider!(plane.pitch_lock_deg, 10.0, 90.0, 1.0)),
-        (c"Invert Roll", switch!(plane.invert_roll)),
-        (c"Invert Pitch", switch!(plane.invert_pitch)),
-        (c"Touchpad Gate", touch_gate!(plane.touch_gate)),
-    ]),
+    (c"Plane", c"Gyro Flight Controls", flight_rows!(plane, c"Gyro Flight")),
     (c"Other", c"Tools", &[
         (c"Hold L1 + R1 / LB + RB to Pause Gyro", switch!(shoulder_clutch)),
         (c"Button Remapping", Value::OpenRemapping),
@@ -147,10 +151,11 @@ pub(crate) static TABS: &[Tab] = &[
     ]),
     (c"Motorcycle", c"Motorcycle Steering", lateral_rows!(motorcycle)),
     (c"Boat", c"Boat Steering", lateral_rows!(boat)),
+    (c"Heli", c"Helicopter Flight Controls", flight_rows!(helicopter, c"Gyro Helicopter")),
 ];
 
 pub(crate) fn requires_vise(tab: &CStr, label: &str) -> bool {
-    [c"Plane", c"Motorcycle", c"Boat"].contains(&tab) || label == "High-Speed Center Softening (%)"
+    [c"Plane", c"Motorcycle", c"Boat", c"Heli"].contains(&tab) || label == "High-Speed Center Softening (%)"
 }
 
 pub(crate) fn row_help(label: &CStr) -> &'static CStr {
@@ -171,9 +176,10 @@ pub(crate) fn row_help(label: &CStr) -> &'static CStr {
         b"Record Steering Inputs" => c"Keep up to the last 10 minutes of controller motion and steering data while driving a car. Turn this off to pause and keep the data in memory.",
         b"Save Steering Capture" => c"Stop recording and export the buffer as CSV in mods/GyroAim-captures. Use this after a steering issue and before closing the game.",
         b"Gyro Flight" => c"Tilt the controller to roll and pitch from the pilot seat of a fixed-wing plane. Your grip on entry sets the neutral position.",
-        b"Roll Sensitivity" => c"Higher values make the wings bank more for the same sideways tilt.",
+        b"Gyro Helicopter" => c"Tilt the controller to roll and pitch from the helicopter pilot seat. Your grip on entry sets the neutral position. The stick stays available.",
+        b"Roll Sensitivity" => c"Higher values bank the aircraft more for the same sideways tilt.",
         b"Pitch Sensitivity" => c"Higher values move the nose more when you raise or lower the trigger edge.",
-        b"Flight Deadzone (degrees)" => c"Ignore small movements around the neutral grip on both flight axes. Increase it if the plane responds to hand tremor.",
+        b"Flight Deadzone (degrees)" => c"Ignore small movements around the neutral grip on both flight axes. Increase it if the aircraft responds to hand tremor.",
         b"Full Roll Input (degrees)" => c"Sideways tilt needed to reach full roll at sensitivity 1.0.",
         b"Full Pitch Input (degrees)" => c"Forward or backward tilt needed to reach full pitch at sensitivity 1.0.",
         b"Invert Roll" => c"Reverse the gyro direction for banking.",
