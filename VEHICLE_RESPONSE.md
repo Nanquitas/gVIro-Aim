@@ -23,6 +23,8 @@ The catalog contains 329 entries. Of the 284 models eligible for direct control,
 | Helicopters | 12 | 12 | 88 | 12 | Roll 0, 20, 45, 75, 125, 180 · Pitch 0, 45, 75 |
 <!-- fleet:end -->
 
+To refresh these measurements after a game update, follow `tools/vehicle-benchmark/README.md` in the source tree. The benchmark runs in an isolated Native instance. Only maintainers need Python and the measurement tools.
+
 ## How a correction is selected
 
 The plugin looks up the model when you take the controls. Cars can also use wheelbase and mass. During play the plugin reads speed, using horizontal speed for helicopters when available. It filters jitter with a 160 ms time constant. Changing vehicle, resuming after a pause or encountering a gap longer than 250 ms resets that filter. A speed change of at least 35 km/h bypasses it.
