@@ -142,17 +142,19 @@ pub(crate) fn car_axis(manual: f32, gyro: f32, softening: f32) -> f32 {
     (manual + remaining_gyro * gyro).clamp(-1.0, 1.0)
 }
 
-fn flight_axis(manual: f32, gyro: f32) -> f32 {
-    if gyro == 0.0 || !gyro.is_finite() || manual.abs() >= STICK_OVERRIDE_THRESHOLD { manual } else { gyro }
+/// The gyro value for one flight axis, unless the gyro is neutral or the raw stick has taken over.
+fn flight_axis(raw_stick: f32, gyro: f32) -> Option<f32> {
+    (gyro != 0.0 && gyro.is_finite() && raw_stick.abs() < STICK_OVERRIDE_THRESHOLD).then_some(gyro)
 }
 
 #[test]
 fn flight_input_leaves_neutral_or_manually_moved_axes_to_the_stick() {
-    assert_eq!(flight_axis(0.04, 0.0), 0.04);
-    assert_eq!(flight_axis(-0.02, 0.65), 0.65);
-    assert_eq!(flight_axis(0.02, -0.65), -0.65);
-    assert_eq!(flight_axis(0.5, -0.65), 0.5);
-    assert_eq!(flight_axis(-0.5, 0.65), -0.5);
+    assert_eq!(flight_axis(0.04, 0.0), None);
+    assert_eq!(flight_axis(0.0, f32::NAN), None);
+    assert_eq!(flight_axis(-0.02, 0.65), Some(0.65));
+    assert_eq!(flight_axis(0.02, -0.05), Some(-0.05));
+    assert_eq!(flight_axis(0.5, -0.65), None);
+    assert_eq!(flight_axis(-0.5, 0.65), None);
 }
 
 #[test]
@@ -230,8 +232,8 @@ fn city_lock_needs_less_controller_rotation_without_amplifying_small_inputs() {
 unsafe extern "system" fn normalize_stick_detour(
     output_x: *mut f32,
     output_y: *mut f32,
-    mut x: f32,
-    mut y: f32,
+    x: f32,
+    y: f32,
     deadzone_x: f32,
     deadzone_y: f32,
     caller: usize,
@@ -247,17 +249,23 @@ unsafe extern "system" fn normalize_stick_detour(
         // SAFETY: the left-stick caller's output is a field in a live engine pad.
         && unsafe { output_x.cast::<u8>().sub(LEFT_STICK_X_OFFSET - PAD_SLOT_OFFSET).cast::<u32>().read_unaligned() } == 0
         && game::camera_active();
-    if vehicle_stick && steering::is_active(steering::VehicleMode::Plane) {
-        let [roll, pitch] = steering::current_plane();
-        if !PLANE_STICK_SEEN.swap(true, Ordering::Relaxed) {
-            tracing::info!("GyroAim Native flight stick active in the pilot seat");
-        }
-        // Stick X is positive to the right, and Y is positive toward the player.
-        x = flight_axis(x, roll);
-        y = flight_axis(y, pitch);
-    }
     // SAFETY: forward the same output fields and calibration to the engine.
     unsafe { original(output_x, output_y, x, y, deadzone_x, deadzone_y) };
+    if vehicle_stick && !output_y.is_null() && steering::is_active(steering::VehicleMode::Plane) {
+        // Written after the normalizer: its radial deadzone would swallow small
+        // tilts. It only scales the stick, so the signs are the same on both sides:
+        // X is positive to the right, and Y is positive toward the player.
+        let [roll, pitch] = steering::current_plane();
+        for (output, raw, gyro) in [(output_x, x, roll), (output_y, y, pitch)] {
+            if let Some(value) = flight_axis(raw, gyro) {
+                // SAFETY: the original call above wrote both of these output fields.
+                unsafe { output.write_unaligned(value) };
+                if !PLANE_STICK_SEEN.swap(true, Ordering::Relaxed) {
+                    tracing::info!(roll, pitch, deadzone = deadzone_x, "GyroAim gyro flight is moving the stick in the pilot seat");
+                }
+            }
+        }
+    }
     if vehicle_stick && steering::is_active(steering::VehicleMode::Car) {
         if !CAR_STICK_SEEN.swap(true, Ordering::Relaxed) {
             tracing::info!("GyroAim Native driving stick active in the driver seat");
