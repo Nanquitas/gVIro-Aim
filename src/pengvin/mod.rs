@@ -94,7 +94,7 @@ fn register_actions(host: &Host, settings: &config::Settings) {
     } else {
         abi::PadChord::UNBOUND
     };
-    let mut ok = actions
+    let menu_registered = actions
         .register(&abi::ActionDesc {
             id: abi::Utf8::new("toggle_overlay"),
             label: abi::Utf8::new("Toggle GyroAim Menu"),
@@ -105,25 +105,23 @@ fn register_actions(host: &Host, settings: &config::Settings) {
             ..abi::ActionDesc::default()
         })
         .is_some();
-    ok &= actions
+    let _ = actions
         .register(&abi::ActionDesc {
             id: abi::Utf8::new("toggle_enabled"),
             label: abi::Utf8::new("Toggle GyroAim On/Off"),
             description: abi::Utf8::new("Quickly enable or disable gyro aiming."),
             callback: Some(on_toggle_enabled),
             ..abi::ActionDesc::default()
-        })
-        .is_some();
-    ok &= actions
+        });
+    let _ = actions
         .register(&abi::ActionDesc {
             id: abi::Utf8::new("recenter_steering"),
             label: abi::Utf8::new("Recenter Tilt Steering"),
             description: abi::Utf8::new("Set the current controller angle as straight ahead for tilt steering."),
             callback: Some(on_recenter_steering),
             ..abi::ActionDesc::default()
-        })
-        .is_some();
-    HOST_ACTIONS.store(ok, Ordering::Release);
+        });
+    HOST_ACTIONS.store(menu_registered, Ordering::Release);
 }
 
 fn handle_actions() {

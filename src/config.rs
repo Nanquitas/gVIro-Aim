@@ -182,8 +182,7 @@ impl TouchGate {
         match raw.trim().to_ascii_lowercase().as_str() {
             "while_touched" => Self::WhileTouched,
             "pause_while_touched" => Self::PauseWhileTouched,
-            value if parse_bool(value) == Some(true) => Self::WhileTouched,
-            _ => Self::Off,
+            value => parse_bool(value).unwrap_or_default().into(),
         }
     }
 
@@ -992,6 +991,23 @@ fn steering_mode_round_trips_independently_of_the_tuning_profile() {
 }
 
 #[test]
+fn default_steering_profile_and_tuning_can_override_saved_values() {
+    let existing = "steering_profile = comfort\nsteering_sensitivity = 1.8\n";
+    let env = |key: &str| match key {
+        "LARP_DS_GYRO_STEERING_PROFILE" => Some("custom".into()),
+        "LARP_DS_GYRO_STEERING_SENS" => Some("1.0".into()),
+        _ => None,
+    };
+    let settings = Settings::parse_with_env(existing, env);
+    assert_eq!(settings.steering_profile, SteeringProfile::Custom);
+    assert_eq!(settings.steering_tuning().sensitivity, 1.0);
+    let saved = settings.render_ini(existing, env);
+    let restored = Settings::parse_with_env(&saved, |_| None);
+    assert_eq!(restored.steering_profile, SteeringProfile::Comfort);
+    assert_eq!(restored.steering_profiles[SteeringProfile::Custom as usize].sensitivity, 1.8);
+}
+
+#[test]
 fn vehicle_recenter_gestures_keep_separate_choices_when_saved() {
     let existing = "steering_touch_gate = pause_while_touched\n";
     let mut settings = Settings::parse_with_env(existing, |_| None);
@@ -1334,8 +1350,8 @@ impl Settings {
         let shoulder_clutch = get_bool("shoulder_clutch", "LARP_DS_GYRO_SHOULDER_CLUTCH", false);
         let steering = get_bool("steering", "LARP_DS_GYRO_STEERING", false);
         let steering_mode = map.get("steering_mode").map_or_else(SteeringMode::default, |value| SteeringMode::parse(value));
-        let steering_profile = map.get("steering_profile").and_then(|value| {
-            SteeringProfile::ALL.into_iter().find(|profile| value.eq_ignore_ascii_case(profile.key()))
+        let steering_profile = get("steering_profile", "LARP_DS_GYRO_STEERING_PROFILE").and_then(|value| {
+            SteeringProfile::ALL.into_iter().find(|profile| value.trim().eq_ignore_ascii_case(profile.key()))
         }).unwrap_or_default();
         let steering_profiles = SteeringProfile::ALL.map(|profile| {
             let defaults = profile.tuning().values();
@@ -1484,6 +1500,11 @@ mod host_config {
         Utf8::new("Player Space"),
         Utf8::new("World Space"),
         Utf8::new("Local Pad"),
+    ];
+    const TOUCH_GATE_OPTIONS: [Utf8; 3] = [
+        Utf8::new(TouchGate::Off.label()),
+        Utf8::new(TouchGate::WhileTouched.label()),
+        Utf8::new(TouchGate::PauseWhileTouched.label()),
     ];
 
     #[derive(Clone, Copy, Default)]
@@ -1673,8 +1694,8 @@ mod host_config {
     unsafe extern "C" fn on_auto_calibrate(_: usize, _: ConfigId, v: bool) {
         guard(|| mutate_and_persist(|s| s.auto_calibrate = v));
     }
-    unsafe extern "C" fn on_touch_gate(_: usize, _: ConfigId, v: bool) {
-        guard(|| mutate_and_persist(|s| s.touch_gate = v.into()));
+    unsafe extern "C" fn on_touch_gate(_: usize, _: ConfigId, index: u32) {
+        guard(|| mutate_and_persist(|s| s.touch_gate = TouchGate::Off.cycle(index as i32)));
     }
     unsafe extern "C" fn on_steering(_: usize, _: ConfigId, v: bool) {
         guard(|| mutate_and_persist(|s| s.steering = v));
@@ -1727,6 +1748,15 @@ mod host_config {
             return super::current();
         };
         let d = Settings::default();
+        // Registration is the only way to get a setting ID in ConfigApi v1.
+        // A saved choice wins over its registration default, including Off.
+        let legacy_gate = first_start && cfg.register_bool(
+            "touch_gate",
+            "Aiming Touchpad Gate (Legacy Import)",
+            "Imported on first start. Change Aiming Touchpad Gate to control gyro aiming.",
+            false, None, 0,
+        ).is_some_and(|id| cfg.get_bool(id));
+        let initial_gate = TouchGate::from(legacy_gate);
         let tuning = d.steering_tuning();
         let ids = ConfigIds {
             enabled: cfg.register_bool(
@@ -1898,11 +1928,12 @@ mod host_config {
                 Some(on_auto_calibrate),
                 0,
             ),
-            touch_gate: cfg.register_bool(
-                "touch_gate",
-                "Touchpad Ratcheting",
-                "Only aim while a finger touches the DualSense or DualShock 4 touchpad.",
-                d.touch_gate == TouchGate::WhileTouched,
+            touch_gate: cfg.register_choice(
+                "touch_gate_mode",
+                "Aiming Touchpad Gate",
+                "Choose how contact with the DualSense or DualShock 4 touchpad gates gyro aiming.",
+                &TOUCH_GATE_OPTIONS,
+                initial_gate as u32,
                 Some(on_touch_gate),
                 0,
             ),
@@ -1968,8 +1999,14 @@ mod host_config {
         // `GyroAim.ini` that was just created (settings kept from the community port).
         // Later every change is saved to the INI too, so the INI is never older, and it
         // may have been edited by hand since: then it seeds the host config.
-        if first_start && host_has_saved_settings(cfg, ids, d) {
-            let s = read_host(cfg, ids, d);
+        let saved_steering = first_start && host_has_saved_steering(cfg, ids, d);
+        if first_start && (saved_steering || host_has_saved_aiming(cfg, ids, d) || (ids.touch_gate.is_none() && legacy_gate)) {
+            // The host stores steering sliders without a profile. Preserve their original linear response.
+            let mut initial = Settings { touch_gate: initial_gate, ..d };
+            if saved_steering {
+                initial.steering_profile = super::SteeringProfile::Custom;
+            }
+            let s = read_host(cfg, ids, initial);
             let mut ini = super::INI.lock().unwrap_or_else(|e| e.into_inner());
             if let Some(file) = ini.as_mut()
                 && let Ok((text, _)) = file.read()
@@ -1987,8 +2024,7 @@ mod host_config {
         super::reload_from_disk().unwrap_or_else(super::current)
     }
 
-    fn host_has_saved_settings(cfg: Config, ids: ConfigIds, d: Settings) -> bool {
-        let tuning = d.steering_tuning();
+    fn host_has_saved_aiming(cfg: Config, ids: ConfigIds, d: Settings) -> bool {
         ids.enabled.is_some_and(|id| cfg.get_bool(id) != d.enabled)
             || ids.sensitivity_x.is_some_and(|id| cfg.get_int(id) != i64::from(d.sens_x_pct()))
             || ids.sensitivity_y.is_some_and(|id| cfg.get_int(id) != i64::from(d.sens_y_pct()))
@@ -2010,8 +2046,12 @@ mod host_config {
             || ids.accel_min_dps.is_some_and(|id| cfg.get_float(id) != f64::from(d.accel_min_dps))
             || ids.accel_max_dps.is_some_and(|id| cfg.get_float(id) != f64::from(d.accel_max_dps))
             || ids.auto_calibrate.is_some_and(|id| cfg.get_bool(id) != d.auto_calibrate)
-            || ids.touch_gate.is_some_and(|id| cfg.get_bool(id) != (d.touch_gate == TouchGate::WhileTouched))
-            || ids.steering.is_some_and(|id| cfg.get_bool(id) != d.steering)
+            || ids.touch_gate.is_some_and(|id| cfg.get_choice(id) != d.touch_gate as u32)
+    }
+
+    fn host_has_saved_steering(cfg: Config, ids: ConfigIds, d: Settings) -> bool {
+        let tuning = d.steering_tuning();
+        ids.steering.is_some_and(|id| cfg.get_bool(id) != d.steering)
             || ids
                 .steering_sensitivity
                 .is_some_and(|id| cfg.get_float(id) != f64::from(tuning.sensitivity))
@@ -2071,7 +2111,7 @@ mod host_config {
             s.auto_calibrate = cfg.get_bool(id);
         }
         if let Some(id) = ids.touch_gate {
-            s.touch_gate = cfg.get_bool(id).into();
+            s.touch_gate = TouchGate::Off.cycle(cfg.get_choice(id) as i32);
         }
         if let Some(id) = ids.steering {
             s.steering = cfg.get_bool(id);
@@ -2085,6 +2125,8 @@ mod host_config {
         s
     }
 
+    /// Pushes every registered setting to the host (used when seeding a new
+    /// PengVIn config from `GyroAim.ini` and on Reset to Defaults).
     pub fn sync_to_host(s: Settings) {
         let Some((cfg, ids)) = binding() else {
             return;
@@ -2141,7 +2183,7 @@ mod host_config {
             cfg.set_bool(id, s.auto_calibrate);
         }
         if let Some(id) = ids.touch_gate {
-            cfg.set_bool(id, s.touch_gate == TouchGate::WhileTouched);
+            cfg.set_choice(id, s.touch_gate as u32);
         }
         if let Some(id) = ids.steering {
             cfg.set_bool(id, s.steering);
@@ -2166,8 +2208,6 @@ mod host_config {
         };
         let new_tuning = new.steering_tuning();
         let old_tuning = old.steering_tuning();
-        let new_touch_gate = new.touch_gate == TouchGate::WhileTouched;
-        let old_touch_gate = old.touch_gate == TouchGate::WhileTouched;
         macro_rules! changed {
             ($($id:ident => ($cmp:expr, $set:ident, $val:expr)),* $(,)?) => {$(
                 if $cmp
@@ -2195,7 +2235,7 @@ mod host_config {
             accel_min_dps => (new.accel_min_dps != old.accel_min_dps, set_float, f64::from(new.accel_min_dps)),
             accel_max_dps => (new.accel_max_dps != old.accel_max_dps, set_float, f64::from(new.accel_max_dps)),
             auto_calibrate => (new.auto_calibrate != old.auto_calibrate, set_bool, new.auto_calibrate),
-            touch_gate => (new_touch_gate != old_touch_gate, set_bool, new_touch_gate),
+            touch_gate => (new.touch_gate != old.touch_gate, set_choice, new.touch_gate as u32),
             steering => (new.steering != old.steering, set_bool, new.steering),
             steering_sensitivity => (new_tuning.sensitivity != old_tuning.sensitivity, set_float, f64::from(new_tuning.sensitivity)),
             steering_deadzone_deg => (new_tuning.deadzone_deg != old_tuning.deadzone_deg, set_float, f64::from(new_tuning.deadzone_deg)),

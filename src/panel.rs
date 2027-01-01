@@ -152,6 +152,10 @@ fn text(value: &'static std::ffi::CStr) -> &'static str {
 }
 
 fn unavailable(tab: usize, section: &std::ffi::CStr, label: &'static str, entry: Value) -> Option<&'static str> {
+    #[cfg(pengvin)]
+    if matches!(label, "Keyboard Menu Shortcut" | "Controller Menu Shortcut") && crate::pengvin::actions_registered() {
+        return Some("Via PengVIn Hotkeys");
+    }
     if matches!(entry, Value::OpenRemapping) && cfg!(pengvin) {
         return Some("Windows only");
     }

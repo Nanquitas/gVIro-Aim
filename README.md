@@ -39,7 +39,7 @@ Verified against source for build `1.0.2.1` (`b99f876b...`, PE timestamp `1_794_
 | **VODKA Continued + VISE** | Tested only with the Native renderer (1.1.6 beta 1, VISE 1.2.2) | Install `GyroAim.asi` in VISE's `plugins\` folder. Car steering was tested with a USB DualSense without XInput. Flight tests used scripted inputs in Native. Hands-on flight with a physical controller still needs validation. |
 | **Larp More Better** (`v0.6.3`) | Supported | Drop into `<larp-root>\mods`, `<exe-dir>\mods`, or `%LOCALAPPDATA%\larp\mods`. Loads after the title image is ready and chains cleanly with `mousehook`. |
 | **Tequila** (`main`) | Supported | Drop into `mods\` beside the exe (or `LARP_MODS_DIR`). Chains cleanly with `mouselook`. |
-| **PengVIn** (native Linux) | New, not yet tried in game | Uses its own package, `GyroAim-PengVIn-<version>-linux-x86_64.zip`, not `GyroAim.dll`. Same settings, overlay and remapping. See [pengvin/README.md](pengvin/README.md). |
+| **PengVIn** (native Linux) | New, not yet tried in game | Uses its own package, `GyroAim-PengVIn-<version>-linux-x86_64.zip`, not `GyroAim.dll`. The overlay provides additional settings and a rule editor. See [pengvin/README.md](pengvin/README.md). |
 
 On Windows, tilt steering and flight require a DualSense, DualSense Edge or DualShock 4 sending motion reports over HID. SDL3 alone supports camera gyro and button mappings. If the steering sensor disconnects or stops reporting, the camera follows the normal vehicle aiming settings once the last valid steering sample expires.
 
@@ -235,7 +235,7 @@ Environment variables `LARP_DS_GYRO_*` override values from `GyroAim.ini` when s
 | `steering_lock_deg` | `LARP_DS_GYRO_STEERING_LOCK` | `45.0` | Tilt angle in degrees for full steering lock (`10.0`–`90.0`) |
 | `steering_invert` | `LARP_DS_GYRO_STEERING_INVERT` | `false` | Reverse left and right for car steering |
 | `steering_expo` | `LARP_DS_GYRO_STEERING_EXPO` | `0.0` | Blend from a linear response to a softer center (`0.0`–`1.0`) |
-| `steering_profile` | — | `balanced` | Select `custom`, `responsive`, `balanced`, or `comfort`. Existing steering sliders belong to Custom. |
+| `steering_profile` | `LARP_DS_GYRO_STEERING_PROFILE` | `balanced` | Select `custom`, `responsive`, `balanced`, or `comfort`. Existing steering sliders belong to Custom. |
 | `steering_touch_gate` | `LARP_DS_GYRO_STEERING_TOUCH` | `false` | Car steering touchpad gate |
 | `steering_smoothing_ms` | `LARP_DS_GYRO_STEERING_SMOOTHING` | `20.0` | Profile smoothing (`0.0`–`100.0` ms). At zero, low-speed assistance and Automatic Vehicle Response can still smooth steering. |
 | `steering_speed_softening` | `LARP_DS_GYRO_STEERING_SPEED_SOFTENING` | `0.0` | Additional center softening at high speed on Native (`0.0`–`0.8`, shown as 0–80% in the menu) |

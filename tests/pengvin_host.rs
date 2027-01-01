@@ -11,7 +11,7 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering::SeqCst};
 use std::time::{Duration, Instant};
 
-use GyroAim::config::{self, ActivationMode, Settings};
+use GyroAim::config::{self, ActivationMode, Settings, SteeringProfile, TouchGate};
 use GyroAim::gyro::{self, ImuCalibration, SampleContext, Tracker};
 use GyroAim::pengvin::abi::{self, Callbacks, HookFn, Pad, Surface, Utf8, at};
 #[cfg(feature = "pengvin-update-check")]
@@ -613,6 +613,15 @@ fn the_mod_works_from_loading_to_shutdown() {
     assert_eq!(config_val("sensitivity_x"), Some(ConfigVal::Int(100)));
     assert_eq!(config_val("sniper_sensitivity_x"), Some(ConfigVal::Int(100)));
     assert_eq!(config_val("invert_x"), Some(ConfigVal::Bool(false)));
+    assert_eq!(config_val("touch_gate_mode"), Some(ConfigVal::Choice(0)));
+    set_user_config("touch_gate_mode", ConfigVal::Choice(2));
+    assert_eq!(config::current().touch_gate, TouchGate::PauseWhileTouched);
+    assert!(std::fs::read_to_string(dir.join("GyroAim.ini")).unwrap().contains("touch_gate = pause_while_touched"));
+    let before = config::current();
+    config::update_and_save(before, Settings { touch_gate: TouchGate::WhileTouched, ..before });
+    assert_eq!(config_val("touch_gate_mode"), Some(ConfigVal::Choice(1)));
+    set_user_config("touch_gate_mode", ConfigVal::Choice(0));
+    assert_eq!(config::current().touch_gate, TouchGate::Off);
     let actions = ACTIONS.lock().unwrap();
     assert_eq!(
         actions[actions.len() - 3..].iter().map(|(id, key, pad, _)| (id.clone(), *key, *pad)).collect::<Vec<_>>(),
@@ -777,10 +786,11 @@ fn the_mod_works_from_loading_to_shutdown() {
         shows(second_type);
         shows(diagnostics);
     }
-    for heading in ["Calibration", "Legacy Remapping Rules"] {
-        assert!(press(&callbacks, 0x09));
-        shows(heading);
-    }
+    assert!(press(&callbacks, 0x09));
+    shows("Calibration");
+    shows("Via PengVIn Hotkeys");
+    assert!(press(&callbacks, 0x09));
+    shows("Legacy Remapping Rules");
     assert!(press(&callbacks, 0x28));
     assert!(press(&callbacks, 0x0D));
     std::thread::sleep(Duration::from_millis(25));
@@ -899,7 +909,9 @@ fn migrates_saved_pengvin_settings_into_gyroaim_ini() {
         ConfigEntry { key: "invert_x".into(), val: ConfigVal::Bool(true), cb: 0 },
         ConfigEntry { key: "sniper_sensitivity_x".into(), val: ConfigVal::Int(45), cb: 0 },
         ConfigEntry { key: "activation".into(), val: ConfigVal::Choice(2), cb: 0 },
+        ConfigEntry { key: "touch_gate".into(), val: ConfigVal::Bool(true), cb: 0 },
         ConfigEntry { key: "steering".into(), val: ConfigVal::Bool(true), cb: 0 },
+        ConfigEntry { key: "steering_sensitivity".into(), val: ConfigVal::Float(1.75), cb: 0 },
     ]);
     let mut callbacks = no_callbacks();
     let table = Table::new(&dir_text);
@@ -917,10 +929,19 @@ fn migrates_saved_pengvin_settings_into_gyroaim_ini() {
     assert!((migrated.sniper_gain_x - 0.45).abs() < 1e-5);
     assert_eq!(migrated.activation, ActivationMode::L2OrWeapon);
     assert!(migrated.steering);
+    assert_eq!(migrated.steering_profile, SteeringProfile::Custom);
+    assert_eq!(migrated.steering_tuning().sensitivity, 1.75);
+    assert_eq!(migrated.steering_tuning().expo, 0.0);
+    assert_eq!(s.steering_tuning(), migrated.steering_tuning());
+    assert_eq!(s.touch_gate, TouchGate::WhileTouched);
+    assert_eq!(migrated.touch_gate, TouchGate::WhileTouched);
+    assert_eq!(config_val("touch_gate_mode"), Some(ConfigVal::Choice(1)));
+    assert_eq!(CONFIG.lock().unwrap().iter().find(|entry| entry.key == "touch_gate").unwrap().cb, 0);
     unsafe { callbacks.shutdown.unwrap()(0) };
 
     // Edits made to GyroAim.ini between two starts win over what PengVIn saved.
-    let edited = ini.replace("sensitivity_x = 175", "sensitivity_x = 210").replace("menu_key = F4", "menu_key = none");
+    let edited = ini.replace("sensitivity_x = 175", "sensitivity_x = 210")
+        .replace("menu_key = F4", "menu_key = none").replace("touch_gate = true", "touch_gate = pause_while_touched");
     assert!(edited.contains("\nsensitivity_x = 210") && edited.contains("menu_key = none"), "{edited}");
     std::fs::write(dir.join("GyroAim.ini"), &edited).unwrap();
     assert!(table.load(&mut callbacks));
@@ -928,11 +949,29 @@ fn migrates_saved_pengvin_settings_into_gyroaim_ini() {
     assert!((s.gain_x + 2.1).abs() < 1e-5, "{}", s.gain_x);
     assert!((s.sniper_gain_x - 0.45).abs() < 1e-5);
     assert_eq!(config_val("sensitivity_x"), Some(ConfigVal::Int(210)));
+    assert_eq!(s.touch_gate, TouchGate::PauseWhileTouched);
+    assert_eq!(config_val("touch_gate_mode"), Some(ConfigVal::Choice(2)));
     assert_eq!(std::fs::read_to_string(dir.join("GyroAim.ini")).unwrap(), edited, "the file is left as it was");
 
     // `menu_key = none` registers the menu action without a key.
     let key = ACTIONS.lock().unwrap().iter().rev().find(|(id, ..)| id == "toggle_overlay").unwrap().1;
     assert_eq!(key, abi::KeyChord::UNBOUND);
     unsafe { callbacks.shutdown.unwrap()(0) };
+
+    // An explicit choice wins on first start too, including a saved Off.
+    for (choice, expected) in [(0, TouchGate::Off), (2, TouchGate::PauseWhileTouched)] {
+        std::fs::remove_file(dir.join("GyroAim.ini")).unwrap();
+        CONFIG.lock().unwrap().clear();
+        CONFIG.lock().unwrap().extend([
+            ConfigEntry { key: "touch_gate".into(), val: ConfigVal::Bool(true), cb: 0 },
+            ConfigEntry { key: "touch_gate_mode".into(), val: ConfigVal::Choice(choice), cb: 0 },
+        ]);
+        assert!(table.load(&mut callbacks));
+        assert_eq!(config::current().touch_gate, expected);
+        assert_eq!(config::current().steering_profile, SteeringProfile::Balanced);
+        let text = std::fs::read_to_string(dir.join("GyroAim.ini")).unwrap();
+        assert_eq!(Settings::parse_with_env(&text, |_| None).touch_gate, expected);
+        unsafe { callbacks.shutdown.unwrap()(0) };
+    }
     std::fs::remove_dir_all(&dir).unwrap();
 }
