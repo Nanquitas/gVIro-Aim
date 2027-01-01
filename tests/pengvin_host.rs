@@ -751,8 +751,9 @@ fn the_mod_works_from_loading_to_shutdown() {
         });
     };
     let hold = |buttons: u32| *PAD.lock().unwrap() = Pad { buttons, ..Pad::default() };
-    assert!(press(&callbacks, 0x09)); // Aiming -> Other
-    assert!(press(&callbacks, 0x09)); // Other -> Remapping
+    for _tab in ["Steering", "Plane", "Other", "Remapping"] {
+        assert!(press(&callbacks, 0x09));
+    }
     shows("Legacy Remapping Rules");
     assert!(press(&callbacks, 0x28));
     assert!(press(&callbacks, 0x0D));

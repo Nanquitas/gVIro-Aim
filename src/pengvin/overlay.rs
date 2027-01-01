@@ -69,6 +69,7 @@ pub fn notify(text: String) {
 fn set_open(open: bool) {
     panel::close_pages();
     if open {
+        panel::show_first_tab();
         // The overlay shows an available update itself.
         *NOTICE.lock().unwrap_or_else(PoisonError::into_inner) = None;
         draw_up();
