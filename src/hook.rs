@@ -288,7 +288,7 @@ fn find_via_vicehook() -> Option<usize> {
 
 fn scan_memory_for_title() -> Option<usize> {
     let mut addr = 0x1_0000usize;
-    while addr < 0x0000_7fff_0000_0000 {
+    while addr < 0x0000_7fff_ffff_0000 {
         let mut info: MEMORY_BASIC_INFORMATION = unsafe { std::mem::zeroed() };
         let got = unsafe { VirtualQuery(addr as *const c_void, &mut info, size_of::<MEMORY_BASIC_INFORMATION>()) };
         if got == 0 {
