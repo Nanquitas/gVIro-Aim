@@ -14,8 +14,8 @@ use crate::settings_ui::{self, TABS, Value};
 
 /// Settings rows, and also how many rows of a longer page fit.
 pub const ITEM_COUNT: usize = 21;
-/// Start on Aiming, the first controls shown in the previous overlay.
-static TAB: AtomicUsize = AtomicUsize::new(2);
+/// The open tab; Aiming is the first one.
+static TAB: AtomicUsize = AtomicUsize::new(0);
 
 /// The selected settings row.
 static SELECTED: AtomicUsize = AtomicUsize::new(0);
@@ -131,6 +131,12 @@ pub fn choose_tab(index: usize) {
         TAB.store(index, Ordering::Release);
         SELECTED.store(0, Ordering::Release);
     }
+}
+
+/// Every time the overlay opens it starts on Aiming, whatever tab it was closed on.
+pub fn show_first_tab() {
+    TAB.store(0, Ordering::Release);
+    SELECTED.store(0, Ordering::Release);
 }
 
 pub fn cycle_tab(direction: i32) {
@@ -300,6 +306,17 @@ mod tests {
             }
         }
         assert!(TABS.iter().all(|(_, _, rows)| !rows.is_empty()));
+    }
+
+    #[test]
+    fn overlay_opens_on_aiming_whatever_tab_it_was_closed_on() {
+        assert_eq!(tab_label(active_tab()), "Aiming");
+        cycle_tab(1);
+        move_selection(1);
+        assert_ne!(tab_label(active_tab()), "Aiming");
+        show_first_tab();
+        assert_eq!(tab_label(active_tab()), "Aiming");
+        assert_eq!(SELECTED.load(Ordering::Acquire), 0);
     }
 
     #[test]

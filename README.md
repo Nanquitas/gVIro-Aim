@@ -33,7 +33,7 @@ Verified against source for build `1.0.2.1` (`b99f876b...`, PE timestamp `1_794_
 Settings and remap rules below describe the Windows builds. See the PengVIn README for its installation, supported controllers, and differences.
 
 - **Optional menu shortcuts:** disable `F4` or `RB + D-pad down` (`R1 + D-pad down`) if another mod or binding uses them.
-- **Standalone Windows build:** `GyroAim.dll` sends tilt steering via `XInputGetState`, which requires an XInput device or a wrapper such as DS4Windows or Steam Input. The overlay captures keyboard and XInput/SDL3 controller buttons. Native PlayStation HID buttons may still reach the game.
+- **Standalone Windows build:** `GyroAim.dll` sends tilt steering via `XInputGetState`, which requires an XInput device or a wrapper such as DS4Windows or Steam Input. The overlay captures keyboard and XInput/SDL3 controller buttons. While the overlay is open (and briefly after it closes), native PlayStation HID menu buttons are blocked from the game in the VISE build and in the standalone build when ViceHook is loaded; otherwise they may still reach the game.
 
 ## Features
 
@@ -223,3 +223,5 @@ The PengVIn version is built on Linux: see [pengvin/README.md](pengvin/README.md
 ## License
 
 GPL-3.0-or-later. Calibration and report layouts reference [libsdl-org/SDL](https://github.com/libsdl-org/SDL) (`SDL_hidapi_ps5.c`, `SDL_hidapi_ps4.c`). Player/World-Space gyro projection formulas reference [GamepadMotionHelpers](https://github.com/JibbSmart/GamepadMotionHelpers) (MIT). Touchpad-touch gating, two-finger tap recentering, and gravity-tilt steering reference [joisful/vodka-dualsense](https://github.com/joisful/vodka-dualsense) (GPL-3.0). Steam Controller and context-aware remapping by [Sandhu-Saabji](https://github.com/Sandhu-Saabji/gVIro-Aim). Extracted from the pure-Rust gyro aiming PR for [skuza-oss/vodka](https://github.com/skuza-oss/vodka).
+
+Menu control-action blocking list from [Kerosene](https://github.com/ACDevkit/Kerosene) (MIT).

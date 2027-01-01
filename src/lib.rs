@@ -30,6 +30,8 @@ pub mod hook;
 #[cfg(not(pengvin))]
 pub mod menu;
 #[cfg(not(pengvin))]
+mod menu_guard;
+#[cfg(not(pengvin))]
 pub mod sdl;
 #[cfg(all(not(pengvin), feature = "vise"))]
 mod steering_capture;

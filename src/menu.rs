@@ -308,6 +308,7 @@ fn set_open(open: bool) {
     }
     OPEN.store(open, Ordering::Release);
     if open {
+        panel::show_first_tab();
         // The menu shows any pending notice itself.
         with_ui(|ui| ui.notice = None);
         NOTICE.lock().unwrap_or_else(PoisonError::into_inner).take();

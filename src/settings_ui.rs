@@ -43,6 +43,24 @@ macro_rules! steering_slider {
 }
 
 pub(crate) static TABS: &[Tab] = &[
+    (c"Aiming", c"Camera", &[
+        (c"Gyro Aiming", switch!(enabled)),
+        (c"Horizontal Sensitivity", Value::Float(|s| s.gain_x.abs(), |s, v| s.gain_x = v.copysign(s.gain_x), 0.01, 3.0, 0.05)),
+        (c"Vertical Sensitivity", Value::Float(|s| s.gain_y.abs(), |s, v| s.gain_y = v.copysign(s.gain_y), 0.01, 3.0, 0.05)),
+        (c"Sniper Horizontal", slider!(sniper_gain_x, 0.01, 3.0, 0.05)),
+        (c"Sniper Vertical", slider!(sniper_gain_y, 0.01, 3.0, 0.05)),
+        (c"Invert Horizontal", Value::Bool(|s| s.gain_x.is_sign_negative(), |s, b| s.gain_x = s.gain_x.abs() * if b { -1.0 } else { 1.0 })),
+        (c"Invert Vertical", Value::Bool(|s| s.gain_y.is_sign_negative(), |s, b| s.gain_y = s.gain_y.abs() * if b { -1.0 } else { 1.0 })),
+        (c"Activation", Value::List(|s| s.activation as i32, |s, v| s.activation = ActivationMode::L2Hold.cycle(v), &[c"Hold L2", c"Weapon Held", c"L2 or Weapon", c"Always On"])),
+        (c"Camera Gyro in Vehicles", Value::List(|s| s.driving as i32, |s, v| s.driving = DrivingMode::R3Toggle.cycle(v), &[c"R3 Toggle", c"L2 Hold", c"Off"])),
+        (c"Gyro Space", Value::List(|s| s.space as i32, |s, v| s.space = GyroSpace::Player.cycle(v), &[c"Player Space", c"World Space", c"Local Pad"])),
+        (c"Smoothing (ms)", slider!(smoothing_ms, 0.0, 50.0, 2.0)),
+        (c"Stabilization (deg/s)", slider!(tightening_dps, 0.0, 20.0, 0.5)),
+        (c"Deadzone (deg/s)", slider!(deadzone_dps, 0.0, 5.0, 0.1)),
+        (c"Acceleration", slider!(accel_max, 1.0, 4.0, 0.1)),
+        (c"Auto Calibrate", switch!(auto_calibrate)),
+        (c"Touchpad Gate", touch_gate!(touch_gate)),
+    ]),
     (c"Steering", c"Car Steering", &[
         (c"Gyro Steering", switch!(steering)),
         (c"Steering Mode", Value::List(
@@ -81,24 +99,6 @@ pub(crate) static TABS: &[Tab] = &[
         (c"Invert Roll", switch!(plane.invert_roll)),
         (c"Invert Pitch", switch!(plane.invert_pitch)),
         (c"Touchpad Gate", touch_gate!(plane.touch_gate)),
-    ]),
-    (c"Aiming", c"Camera", &[
-        (c"Gyro Aiming", switch!(enabled)),
-        (c"Horizontal Sensitivity", Value::Float(|s| s.gain_x.abs(), |s, v| s.gain_x = v.copysign(s.gain_x), 0.01, 3.0, 0.05)),
-        (c"Vertical Sensitivity", Value::Float(|s| s.gain_y.abs(), |s, v| s.gain_y = v.copysign(s.gain_y), 0.01, 3.0, 0.05)),
-        (c"Sniper Horizontal", slider!(sniper_gain_x, 0.01, 3.0, 0.05)),
-        (c"Sniper Vertical", slider!(sniper_gain_y, 0.01, 3.0, 0.05)),
-        (c"Invert Horizontal", Value::Bool(|s| s.gain_x.is_sign_negative(), |s, b| s.gain_x = s.gain_x.abs() * if b { -1.0 } else { 1.0 })),
-        (c"Invert Vertical", Value::Bool(|s| s.gain_y.is_sign_negative(), |s, b| s.gain_y = s.gain_y.abs() * if b { -1.0 } else { 1.0 })),
-        (c"Activation", Value::List(|s| s.activation as i32, |s, v| s.activation = ActivationMode::L2Hold.cycle(v), &[c"Hold L2", c"Weapon Held", c"L2 or Weapon", c"Always On"])),
-        (c"Camera Gyro in Vehicles", Value::List(|s| s.driving as i32, |s, v| s.driving = DrivingMode::R3Toggle.cycle(v), &[c"R3 Toggle", c"L2 Hold", c"Off"])),
-        (c"Gyro Space", Value::List(|s| s.space as i32, |s, v| s.space = GyroSpace::Player.cycle(v), &[c"Player Space", c"World Space", c"Local Pad"])),
-        (c"Smoothing (ms)", slider!(smoothing_ms, 0.0, 50.0, 2.0)),
-        (c"Stabilization (deg/s)", slider!(tightening_dps, 0.0, 20.0, 0.5)),
-        (c"Deadzone (deg/s)", slider!(deadzone_dps, 0.0, 5.0, 0.1)),
-        (c"Acceleration", slider!(accel_max, 1.0, 4.0, 0.1)),
-        (c"Auto Calibrate", switch!(auto_calibrate)),
-        (c"Touchpad Gate", touch_gate!(touch_gate)),
     ]),
     (c"Other", c"Tools", &[
         (c"Hold L1 + R1 / LB + RB to Pause Gyro", switch!(shoulder_clutch)),
