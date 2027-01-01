@@ -29,6 +29,9 @@ const VEHICLE_STEERING_ANGLE: u64 = 0x44C7_D18B_3358_FD04;
 const IS_CAR: u64 = 0x5385_2E42_645E_00E9;
 const IS_PLANE: u64 = 0x5350_7852_9427_C5E3;
 const IS_MOTORCYCLE: u64 = 0xDEDA_3388_8CCE_42E0;
+const IS_BICYCLE: u64 = 0xD7CA_5AE9_D45F_5198;
+const IS_QUAD: u64 = 0xEAFC_EB0E_8164_EABF;
+const IS_WATERCRAFT: u64 = 0xB987_4E62_FB53_9C94;
 const IS_BOAT: u64 = 0xA48B_C4EA_8663_0383;
 const IS_HELICOPTER: u64 = 0x6241_EB3F_464A_92E9;
 const PHONE_ACTIVE: u64 = 0x7030_AF24_5D52_AA90;
@@ -36,7 +39,6 @@ const PHONE_ACTIVE: u64 = 0x7030_AF24_5D52_AA90;
 static HOST: AtomicPtr<Host> = AtomicPtr::new(ptr::null_mut());
 static DRIVING: AtomicU8 = AtomicU8::new(0);
 static FIRST_TICK: AtomicBool = AtomicBool::new(true);
-
 #[repr(C)]
 #[derive(Clone, Copy)]
 struct View {
@@ -170,7 +172,9 @@ pub extern "C" fn vise_plugin_shutdown(_host: *const Host) {
     HOST.store(ptr::null_mut(), Ordering::Release);
     pause::shutdown();
     DRIVING.store(0, Ordering::Release);
-    steering::update_context(false, false, true, Instant::now());
+    let now = Instant::now();
+    steering::update_context(false, false, true, now);
+    steering_capture::set_active_mode(None, now);
 }
 
 extern "C" fn script_tick(_user: *mut c_void, _seconds: f64) {
@@ -193,9 +197,10 @@ fn tick() {
     }
     let settings = config::current();
     let now = Instant::now();
-    if enabled_vehicle_types(&settings).next().is_none() {
+    if !vehicle_types(&settings).any(|(_, _, enabled)| enabled) {
         DRIVING.store(0, Ordering::Release);
         steering::update_context(false, false, false, now);
+        steering_capture::set_active_mode(None, now);
         return;
     }
     let ctx = gyro::game_ctx();
@@ -204,6 +209,7 @@ fn tick() {
     let querying_menu = host.is_menu_open.is_some_and(|query| unsafe { query(host.ctx, &mut menu_open) == OK });
     if !game::camera_active() || ctx.radio || menu::is_open() || !querying_menu || menu_open != 0 {
         steering::update_vehicle(driver_mode(), true, now);
+        steering_capture::set_active_mode(None, now);
         return;
     }
 
@@ -214,7 +220,7 @@ fn tick() {
     } else {
         None
     };
-    let mode = vehicle.map(|(_, mode)| mode);
+    let mode = vehicle.map(|(_, mode, _)| mode);
     let driving = mode.is_some();
     let state = mode.map_or(0, |mode| mode as u8);
     let previous = DRIVING.swap(state, Ordering::AcqRel);
@@ -222,42 +228,45 @@ fn tick() {
         tracing::info!(driving, ?mode, "GyroAim VISE driver seat changed");
     }
     let phone_open = driving && host.call(PHONE_ACTIVE, player, 1).is_some_and(|ret| ret[0] & 0xFF != 0);
-    let soften = match mode {
-        Some(VehicleMode::Motorcycle) => settings.motorcycle.tuning().speed_softening,
-        Some(VehicleMode::Boat) => settings.boat.tuning().speed_softening,
-        _ => settings.steering_tuning().speed_softening,
-    };
-    let capturing = steering_capture::recording();
-    let car = vehicle.filter(|(_, mode)| *mode == VehicleMode::Car).map(|(car, _)| car);
-    let speed = vehicle.filter(|(_, mode)| !phone_open && !mode.is_flight())
-        .and_then(|(vehicle, _)| host.call(ENTITY_SPEED, vehicle, 1))
+    let soften = mode.and_then(|mode| mode.lateral_settings(&settings))
+        .map_or_else(|| settings.steering_tuning().speed_softening, |controls| controls.tuning().speed_softening);
+    let capturing = mode.is_some_and(steering_capture::recording);
+    let speed = vehicle.filter(|(_, mode, _)| !phone_open && (!mode.is_flight() || capturing))
+        .and_then(|(vehicle, _, _)| host.call(ENTITY_SPEED, vehicle, 1))
         .map(|ret| f32::from_bits(ret[0] as u32))
         .filter(|value| value.is_finite() && *value >= 0.0);
-    steering_input::update_steering_speed(speed, soften);
+    steering_input::update_steering_speed(speed.filter(|_| !mode.is_some_and(VehicleMode::is_flight)), soften);
     steering::update_vehicle(mode, phone_open, now);
-    if capturing && !phone_open && let Some(car) = car {
-        let angle = host.call(VEHICLE_STEERING_ANGLE, car, 1)
+    steering_capture::set_active_mode(mode.filter(|_| !phone_open), now);
+    if capturing && !phone_open && let Some((vehicle, mode, model)) = vehicle {
+        let angle = (!mode.is_flight()).then(|| host.call(VEHICLE_STEERING_ANGLE, vehicle, 1)).flatten()
             .map(|ret| f32::from_bits(ret[0] as u32))
             .filter(|angle| angle.is_finite());
-        steering_capture::record(now, Event::Vehicle {
-            speed_mps: speed,
-            steering_deg: angle,
-            active: steering::is_active(VehicleMode::Car),
-        });
+        let sample = if mode.is_flight() {
+            steering::current_flight_sample(mode)
+        } else {
+            steering::current_lateral_sample(mode)
+        };
+        let gyro_active = sample.is_some_and(|sample| !sample.clutched);
+        steering_capture::record(mode, now, Event::Vehicle { model, gyro_active, speed_mps: speed, steering_deg: angle });
     }
 }
 
-fn enabled_vehicle_types(settings: &config::Settings) -> impl Iterator<Item = (VehicleMode, u64)> {
+fn vehicle_types(settings: &config::Settings) -> impl Iterator<Item = (VehicleMode, u64, bool)> {
     [
         (VehicleMode::Car, IS_CAR, settings.steering),
+        // Specific classes must win even when their gyro is disabled.
+        (VehicleMode::Quad, IS_QUAD, settings.quad().enabled),
+        (VehicleMode::Bicycle, IS_BICYCLE, settings.bicycle().enabled),
         (VehicleMode::Motorcycle, IS_MOTORCYCLE, settings.motorcycle.enabled),
         (VehicleMode::Plane, IS_PLANE, settings.plane.enabled),
         (VehicleMode::Helicopter, IS_HELICOPTER, settings.helicopter.enabled),
+        (VehicleMode::Watercraft, IS_WATERCRAFT, settings.watercraft().enabled),
         (VehicleMode::Boat, IS_BOAT, settings.boat.enabled),
-    ].into_iter().filter_map(|(mode, hash, enabled)| enabled.then_some((mode, hash)))
+    ].into_iter()
 }
 
-fn driver_vehicle(host: &Host, player: [u64; 2], settings: &config::Settings) -> Option<([u64; 2], VehicleMode)> {
+fn driver_vehicle(host: &Host, player: [u64; 2], settings: &config::Settings) -> Option<([u64; 2], VehicleMode, u64)> {
     if player == [0; 2] {
         return None;
     }
@@ -271,10 +280,10 @@ fn driver_vehicle(host: &Host, player: [u64; 2], settings: &config::Settings) ->
         return None;
     }
     let model = host.call(ENTITY_MODEL, vehicle, 1)?[0];
-    enabled_vehicle_types(settings).find_map(|(mode, hash)| {
+    let (mode, _, enabled) = vehicle_types(settings).find(|&(_, hash, _)| {
         host.call(hash, [model], 1).is_some_and(|ret| ret[0] & 0xFF != 0)
-            .then_some((vehicle, mode))
-    })
+    })?;
+    enabled.then_some((vehicle, mode, model))
 }
 
 impl Host {
@@ -316,8 +325,10 @@ mod tests {
                 }
                 PED_IN_SEAT if prefix(&[21, 22, u64::from(u32::MAX)]) => call.returns[..2].copy_from_slice(&state.driver),
                 ENTITY_MODEL if prefix(&[21, 22]) => call.returns[0] = 31,
-                IS_CAR | IS_PLANE | IS_MOTORCYCLE | IS_BOAT | IS_HELICOPTER if prefix(&[31]) => {
-                    call.returns[0] = u64::from(hash == state.model_kind);
+                IS_CAR | IS_PLANE | IS_MOTORCYCLE | IS_QUAD | IS_BICYCLE | IS_BOAT | IS_WATERCRAFT | IS_HELICOPTER if prefix(&[31]) => {
+                    call.returns[0] = u64::from(hash == state.model_kind
+                        || (hash == IS_MOTORCYCLE && state.model_kind == IS_BICYCLE)
+                        || (hash == IS_BOAT && state.model_kind == IS_WATERCRAFT));
                 }
                 _ => return UNAVAILABLE,
             }
@@ -335,31 +346,51 @@ mod tests {
             host.ctx = ptr::from_mut(state).cast();
             driver_vehicle(host, [11, 12], settings)
         };
-        let mut settings = config::Settings::default();
-        settings.steering = true;
-        assert_eq!(run(&mut host, &mut state, &settings), Some(([21, 22], VehicleMode::Car)));
+        let mut settings = config::Settings { steering: true, ..config::Settings::default() };
+        assert_eq!(run(&mut host, &mut state, &settings), Some(([21, 22], VehicleMode::Car, 31)));
         state.driver = [11, 13];
         assert_eq!(run(&mut host, &mut state, &settings), None);
         state.driver = [11, 12];
         state.model_kind = IS_PLANE;
         assert_eq!(run(&mut host, &mut state, &settings), None);
         settings.plane.enabled = true;
-        assert_eq!(run(&mut host, &mut state, &settings), Some(([21, 22], VehicleMode::Plane)));
+        assert_eq!(run(&mut host, &mut state, &settings), Some(([21, 22], VehicleMode::Plane, 31)));
         state.model_kind = IS_MOTORCYCLE;
         assert_eq!(run(&mut host, &mut state, &settings), None);
         settings.steering = false;
         settings.plane.enabled = false;
         settings.motorcycle.enabled = true;
-        assert_eq!(enabled_vehicle_types(&settings).collect::<Vec<_>>(), [(VehicleMode::Motorcycle, IS_MOTORCYCLE)]);
-        assert_eq!(run(&mut host, &mut state, &settings), Some(([21, 22], VehicleMode::Motorcycle)));
+        assert_eq!(run(&mut host, &mut state, &settings), Some(([21, 22], VehicleMode::Motorcycle, 31)));
+        state.model_kind = IS_QUAD;
+        assert_eq!(run(&mut host, &mut state, &settings), None);
+        let inherited = config::Settings { quad: None, ..settings };
+        assert_eq!(run(&mut host, &mut state, &inherited), Some(([21, 22], VehicleMode::Quad, 31)));
+        settings.quad_mut().enabled = true;
+        assert_eq!(run(&mut host, &mut state, &settings), Some(([21, 22], VehicleMode::Quad, 31)));
+        state.model_kind = IS_BICYCLE;
+        assert_eq!(run(&mut host, &mut state, &settings), None);
+        let inherited = config::Settings { bicycle: None, ..settings };
+        assert_eq!(run(&mut host, &mut state, &inherited), Some(([21, 22], VehicleMode::Bicycle, 31)));
+        settings.bicycle_mut().enabled = true;
+        assert_eq!(run(&mut host, &mut state, &settings), Some(([21, 22], VehicleMode::Bicycle, 31)));
+        settings.bicycle_mut().enabled = false;
+        assert_eq!(run(&mut host, &mut state, &settings), None);
         state.model_kind = IS_BOAT;
         assert_eq!(run(&mut host, &mut state, &settings), None);
         settings.boat.enabled = true;
-        assert_eq!(run(&mut host, &mut state, &settings), Some(([21, 22], VehicleMode::Boat)));
+        assert_eq!(run(&mut host, &mut state, &settings), Some(([21, 22], VehicleMode::Boat, 31)));
+        state.model_kind = IS_WATERCRAFT;
+        assert_eq!(run(&mut host, &mut state, &settings), None);
+        let inherited = config::Settings { watercraft: None, ..settings };
+        assert_eq!(run(&mut host, &mut state, &inherited), Some(([21, 22], VehicleMode::Watercraft, 31)));
+        settings.watercraft_mut().enabled = true;
+        assert_eq!(run(&mut host, &mut state, &settings), Some(([21, 22], VehicleMode::Watercraft, 31)));
+        settings.watercraft_mut().enabled = false;
+        assert_eq!(run(&mut host, &mut state, &settings), None);
         state.model_kind = IS_HELICOPTER;
         assert_eq!(run(&mut host, &mut state, &settings), None);
         settings.helicopter.enabled = true;
-        assert_eq!(run(&mut host, &mut state, &settings), Some(([21, 22], VehicleMode::Helicopter)));
+        assert_eq!(run(&mut host, &mut state, &settings), Some(([21, 22], VehicleMode::Helicopter, 31)));
         state.has_car = false;
         assert_eq!(run(&mut host, &mut state, &settings), None);
     }

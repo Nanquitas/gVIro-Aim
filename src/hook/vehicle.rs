@@ -256,7 +256,8 @@ unsafe extern "system" fn normalize_stick_detour(
         // Written after the normalizer: its radial deadzone would swallow small
         // tilts. It only scales the stick, so the signs are the same on both sides:
         // X is positive to the right, and Y is positive toward the player.
-        let [roll, pitch] = steering::current_flight(mode);
+        let sample = steering::current_flight_sample(mode);
+        let [roll, pitch] = sample.map_or([0.0; 2], |sample| sample.plane);
         for (output, raw, gyro) in [(output_x, x, roll), (output_y, y, pitch)] {
             if let Some(value) = flight_axis(raw, gyro) {
                 // SAFETY: the original call above wrote both of these output fields.
@@ -265,6 +266,11 @@ unsafe extern "system" fn normalize_stick_detour(
                     tracing::info!(roll, pitch, deadzone = deadzone_x, "GyroAim gyro flight is moving the stick in the pilot seat");
                 }
             }
+        }
+        if steering_capture::recording(mode) {
+            // SAFETY: the verified left-stick caller initialized both outputs.
+            let output = unsafe { [output_x.read_unaligned(), output_y.read_unaligned()] };
+            steering_capture::record(mode, Instant::now(), Event::FlightAxes { raw: [x, y], gyro: sample, output });
         }
     }
     if let Some(mode) = mode.filter(|mode| !mode.is_flight()) {
@@ -295,8 +301,8 @@ unsafe extern "system" fn normalize_stick_detour(
         } else {
             manual
         };
-        if mode == steering::VehicleMode::Car && steering_capture::recording() {
-            steering_capture::record(now, Event::Axis {
+        if steering_capture::recording(mode) {
+            steering_capture::record(mode, now, Event::Axis {
                 raw_stick_x: x,
                 manual,
                 gyro: sample,

@@ -261,8 +261,10 @@ fn read_loop(
                 #[cfg(feature = "vise")]
                 {
                     report_number += 1;
-                    if steering_capture::recording() && steering::is_active(steering::VehicleMode::Car) {
-                        steering_capture::record(now, Event::Sensor(Sensor {
+                    if let Some(mode) = steering::active_mode().filter(|mode| steering_capture::recording(*mode))
+                        && let Some((observation, flight)) = tilt.capture_observation(mode)
+                    {
+                        steering_capture::record(mode, now, Event::Sensor(Sensor {
                             pad: id,
                             report: report_number,
                             imu,
@@ -270,7 +272,8 @@ fn read_loop(
                             triggers: buttons.triggers,
                             touched,
                             touchpad_clicked: clicked,
-                            steering: tilt.observation(),
+                            steering: observation,
+                            flight,
                         }));
                     }
                 }

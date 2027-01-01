@@ -26,7 +26,7 @@ use std::time::{Duration, Instant};
 use windows_sys::Win32::Foundation::{COLORREF, HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows_sys::Win32::Graphics::Gdi::{
     BeginPaint, BitBlt, ClientToScreen, CreateCompatibleBitmap, CreateCompatibleDC, CreateFontW,
-    CreateSolidBrush, DT_CENTER, DT_END_ELLIPSIS, DT_LEFT, DT_RIGHT, DT_SINGLELINE, DT_VCENTER, DT_WORDBREAK, DeleteDC,
+    CreateSolidBrush, DT_CENTER, DT_END_ELLIPSIS, DT_LEFT, DT_NOPREFIX, DT_RIGHT, DT_SINGLELINE, DT_VCENTER, DT_WORDBREAK, DeleteDC,
     DeleteObject, DrawTextW, EndPaint, FillRect, FrameRect, HDC, InvalidateRect, PAINTSTRUCT,
     SRCCOPY, SelectObject, SetBkMode, SetTextColor, TRANSPARENT,
 };
@@ -84,7 +84,7 @@ const TABS_H: i32 = 30;
 const HELP_H: i32 = 56;
 const ROW_H: i32 = 27;
 const FOOTER_H: i32 = 50;
-const VALUE_W: i32 = 170;
+const VALUE_W: i32 = 240;
 /// The remapping pages have longer names and values.
 const REMAP_WIN_W: i32 = 640;
 const REMAP_VALUE_W: i32 = 270;
@@ -211,6 +211,7 @@ struct Ui {
     hook: HHOOK,
     notice: Option<(Notice, Option<Instant>)>,
     last_status: Instant,
+    settings_revision: u64,
 }
 
 thread_local! {
@@ -271,6 +272,7 @@ fn run_window() {
                 hook: std::ptr::null_mut(),
                 notice: None,
                 last_status: Instant::now(),
+                settings_revision: config::revision(),
             })
         });
         MENU_HWND.store(hwnd as isize, Ordering::Release);
@@ -332,16 +334,17 @@ fn tick() {
     let hotkey_rising = with_ui(|ui| std::mem::replace(&mut ui.prev_hotkey, hotkey)) == Some(false) && hotkey;
     if hotkey_rising && game.is_some() && !binding_picker_open() {
         if key_down(u32::from(VK_SHIFT)) {
-            let reloaded = config::reload_from_disk();
-            tracing::info!(
-                enabled = reloaded.enabled,
-                activation = ?reloaded.activation,
-                driving = ?reloaded.driving,
-                space = ?reloaded.space,
-                touch_gate = ?reloaded.touch_gate,
-                steering = reloaded.steering,
-                "GyroAim reloaded settings from GyroAim.ini"
-            );
+            if let Some(reloaded) = config::reload_from_disk() {
+                tracing::info!(
+                    enabled = reloaded.enabled,
+                    activation = ?reloaded.activation,
+                    driving = ?reloaded.driving,
+                    space = ?reloaded.space,
+                    touch_gate = ?reloaded.touch_gate,
+                    steering = reloaded.steering,
+                    "GyroAim reloaded settings from GyroAim.ini"
+                );
+            }
             repaint();
         } else {
             set_open(!is_open());
@@ -452,6 +455,12 @@ fn tick() {
         .unwrap_or(false);
     if status_due {
         panel::refresh_pages();
+    }
+    let settings_changed = mode == Mode::Menu && with_ui(|ui| {
+        let revision = config::revision();
+        std::mem::replace(&mut ui.settings_revision, revision) != revision
+    }).unwrap_or(false);
+    if status_due || settings_changed {
         repaint();
     }
 }
@@ -685,7 +694,7 @@ impl Painter {
                 wide.as_ptr(),
                 wide.len() as i32,
                 &mut rc,
-                align | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
+                align | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX,
             );
         }
     }
@@ -695,7 +704,7 @@ impl Painter {
         let wide = to_wide(s);
         unsafe {
             SetTextColor(self.hdc, color);
-            DrawTextW(self.hdc, wide.as_ptr(), wide.len() as i32, &mut rc, DT_LEFT | DT_WORDBREAK);
+            DrawTextW(self.hdc, wide.as_ptr(), wide.len() as i32, &mut rc, DT_LEFT | DT_WORDBREAK | DT_NOPREFIX);
         }
     }
 
@@ -767,6 +776,13 @@ unsafe fn paint_menu(p: &Painter, rc: RECT, mode: Mode) {
             let top = list_top + p.s(line as i32 * ROW_H);
             let bottom = list_top + p.s((line as i32 + 1) * ROW_H);
             let row = RECT { left: 0, top, right: rc.right, bottom };
+            if item.kind == Kind::Heading {
+                p.fill(row, RGB_HEADER);
+                SelectObject(p.hdc, small);
+                p.text(&item.label, RECT { left: s(PAD_X), right: rc.right - s(PAD_X), ..row }, RGB_ACCENT, DT_LEFT);
+                SelectObject(p.hdc, body);
+                continue;
+            }
             let selected = i == view.sel;
             if selected {
                 p.fill(row, RGB_SEL);
@@ -925,6 +941,7 @@ fn on_click(x: i32, y: i32) {
     let Some(kind) = view.rows.get(idx).map(|r| r.kind) else {
         return;
     };
+    if kind == Kind::Heading { return; }
     panel::select(idx);
     let (width, value_w) = mode.widths();
     if kind != Kind::Value {

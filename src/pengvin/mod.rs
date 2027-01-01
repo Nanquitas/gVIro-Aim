@@ -139,9 +139,8 @@ fn handle_actions() {
             }
             Action::ToggleOverlay => menu::toggle(),
             Action::ToggleEnabled => {
-                let mut s = config::current();
-                s.enabled = !s.enabled;
-                config::update_and_save(s);
+                let before = config::current();
+                let s = config::update_and_save(before, config::Settings { enabled: !before.enabled, ..before });
                 let text = if s.enabled { "GyroAim: enabled" } else { "GyroAim: disabled" };
                 with_host(|h| h.toast.map(|toast| unsafe { toast(h.ctx, abi::Utf8::new(text), 1800) }));
             }
@@ -621,8 +620,7 @@ unsafe fn enter(raw: *const c_void, callbacks: *mut Callbacks) -> bool {
         return refuse(why);
     }
     let settings_ini = ini_path(&host, "GyroAim.ini");
-    let first_start = !settings_ini.exists();
-    let _ = config::Settings::load(&settings_ini);
+    let (_, first_start) = config::Settings::load_ini(&settings_ini);
     let settings = config::register_pengvin(&host, first_start);
     register_actions(&host, &settings);
     let remap_ini = ini_path(&host, "GyroRemap.ini");

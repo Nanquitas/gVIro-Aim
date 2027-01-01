@@ -189,6 +189,7 @@ enum ConfigVal {
     Int(i64),
     Float(f64),
     Choice(u32),
+    Button,
 }
 
 struct ConfigEntry {
@@ -214,7 +215,7 @@ fn set_user_config(key: &str, val: ConfigVal) {
         list[i].val = val;
         (id, list[i].cb, old)
     };
-    if old == val {
+    if old == val && val != ConfigVal::Button {
         return;
     }
     unsafe {
@@ -234,6 +235,10 @@ fn set_user_config(key: &str, val: ConfigVal) {
             ConfigVal::Choice(v) => {
                 let f: unsafe extern "C" fn(usize, abi::ConfigId, u32) = std::mem::transmute(cb);
                 f(0, id, v);
+            }
+            ConfigVal::Button => {
+                let f: abi::ConfigButtonFn = std::mem::transmute(cb);
+                f(0, id);
             }
         }
     }
@@ -304,13 +309,13 @@ unsafe extern "C" fn register_choice(
 }
 unsafe extern "C" fn register_button(
     _: usize,
+    key: Utf8,
     _: Utf8,
     _: Utf8,
-    _: Utf8,
-    _: Option<abi::ConfigButtonFn>,
+    cb: Option<abi::ConfigButtonFn>,
     _: usize,
 ) -> abi::ConfigId {
-    1
+    register_config(key, ConfigVal::Button, cb.map_or(0, |f| f as usize))
 }
 unsafe extern "C" fn get_bool(_: usize, id: abi::ConfigId) -> bool {
     match CONFIG.lock().unwrap()[(id - 1) as usize].val {
@@ -642,7 +647,15 @@ fn the_mod_works_from_loading_to_shutdown() {
     assert!(config::current().enabled);
     fire_action("recenter_steering");
     step();
-    config::update_and_save(config::Settings::default());
+    let path = dir.join("GyroAim.ini");
+    let text = std::fs::read_to_string(&path).unwrap();
+    std::fs::write(&path, format!("{text}\nquad = true\nunknown_key = 42\n")).unwrap();
+    set_user_config("reset_defaults", ConfigVal::Button);
+    assert_eq!(config::current(), Settings::default());
+    assert_eq!(config_val("sensitivity_x"), Some(ConfigVal::Int(100)));
+    let text = std::fs::read_to_string(&path).unwrap();
+    assert!(text.contains("unknown_key = 42\n"));
+    assert_eq!(Settings::parse_with_env(&text, |_| None), Settings::default());
     SCRIPT_THREAD.with(|s| s.set(true));
     let tick = |ready: bool| unsafe { callbacks.tick.unwrap()(0, 1, 0.016, ready) };
 
@@ -751,10 +764,23 @@ fn the_mod_works_from_loading_to_shutdown() {
         });
     };
     let hold = |buttons: u32| *PAD.lock().unwrap() = Pad { buttons, ..Pad::default() };
-    for _tab in ["Steering", "Plane", "Other", "Remapping"] {
+    for (tab, first_type, second_type, diagnostics) in [
+        ("4 Wheels", "Cars & Trucks", "Quads", "Quad Diagnostics"),
+        ("2 Wheels", "Motorcycles", "Bicycles", "Bicycle Diagnostics"),
+        ("Marine", "Boats", "Jet Skis", "Jet Ski Diagnostics"),
+        ("Aircraft", "Planes", "Helicopters", "Helicopter Diagnostics"),
+    ] {
         assert!(press(&callbacks, 0x09));
+        shows(tab);
+        shows(first_type);
+        assert!(press(&callbacks, 0x26)); // Wrap to the final diagnostic row.
+        shows(second_type);
+        shows(diagnostics);
     }
-    shows("Legacy Remapping Rules");
+    for heading in ["Calibration", "Legacy Remapping Rules"] {
+        assert!(press(&callbacks, 0x09));
+        shows(heading);
+    }
     assert!(press(&callbacks, 0x28));
     assert!(press(&callbacks, 0x0D));
     std::thread::sleep(Duration::from_millis(25));

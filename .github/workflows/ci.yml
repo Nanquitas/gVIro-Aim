@@ -26,6 +26,8 @@ jobs:
             GyroAim.ini.example
             GyroRemap.ini.example
             README.md
+            screenshots/
+            pengvin/README.md
             LICENSE
       - uses: actions/upload-artifact@v4
         with:
@@ -35,6 +37,8 @@ jobs:
             GyroAim.ini.example
             GyroRemap.ini.example
             README.md
+            screenshots/
+            pengvin/README.md
             LICENSE
 
   pengvin:

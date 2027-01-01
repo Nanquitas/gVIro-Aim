@@ -2,10 +2,11 @@
 //! Configuration loaded from `GyroAim.ini` beside `GyroAim.dll`, with
 //! optional `LARP_DS_GYRO_*` environment-variable overrides.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
+use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{LazyLock, RwLock};
+use std::sync::{LazyLock, Mutex, RwLock};
 
 pub const DEFAULT_MENU_KEY: &str = "F4";
 pub const DEFAULT_MENU_VK: u32 = 0x73; // VK_F4
@@ -19,6 +20,7 @@ pub const DEFAULT_ACCEL_MAX_DPS: f32 = 75.0;
 pub const DEFAULT_STEERING_SENS: f32 = 1.0;
 pub const DEFAULT_STEERING_DEADZONE_DEG: f32 = 1.5;
 pub const DEFAULT_STEERING_LOCK_DEG: f32 = 45.0;
+const MIN_STEERING_SPAN_DEG: f32 = 5.0;
 const DEFAULT_PLANE_DEADZONE_DEG: f32 = 2.0;
 const DEFAULT_PLANE_ROLL_LOCK_DEG: f32 = 35.0;
 const DEFAULT_PLANE_PITCH_LOCK_DEG: f32 = 25.0;
@@ -222,6 +224,40 @@ impl From<bool> for TouchGate {
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum RecenterGesture {
+    Off,
+    #[default]
+    DoubleTap,
+    TwoFingerTap,
+}
+
+impl RecenterGesture {
+    fn parse(value: &str) -> Self {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "off" => Self::Off,
+            "two_finger_tap" => Self::TwoFingerTap,
+            _ => Self::DoubleTap,
+        }
+    }
+
+    const fn key(self) -> &'static str {
+        match self {
+            Self::Off => "off",
+            Self::DoubleTap => "double_tap",
+            Self::TwoFingerTap => "two_finger_tap",
+        }
+    }
+
+    pub(crate) fn from_index(index: i32) -> Self {
+        match index {
+            0 => Self::Off,
+            2 => Self::TwoFingerTap,
+            _ => Self::DoubleTap,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum SteeringMode {
     Wheel,
     SideTilt,
@@ -327,7 +363,16 @@ impl SteeringTuning {
     }
 
     fn from_values([sensitivity, deadzone_deg, lock_deg, expo, smoothing_ms, speed_softening]: [f32; 6]) -> Self {
+        let deadzone_deg = deadzone_deg.min(lock_deg - MIN_STEERING_SPAN_DEG);
         Self { sensitivity, deadzone_deg, lock_deg, expo, smoothing_ms, speed_softening }
+    }
+
+    pub(crate) fn set_deadzone(&mut self, value: f32) {
+        self.deadzone_deg = value.min(self.lock_deg - MIN_STEERING_SPAN_DEG);
+    }
+
+    pub(crate) fn set_lock(&mut self, value: f32) {
+        self.lock_deg = value.max(self.deadzone_deg + MIN_STEERING_SPAN_DEG);
     }
 }
 
@@ -337,6 +382,7 @@ pub struct LateralSettings {
     pub mode: SteeringMode,
     pub invert: bool,
     pub touch_gate: TouchGate,
+    pub recenter_gesture: RecenterGesture,
     pub profile: SteeringProfile,
     profiles: [SteeringTuning; 4],
 }
@@ -348,6 +394,7 @@ impl LateralSettings {
             mode: SteeringMode::Auto,
             invert: false,
             touch_gate: TouchGate::Off,
+            recenter_gesture: RecenterGesture::default(),
             profile,
             profiles: SteeringProfile::ALL.map(SteeringProfile::tuning),
         }
@@ -366,25 +413,36 @@ impl LateralSettings {
     }
 
     fn read(map: &HashMap<String, String>, keys: &LateralKeys) -> Self {
-        let get = |key| map.get(key).map(String::as_str).unwrap_or_default();
-        let profile = SteeringProfile::ALL.into_iter()
-            .find(|profile| get(keys.profile).eq_ignore_ascii_case(profile.key()))
-            .unwrap_or_default();
+        Self::read_with_defaults(map, keys, Self::new(SteeringProfile::Custom))
+    }
+
+    fn read_override(map: &HashMap<String, String>, keys: &LateralKeys, shared: Self) -> Option<Self> {
+        keys.names()
+            .any(|key| map.contains_key(key))
+            .then(|| Self::read_with_defaults(map, keys, shared))
+    }
+
+    fn read_with_defaults(map: &HashMap<String, String>, keys: &LateralKeys, shared: Self) -> Self {
+        let get = |key| map.get(key).map(String::as_str);
+        let profile = get(keys.profile)
+            .and_then(|value| SteeringProfile::ALL.into_iter().find(|profile| value.eq_ignore_ascii_case(profile.key())))
+            .unwrap_or(shared.profile);
         let profiles = SteeringProfile::ALL.map(|profile| {
-            let defaults = profile.tuning().values();
+            let defaults = shared.profiles[profile as usize].values();
             SteeringTuning::from_values(std::array::from_fn(|i| {
                 let (min, max) = STEERING_RANGES[i];
-                get(keys.tuning[profile as usize][i]).parse::<f32>().ok()
+                get(keys.tuning[profile as usize][i]).and_then(|value| value.parse::<f32>().ok())
                     .filter(|value| value.is_finite())
                     .unwrap_or(defaults[i])
                     .clamp(min, max)
             }))
         });
         Self {
-            enabled: parse_bool(get(keys.enabled)).unwrap_or(false),
-            mode: SteeringMode::parse(get(keys.mode)),
-            invert: parse_bool(get(keys.invert)).unwrap_or(false),
-            touch_gate: TouchGate::parse(get(keys.touch_gate)),
+            enabled: get(keys.enabled).and_then(parse_bool).unwrap_or(shared.enabled),
+            mode: get(keys.mode).map_or(shared.mode, SteeringMode::parse),
+            invert: get(keys.invert).and_then(parse_bool).unwrap_or(shared.invert),
+            touch_gate: get(keys.touch_gate).map_or(shared.touch_gate, TouchGate::parse),
+            recenter_gesture: get(keys.recenter_gesture).map_or(shared.recenter_gesture, RecenterGesture::parse),
             profile,
             profiles,
         }
@@ -396,10 +454,11 @@ impl LateralSettings {
             (keys.mode, self.mode.key().into()),
             (keys.invert, self.invert.to_string()),
             (keys.touch_gate, self.touch_gate.as_str().into()),
+            (keys.recenter_gesture, self.recenter_gesture.key().into()),
             (keys.profile, self.profile.key().into()),
         ]);
         for (fields, tuning) in keys.tuning.into_iter().zip(self.profiles) {
-            values.extend(fields.into_iter().zip(tuning.values().map(|value| format!("{value:.2}"))));
+            values.extend(fields.into_iter().zip(tuning.values().map(|value| format!("{value:?}"))));
         }
     }
 }
@@ -409,8 +468,16 @@ struct LateralKeys {
     mode: &'static str,
     invert: &'static str,
     touch_gate: &'static str,
+    recenter_gesture: &'static str,
     profile: &'static str,
     tuning: [[&'static str; 6]; 4],
+}
+
+impl LateralKeys {
+    fn names(&self) -> impl Iterator<Item = &'static str> {
+        [self.enabled, self.mode, self.invert, self.touch_gate, self.recenter_gesture, self.profile]
+            .into_iter().chain(self.tuning.into_iter().flatten())
+    }
 }
 
 macro_rules! lateral_keys {
@@ -419,6 +486,7 @@ macro_rules! lateral_keys {
         mode: concat!($prefix, "_mode"),
         invert: concat!($prefix, "_invert"),
         touch_gate: concat!($prefix, "_touch_gate"),
+        recenter_gesture: concat!($prefix, "_recenter_gesture"),
         profile: concat!($prefix, "_profile"),
         tuning: tuning_keys!($prefix),
     } };
@@ -426,6 +494,9 @@ macro_rules! lateral_keys {
 
 const MOTORCYCLE_KEYS: LateralKeys = lateral_keys!("motorcycle");
 const BOAT_KEYS: LateralKeys = lateral_keys!("boat");
+const QUAD_KEYS: LateralKeys = lateral_keys!("quad");
+const BICYCLE_KEYS: LateralKeys = lateral_keys!("bicycle");
+const WATERCRAFT_KEYS: LateralKeys = lateral_keys!("watercraft");
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Settings {
@@ -448,17 +519,23 @@ pub struct Settings {
     pub auto_calibrate: bool,
     pub touch_gate: TouchGate,
     pub shoulder_clutch: bool,
-    /// Tilt-based gyro steering wheel while driving (auto-recenters on entry & 2-finger tap).
+    /// Tilt-based gyro steering wheel while driving.
     pub steering: bool,
     pub steering_mode: SteeringMode,
     pub steering_profile: SteeringProfile,
     pub steering_profiles: [SteeringTuning; 4],
     pub steering_invert: bool,
     pub steering_touch_gate: TouchGate,
+    pub steering_recenter_gesture: RecenterGesture,
     pub plane: PlaneSettings,
     pub helicopter: PlaneSettings,
     pub motorcycle: LateralSettings,
     pub boat: LateralSettings,
+    /// When an INI omits all keys for a quad or bicycle, it follows motorcycle settings.
+    pub quad: Option<LateralSettings>,
+    pub bicycle: Option<LateralSettings>,
+    /// Jet skis follow boat settings when the INI has no watercraft keys.
+    pub watercraft: Option<LateralSettings>,
     /// Virtual-key code to toggle the live settings menu (`None` = disabled). Default: `VK_F4` (`0x73`).
     pub menu_vk: Option<u32>,
     /// Leave the configured key intact when its shortcut is switched off.
@@ -482,6 +559,7 @@ pub struct PlaneSettings {
     pub invert_roll: bool,
     pub invert_pitch: bool,
     pub touch_gate: TouchGate,
+    pub recenter_gesture: RecenterGesture,
 }
 
 impl Default for PlaneSettings {
@@ -496,13 +574,162 @@ impl Default for PlaneSettings {
             invert_roll: false,
             invert_pitch: false,
             touch_gate: TouchGate::Off,
+            recenter_gesture: RecenterGesture::default(),
         }
+    }
+}
+
+impl PlaneSettings {
+    fn with_valid_deadzone(mut self) -> Self {
+        self.set_deadzone(self.deadzone_deg);
+        self
+    }
+
+    pub(crate) fn set_deadzone(&mut self, value: f32) {
+        self.deadzone_deg = value.min(self.roll_lock_deg.min(self.pitch_lock_deg) - MIN_STEERING_SPAN_DEG);
+    }
+
+    pub(crate) fn set_roll_lock(&mut self, value: f32) {
+        self.roll_lock_deg = value.max(self.deadzone_deg + MIN_STEERING_SPAN_DEG);
+    }
+
+    pub(crate) fn set_pitch_lock(&mut self, value: f32) {
+        self.pitch_lock_deg = value.max(self.deadzone_deg + MIN_STEERING_SPAN_DEG);
     }
 }
 
 static LIVE_SETTINGS: LazyLock<RwLock<Settings>> = LazyLock::new(|| RwLock::new(Settings::default()));
 static SETTINGS_REV: AtomicU64 = AtomicU64::new(1);
-static INI_PATH: LazyLock<RwLock<Option<PathBuf>>> = LazyLock::new(RwLock::default);
+static INI: Mutex<Option<IniFile>> = Mutex::new(None);
+
+#[derive(Default)]
+struct IniEdits(BTreeMap<&'static str, Option<String>>);
+
+impl IniEdits {
+    fn record(&mut self, before: Settings, after: Settings) {
+        let before_values: BTreeMap<_, _> = before.ini_values(true).into_iter().collect();
+        for (key, value) in after.ini_values(false) {
+            if before_values.get(key) != Some(&value) {
+                self.0.insert(key, Some(value));
+            }
+        }
+        for ((old, _), (new, keys)) in before.lateral_overrides().into_iter().zip(after.lateral_overrides()) {
+            if old.is_some() && new.is_none() {
+                self.0.extend(keys.names().map(|key| (key, None)));
+            }
+        }
+    }
+
+    fn apply(&self, existing: &str) -> String {
+        let mut edits = self.0.clone();
+        // Aiming and sniper gains used to share one key. An aiming edit should
+        // give a legacy file its own sniper value before changing the old key.
+        let keys = parse_ini(existing);
+        let file = Settings::parse_with_env(existing, |_| None);
+        for (group, parent, effective) in [
+            (&QUAD_KEYS, &MOTORCYCLE_KEYS, file.quad()),
+            (&BICYCLE_KEYS, &MOTORCYCLE_KEYS, file.bicycle()),
+            (&WATERCRAFT_KEYS, &BOAT_KEYS, file.watercraft()),
+        ] {
+            let has_edit = group.names().any(|key| edits.get(key).is_some_and(Option::is_some));
+            let has_override = group.names().any(|key| keys.contains_key(key));
+            let parent_edited = parent.names().any(|key| edits.contains_key(key));
+            if has_edit || (has_override && parent_edited) {
+                let mut values = Vec::new();
+                effective.write(&mut values, group);
+                for ((key, value), parent_key) in values.into_iter().zip(parent.names()) {
+                    if !keys.contains_key(key) && (has_edit || edits.contains_key(parent_key)) {
+                        edits.entry(key).or_insert(Some(value));
+                    }
+                }
+            }
+        }
+        for (aim, sniper, value) in [
+            ("sensitivity_x", "sniper_sensitivity_x", file.sniper_gain_x),
+            ("sensitivity_y", "sniper_sensitivity_y", file.sniper_gain_y),
+        ] {
+            if edits.contains_key(aim) && !keys.contains_key(sniper) {
+                edits.entry(sniper).or_insert_with(|| Some(gain_percent(value)));
+            }
+        }
+        edit_ini(existing, edits)
+    }
+
+    fn apply_to_settings(&self, settings: Settings) -> Settings {
+        let text = settings.ini_values(false).into_iter()
+            .map(|(key, value)| format!("{key} = {value}\n"))
+            .collect::<String>();
+        Settings::parse_with_env(&self.apply(&text), |_| None)
+    }
+}
+
+struct IniFile {
+    path: PathBuf,
+    pending: IniEdits,
+    read_failed: bool,
+}
+
+impl IniFile {
+    fn new(path: &Path) -> Self {
+        Self { path: path.to_owned(), pending: IniEdits::default(), read_failed: false }
+    }
+
+    fn read(&mut self) -> io::Result<(String, bool)> {
+        let result = read_or_create_ini(&self.path);
+        self.read_failed = result.is_err();
+        if let Err(err) = &result {
+            tracing::warn!(%err, path = %self.path.display(), "GyroAim failed to read INI");
+        }
+        result
+    }
+
+    fn save_pending(&mut self, existing: String) -> String {
+        if self.pending.0.is_empty() { return existing; }
+        let text = self.pending.apply(&existing);
+        if text != existing && let Err(err) = save_text(&self.path, &text) {
+            tracing::warn!(%err, path = %self.path.display(), "GyroAim failed to save INI");
+        } else {
+            self.pending.0.clear();
+        }
+        text
+    }
+
+    fn apply_edits(
+        &mut self, edits: IniEdits, live: Settings, env: impl Fn(&str) -> Option<String>,
+    ) -> (Settings, Option<String>) {
+        self.pending.0.extend(edits.0);
+        let recovering = self.read_failed;
+        let Ok((existing, _)) = self.read() else { return (live, None); };
+        let recovered = recovering.then(|| self.pending.apply_to_settings(Settings::parse_with_env(&existing, env)));
+        let edited = self.save_pending(existing);
+        (recovered.unwrap_or(live), recovering.then_some(edited))
+    }
+}
+
+fn read_or_create_ini(path: &Path) -> io::Result<(String, bool)> {
+    match std::fs::read_to_string(path) {
+        Ok(text) => return Ok((text, false)),
+        Err(err) if err.kind() != io::ErrorKind::NotFound => return Err(err),
+        Err(err) => match std::fs::symlink_metadata(path) {
+            Ok(_) => return Err(err),
+            Err(err) if err.kind() != io::ErrorKind::NotFound => return Err(err),
+            Err(_) => {}
+        },
+    }
+    if let Some(parent) = path.parent().filter(|parent| !parent.as_os_str().is_empty()) {
+        std::fs::create_dir_all(parent)?;
+    }
+    match std::fs::File::create_new(path) {
+        Ok(mut file) => {
+            file.write_all(DEFAULT_INI.as_bytes())?;
+            Ok((DEFAULT_INI.to_string(), true))
+        }
+        Err(err) if err.kind() == io::ErrorKind::AlreadyExists => {
+            std::fs::read_to_string(path).map(|text| (text, false))
+        }
+        Err(err) => Err(err),
+    }
+}
 
 pub fn current() -> Settings {
     *LIVE_SETTINGS.read().unwrap_or_else(|e| e.into_inner())
@@ -517,44 +744,53 @@ pub fn set_live(settings: Settings) {
     SETTINGS_REV.fetch_add(1, Ordering::Release);
 }
 
-#[cfg(pengvin)]
-fn mutate_live(f: impl FnOnce(&mut Settings)) {
-    let mut guard = LIVE_SETTINGS.write().unwrap_or_else(|e| e.into_inner());
-    f(&mut guard);
-    SETTINGS_REV.fetch_add(1, Ordering::Release);
-}
-
-pub fn update_and_save(settings: Settings) {
-    set_live(settings);
-    if let Some(path) = INI_PATH.read().unwrap_or_else(|e| e.into_inner()).clone() {
-        let existing = std::fs::read_to_string(&path).unwrap_or_else(|_| DEFAULT_INI.to_string());
-        #[cfg(pengvin)]
-        {
-            let file = Settings::parse_with_env(&existing, |_| None);
-            sync_changed_to_host(settings, file);
-        }
-        if let Err(err) = save_text(&path, &settings.render_ini(&existing, |k| std::env::var(k).ok())) {
-            tracing::warn!(%err, path = %path.display(), "GyroAim failed to save INI");
-        }
-    }
-}
-
-pub fn reload_from_disk() -> Settings {
-    let path = INI_PATH.read().unwrap_or_else(|e| e.into_inner()).clone();
-    let next = match path {
-        Some(p) => {
-            let s = Settings::load(&p);
-            #[cfg(pengvin)]
-            {
-                let text = std::fs::read_to_string(&p).unwrap_or_default();
-                sync_to_host(Settings::parse_with_env(&text, |_| None));
-            }
-            s
-        }
-        None => current(),
+pub fn update_and_save(before: Settings, after: Settings) -> Settings {
+    let mut ini = INI.lock().unwrap_or_else(|e| e.into_inner());
+    let mut edits = IniEdits::default();
+    edits.record(before, after);
+    if edits.0.is_empty() { return current(); }
+    let live = current();
+    let next = if live == before { after } else { edits.apply_to_settings(live) };
+    let (next, _recovered) = match ini.as_mut() {
+        Some(file) => file.apply_edits(edits, next, |key| std::env::var(key).ok()),
+        None => (next, None),
     };
     set_live(next);
+    drop(ini);
+    #[cfg(pengvin)]
+    if let Some(text) = _recovered {
+        sync_to_host(Settings::parse_with_env(&text, |_| None));
+    } else {
+        sync_changed_to_host(after, before);
+    }
     next
+}
+
+pub fn reload_from_disk() -> Option<Settings> {
+    let mut ini = INI.lock().unwrap_or_else(|e| e.into_inner());
+    let file = ini.as_mut()?;
+    let (existing, _) = file.read().ok()?;
+    let text = file.save_pending(existing);
+    let next = Settings::parse_with_env(&text, |key| std::env::var(key).ok());
+    set_live(next);
+    drop(ini);
+    #[cfg(pengvin)]
+    sync_to_host(Settings::parse_with_env(&text, |_| None));
+    Some(next)
+}
+
+#[cfg(pengvin)]
+fn reset_and_save() {
+    let mut ini = INI.lock().unwrap_or_else(|e| e.into_inner());
+    let defaults = Settings::default();
+    if let Some(file) = ini.as_mut() {
+        let edits = IniEdits(defaults.ini_values(false).into_iter()
+            .map(|(key, value)| (key, Some(value))).collect());
+        file.apply_edits(edits, defaults, |key| std::env::var(key).ok());
+    }
+    set_live(defaults);
+    drop(ini);
+    sync_to_host(defaults);
 }
 
 /// Writes `text` to `path` by replacing a temporary file, so a failed write
@@ -659,6 +895,19 @@ fn steering_mode_round_trips_independently_of_the_tuning_profile() {
 }
 
 #[test]
+fn vehicle_recenter_gestures_keep_separate_choices_when_saved() {
+    let existing = "steering_touch_gate = pause_while_touched\n";
+    let mut settings = Settings::parse_with_env(existing, |_| None);
+    assert_eq!(settings.steering_recenter_gesture, RecenterGesture::DoubleTap);
+    settings.motorcycle.recenter_gesture = RecenterGesture::Off;
+    settings.boat.recenter_gesture = RecenterGesture::TwoFingerTap;
+    settings.plane.recenter_gesture = RecenterGesture::TwoFingerTap;
+    settings.helicopter.recenter_gesture = RecenterGesture::Off;
+    let saved = settings.render_ini(existing, |_| None);
+    assert_eq!(Settings::parse_with_env(&saved, |_| None), settings);
+}
+
+#[test]
 fn touch_gates_round_trip_independently_and_accept_legacy_booleans() {
     let old = Settings::parse_with_env("touch_gate = true\n", |_| None);
     assert_eq!(old.touch_gate, TouchGate::WhileTouched);
@@ -742,10 +991,14 @@ impl Default for Settings {
             steering_profiles: SteeringProfile::ALL.map(SteeringProfile::tuning),
             steering_invert: false,
             steering_touch_gate: TouchGate::Off,
+            steering_recenter_gesture: RecenterGesture::default(),
             plane: PlaneSettings::default(),
             helicopter: PlaneSettings::default(),
             motorcycle: LateralSettings::new(SteeringProfile::Balanced),
             boat: LateralSettings::new(SteeringProfile::Comfort),
+            quad: Some(LateralSettings::new(SteeringProfile::Responsive)),
+            bicycle: Some(LateralSettings::new(SteeringProfile::Responsive)),
+            watercraft: Some(LateralSettings::new(SteeringProfile::Balanced)),
             menu_vk: Some(DEFAULT_MENU_VK),
             keyboard_menu: true,
             controller_menu: true,
@@ -756,6 +1009,19 @@ impl Default for Settings {
 }
 
 impl Settings {
+    pub(crate) fn quad(&self) -> &LateralSettings { self.quad.as_ref().unwrap_or(&self.motorcycle) }
+    pub(crate) fn bicycle(&self) -> &LateralSettings { self.bicycle.as_ref().unwrap_or(&self.motorcycle) }
+    pub(crate) fn watercraft(&self) -> &LateralSettings { self.watercraft.as_ref().unwrap_or(&self.boat) }
+
+    pub(crate) fn quad_mut(&mut self) -> &mut LateralSettings { self.quad.get_or_insert(self.motorcycle) }
+    pub(crate) fn bicycle_mut(&mut self) -> &mut LateralSettings { self.bicycle.get_or_insert(self.motorcycle) }
+    pub(crate) fn watercraft_mut(&mut self) -> &mut LateralSettings { self.watercraft.get_or_insert(self.boat) }
+
+    pub(crate) fn motorcycle(&self) -> &LateralSettings { &self.motorcycle }
+    pub(crate) fn motorcycle_mut(&mut self) -> &mut LateralSettings { &mut self.motorcycle }
+    pub(crate) fn boat(&self) -> &LateralSettings { &self.boat }
+    pub(crate) fn boat_mut(&mut self) -> &mut LateralSettings { &mut self.boat }
+
     pub fn steering_tuning(&self) -> SteeringTuning {
         self.steering_profiles[self.steering_profile as usize]
     }
@@ -768,21 +1034,26 @@ impl Settings {
         *self.steering_tuning_mut() = self.steering_profile.tuning();
     }
 
+    #[cfg(not(pengvin))]
     pub fn load(ini_path: &Path) -> Self {
-        *INI_PATH.write().unwrap_or_else(|e| e.into_inner()) = Some(ini_path.to_path_buf());
-        if !ini_path.exists() {
-            let _ = save_text(ini_path, DEFAULT_INI);
-        }
-        let text = std::fs::read_to_string(ini_path).unwrap_or_default();
-        let loaded = Self::parse_with_env(&text, |k| std::env::var(k).ok());
-        set_live(loaded);
-        loaded
+        Self::load_ini(ini_path).0
     }
 
-    /// Saves to `GyroAim.ini`, editing the existing file in place.
-    pub fn save(&self, ini_path: &Path) -> std::io::Result<()> {
-        let existing = std::fs::read_to_string(ini_path).unwrap_or_else(|_| DEFAULT_INI.to_string());
-        save_text(ini_path, &self.render_ini(&existing, |k| std::env::var(k).ok()))
+    pub(crate) fn load_ini(ini_path: &Path) -> (Self, bool) {
+        let mut ini = INI.lock().unwrap_or_else(|e| e.into_inner());
+        let env = |key: &str| std::env::var(key).ok();
+        let same_file = ini.as_ref().is_some_and(|file| file.path == ini_path);
+        if !same_file {
+            *ini = Some(IniFile::new(ini_path));
+        }
+        let file = ini.as_mut().unwrap();
+        let (loaded, first_start) = match file.read() {
+            Ok((text, created)) => (Self::parse_with_env(&file.save_pending(text), env), created),
+            Err(_) if same_file => (current(), false),
+            Err(_) => (Self::parse_with_env(DEFAULT_INI, env), false),
+        };
+        set_live(loaded);
+        (loaded, first_start)
     }
 
     /// Writes these settings into `existing` INI text. Values are replaced in
@@ -790,6 +1061,7 @@ impl Settings {
     /// appended. A setting that only differs from the file because a
     /// `LARP_DS_GYRO_*` environment variable overrides it keeps the file's
     /// value, so a temporary override never gets saved permanently.
+    #[cfg(test)]
     pub fn render_ini(&self, existing: &str, env: impl Fn(&str) -> Option<String>) -> String {
         let file = Self::parse_with_env(existing, |_| None);
         let loaded = Self::parse_with_env(existing, env);
@@ -819,38 +1091,24 @@ impl Settings {
             }));
         }
 
-        let values = out.ini_values();
-        let mut written = vec![false; values.len()];
-        let mut text = String::with_capacity(existing.len() + 256);
-        for line in existing.lines() {
-            let trimmed = line.trim_start();
-            let entry = (!trimmed.starts_with(['#', ';', '['])).then(|| trimmed.split_once('=')).flatten();
-            let known = entry.and_then(|(key, rest)| {
-                let key = key.trim().to_ascii_lowercase();
-                values.iter().position(|(name, _)| *name == key).map(|i| (i, rest))
-            });
-            match known {
-                Some((i, rest)) => {
-                    let indent = &line[..line.len() - trimmed.len()];
-                    let comment = rest.find('#').map(|at| format!("  {}", &rest[at..])).unwrap_or_default();
-                    text.push_str(&format!("{indent}{} = {}{comment}\n", values[i].0, values[i].1));
-                    written[i] = true;
-                }
-                None => {
-                    text.push_str(line);
-                    text.push('\n');
-                }
-            }
-        }
-        for ((name, value), done) in values.iter().zip(&written) {
-            if !done {
-                text.push_str(&format!("{name} = {value}\n"));
-            }
-        }
-        text
+        let file_values: BTreeMap<_, _> = file.ini_values(false).into_iter().collect();
+        let existing_keys = parse_ini(existing);
+        let mut edits: BTreeMap<_, _> = out.ini_values(false).into_iter()
+            .filter(|(key, value)| file_values.get(key) != Some(value) || !existing_keys.contains_key(*key))
+            .map(|(key, value)| (key, Some(value)))
+            .collect();
+        edits.extend(out.lateral_overrides().into_iter()
+            .filter(|(settings, _)| settings.is_none())
+            .flat_map(|(_, keys)| keys.names())
+            .map(|key| (key, None)));
+        edit_ini(existing, edits)
     }
 
-    fn ini_values(&self) -> Vec<(&'static str, String)> {
+    fn lateral_overrides(&self) -> [(Option<LateralSettings>, &'static LateralKeys); 3] {
+        [(self.quad, &QUAD_KEYS), (self.bicycle, &BICYCLE_KEYS), (self.watercraft, &WATERCRAFT_KEYS)]
+    }
+
+    fn ini_values(&self, include_inherited: bool) -> Vec<(&'static str, String)> {
         let mut values = vec![
             ("enabled", self.enabled.to_string()),
             ("menu_key", format_vk(self.menu_vk)),
@@ -858,21 +1116,21 @@ impl Settings {
             ("controller_menu", self.controller_menu.to_string()),
             ("menu_ui", if self.native_menu { "auto" } else { "standalone" }.into()),
             ("check_updates", self.check_updates.to_string()),
-            ("sensitivity_x", ((self.gain_x.abs() * 100.0).round() as i32).to_string()),
-            ("sensitivity_y", ((self.gain_y.abs() * 100.0).round() as i32).to_string()),
-            ("sniper_sensitivity_x", ((self.sniper_gain_x * 100.0).round() as i32).to_string()),
-            ("sniper_sensitivity_y", ((self.sniper_gain_y * 100.0).round() as i32).to_string()),
+            ("sensitivity_x", gain_percent(self.gain_x)),
+            ("sensitivity_y", gain_percent(self.gain_y)),
+            ("sniper_sensitivity_x", gain_percent(self.sniper_gain_x)),
+            ("sniper_sensitivity_y", gain_percent(self.sniper_gain_y)),
             ("invert_x", (self.gain_x < 0.0).to_string()),
             ("invert_y", (self.gain_y < 0.0).to_string()),
             ("activation", self.activation.as_str().to_string()),
             ("driving", self.driving.as_str().to_string()),
             ("space", self.space.as_str().to_string()),
-            ("smoothing_ms", format!("{:.1}", self.smoothing_ms)),
-            ("tightening_dps", format!("{:.1}", self.tightening_dps)),
-            ("deadzone_dps", format!("{:.1}", self.deadzone_dps)),
-            ("accel", format!("{:.2}", self.accel_max)),
-            ("accel_min_dps", format!("{:.1}", self.accel_min_dps)),
-            ("accel_max_dps", format!("{:.1}", self.accel_max_dps)),
+            ("smoothing_ms", format!("{:?}", self.smoothing_ms)),
+            ("tightening_dps", format!("{:?}", self.tightening_dps)),
+            ("deadzone_dps", format!("{:?}", self.deadzone_dps)),
+            ("accel", format!("{:?}", self.accel_max)),
+            ("accel_min_dps", format!("{:?}", self.accel_min_dps)),
+            ("accel_max_dps", format!("{:?}", self.accel_max_dps)),
             ("auto_calibrate", self.auto_calibrate.to_string()),
             ("touch_gate", self.touch_gate.as_str().into()),
             ("shoulder_clutch", self.shoulder_clutch.to_string()),
@@ -881,27 +1139,37 @@ impl Settings {
             ("steering_profile", self.steering_profile.key().into()),
             ("steering_invert", self.steering_invert.to_string()),
             ("steering_touch_gate", self.steering_touch_gate.as_str().into()),
+            ("steering_recenter_gesture", self.steering_recenter_gesture.key().into()),
         ];
         macro_rules! flight_values {
             ($field:ident, $prefix:literal) => {[
                 ($prefix, self.$field.enabled.to_string()),
-                (concat!($prefix, "_roll_sensitivity"), format!("{:.2}", self.$field.roll_sensitivity)),
-                (concat!($prefix, "_pitch_sensitivity"), format!("{:.2}", self.$field.pitch_sensitivity)),
-                (concat!($prefix, "_deadzone_deg"), format!("{:.1}", self.$field.deadzone_deg)),
-                (concat!($prefix, "_roll_lock_deg"), format!("{:.1}", self.$field.roll_lock_deg)),
-                (concat!($prefix, "_pitch_lock_deg"), format!("{:.1}", self.$field.pitch_lock_deg)),
+                (concat!($prefix, "_roll_sensitivity"), format!("{:?}", self.$field.roll_sensitivity)),
+                (concat!($prefix, "_pitch_sensitivity"), format!("{:?}", self.$field.pitch_sensitivity)),
+                (concat!($prefix, "_deadzone_deg"), format!("{:?}", self.$field.deadzone_deg)),
+                (concat!($prefix, "_roll_lock_deg"), format!("{:?}", self.$field.roll_lock_deg)),
+                (concat!($prefix, "_pitch_lock_deg"), format!("{:?}", self.$field.pitch_lock_deg)),
                 (concat!($prefix, "_invert_roll"), self.$field.invert_roll.to_string()),
                 (concat!($prefix, "_invert_pitch"), self.$field.invert_pitch.to_string()),
                 (concat!($prefix, "_touch_gate"), self.$field.touch_gate.as_str().into()),
+                (concat!($prefix, "_recenter_gesture"), self.$field.recenter_gesture.key().into()),
             ]};
         }
         values.extend(flight_values!(plane, "plane"));
         values.extend(flight_values!(helicopter, "helicopter"));
         for (keys, tuning) in STEERING_KEYS.into_iter().zip(self.steering_profiles) {
-            values.extend(keys.into_iter().zip(tuning.values().map(|value| format!("{value:.2}"))));
+            values.extend(keys.into_iter().zip(tuning.values().map(|value| format!("{value:?}"))));
         }
         self.motorcycle.write(&mut values, &MOTORCYCLE_KEYS);
         self.boat.write(&mut values, &BOAT_KEYS);
+        for (stored, inherited, keys) in [
+            (self.quad, self.quad(), &QUAD_KEYS),
+            (self.bicycle, self.bicycle(), &BICYCLE_KEYS),
+            (self.watercraft, self.watercraft(), &WATERCRAFT_KEYS),
+        ] {
+            let settings = if include_inherited { Some(*inherited) } else { stored };
+            if let Some(settings) = settings { settings.write(&mut values, keys); }
+        }
         values
     }
 
@@ -978,6 +1246,7 @@ impl Settings {
         });
         let steering_invert = get_bool("steering_invert", "LARP_DS_GYRO_STEERING_INVERT", false);
         let steering_touch_gate = get_touch_gate("steering_touch_gate", "LARP_DS_GYRO_STEERING_TOUCH");
+        let recenter_gesture = |key| map.get(key).map_or_else(RecenterGesture::default, |value| RecenterGesture::parse(value));
         let plane = PlaneSettings {
             enabled: get_bool("plane", "LARP_DS_GYRO_PLANE", false),
             roll_sensitivity: get_f32("plane_roll_sensitivity", "LARP_DS_GYRO_PLANE_ROLL_SENS", 1.0, 0.2, 5.0),
@@ -988,7 +1257,8 @@ impl Settings {
             invert_roll: get_bool("plane_invert_roll", "LARP_DS_GYRO_PLANE_INVERT_ROLL", false),
             invert_pitch: get_bool("plane_invert_pitch", "LARP_DS_GYRO_PLANE_INVERT_PITCH", false),
             touch_gate: get_touch_gate("plane_touch_gate", "LARP_DS_GYRO_PLANE_TOUCH"),
-        };
+            recenter_gesture: recenter_gesture("plane_recenter_gesture"),
+        }.with_valid_deadzone();
         let helicopter = PlaneSettings {
             enabled: get_bool("helicopter", "", false),
             roll_sensitivity: get_f32("helicopter_roll_sensitivity", "", 1.0, 0.2, 5.0),
@@ -999,7 +1269,8 @@ impl Settings {
             invert_roll: get_bool("helicopter_invert_roll", "", false),
             invert_pitch: get_bool("helicopter_invert_pitch", "", false),
             touch_gate: get_touch_gate("helicopter_touch_gate", ""),
-        };
+            recenter_gesture: recenter_gesture("helicopter_recenter_gesture"),
+        }.with_valid_deadzone();
         let menu_vk = get("menu_key", "LARP_DS_GYRO_MENU_KEY")
             .map(|v| parse_vk(&v))
             .unwrap_or(Some(DEFAULT_MENU_VK));
@@ -1009,6 +1280,8 @@ impl Settings {
         let native_menu = get("menu_ui", "LARP_DS_GYRO_MENU_UI")
             .is_none_or(|value| !value.eq_ignore_ascii_case("standalone"));
 
+        let motorcycle = LateralSettings::read(&map, &MOTORCYCLE_KEYS);
+        let boat = LateralSettings::read(&map, &BOAT_KEYS);
         Self {
             enabled,
             gain_x,
@@ -1033,10 +1306,14 @@ impl Settings {
             steering_profiles,
             steering_invert,
             steering_touch_gate,
+            steering_recenter_gesture: recenter_gesture("steering_recenter_gesture"),
             plane,
             helicopter,
-            motorcycle: LateralSettings::read(&map, &MOTORCYCLE_KEYS),
-            boat: LateralSettings::read(&map, &BOAT_KEYS),
+            motorcycle,
+            boat,
+            quad: LateralSettings::read_override(&map, &QUAD_KEYS, motorcycle),
+            bicycle: LateralSettings::read_override(&map, &BICYCLE_KEYS, motorcycle),
+            watercraft: LateralSettings::read_override(&map, &WATERCRAFT_KEYS, boat),
             menu_vk,
             keyboard_menu,
             controller_menu,
@@ -1076,7 +1353,7 @@ mod host_config {
 
     use crate::pengvin::abi::{self, Config, ConfigId, Utf8};
 
-    use super::{ActivationMode, DrivingMode, GyroSpace, Settings, SteeringTuning, TouchGate, mutate_live, update_and_save};
+    use super::{ActivationMode, DrivingMode, GyroSpace, Settings, TouchGate, update_and_save};
 
     const ACTIVATION_OPTIONS: [Utf8; 4] = [
         Utf8::new("Hold L2"),
@@ -1227,7 +1504,7 @@ mod host_config {
         }
     }
 
-    fn guard(f: impl FnOnce()) {
+    fn guard<T>(f: impl FnOnce() -> T) {
         let _ = catch_unwind(AssertUnwindSafe(f));
     }
 
@@ -1292,24 +1569,39 @@ mod host_config {
         guard(|| mutate_and_persist(|s| s.steering_tuning_mut().sensitivity = (v as f32).clamp(0.2, 5.0)));
     }
     unsafe extern "C" fn on_steering_dz(_: usize, _: ConfigId, v: f64) {
-        guard(|| mutate_and_persist(|s| s.steering_tuning_mut().deadzone_deg = (v as f32).clamp(0.0, 15.0)));
+        guard(|| {
+            let s = mutate_and_persist(|s| s.steering_tuning_mut().set_deadzone((v as f32).clamp(0.0, 15.0)));
+            if let Some((cfg, ids)) = binding()
+                && let Some(id) = ids.steering_deadzone_deg
+                && s.steering_tuning().deadzone_deg as f64 != v
+            {
+                cfg.set_float(id, f64::from(s.steering_tuning().deadzone_deg));
+            }
+        });
     }
     unsafe extern "C" fn on_steering_lock(_: usize, _: ConfigId, v: f64) {
-        guard(|| mutate_and_persist(|s| s.steering_tuning_mut().lock_deg = (v as f32).clamp(10.0, 90.0)));
+        guard(|| {
+            let s = mutate_and_persist(|s| s.steering_tuning_mut().set_lock((v as f32).clamp(10.0, 90.0)));
+            if let Some((cfg, ids)) = binding()
+                && let Some(id) = ids.steering_lock_deg
+                && s.steering_tuning().lock_deg as f64 != v
+            {
+                cfg.set_float(id, f64::from(s.steering_tuning().lock_deg));
+            }
+        });
     }
     unsafe extern "C" fn on_recenter_button(_: usize, _: ConfigId) {
         guard(crate::steering::request_recenter);
     }
     unsafe extern "C" fn on_reset_button(_: usize, _: ConfigId) {
-        guard(|| update_and_save(Settings::default()));
+        guard(super::reset_and_save);
     }
 
-    fn mutate_and_persist(f: impl FnOnce(&mut Settings)) {
-        mutate_live(f);
-        let s = super::current();
-        if let Some(path) = super::ini_path_clone() {
-            let _ = s.save(&path);
-        }
+    fn mutate_and_persist(f: impl FnOnce(&mut Settings)) -> Settings {
+        let before = super::current();
+        let mut after = before;
+        f(&mut after);
+        update_and_save(before, after)
     }
 
     /// Registers GyroAim settings with PengVIn's `ConfigApi` so they appear in
@@ -1487,7 +1779,7 @@ mod host_config {
             auto_calibrate: cfg.register_bool(
                 "auto_calibrate",
                 "Auto-Calibrate Rest Bias",
-                "Automatically learn tiny rest gyro drift while inactive.",
+                "Learn sensor drift while the controller is still and camera gyro is idle. Sony HID aiming, steering and flight share the correction.",
                 d.auto_calibrate,
                 Some(on_auto_calibrate),
                 0,
@@ -1563,26 +1855,22 @@ mod host_config {
         // Later every change is saved to the INI too, so the INI is never older, and it
         // may have been edited by hand since: then it seeds the host config.
         if first_start && host_has_saved_settings(cfg, ids, d) {
-            let mut s = read_host(cfg, ids, d);
-            let ini = super::current();
-            s.menu_vk = ini.menu_vk;
-            s.check_updates = ini.check_updates;
-            apply_env_overrides(&mut s);
-            if let Some(path) = super::ini_path_clone() {
-                let _ = s.save(&path);
+            let s = read_host(cfg, ids, d);
+            let mut ini = super::INI.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(file) = ini.as_mut()
+                && let Ok((text, _)) = file.read()
+                && text == super::DEFAULT_INI
+            {
+                let mut edits = super::IniEdits::default();
+                edits.record(d, s);
+                file.pending.0.extend(edits.0);
+                let text = file.save_pending(text);
+                let loaded = Settings::parse_with_env(&text, |key| std::env::var(key).ok());
+                super::set_live(loaded);
+                return loaded;
             }
-            super::set_live(s);
-            s
-        } else {
-            let mut s = super::current();
-            apply_env_overrides(&mut s);
-            if let Some(path) = super::ini_path_clone() {
-                let text = std::fs::read_to_string(&path).unwrap_or_default();
-                sync_to_host(Settings::parse_with_env(&text, |_| None));
-            }
-            super::set_live(s);
-            s
         }
+        super::reload_from_disk().unwrap_or_else(super::current)
     }
 
     fn host_has_saved_settings(cfg: Config, ids: ConfigIds, d: Settings) -> bool {
@@ -1679,55 +1967,10 @@ mod host_config {
         tuning.sensitivity = f32_field(ids.steering_sensitivity, defaults.sensitivity, 0.2, 5.0);
         tuning.deadzone_deg = f32_field(ids.steering_deadzone_deg, defaults.deadzone_deg, 0.0, 15.0);
         tuning.lock_deg = f32_field(ids.steering_lock_deg, defaults.lock_deg, 10.0, 90.0);
+        tuning.set_deadzone(tuning.deadzone_deg);
         s
     }
 
-    fn apply_env_overrides(s: &mut Settings) {
-        let env = Settings::parse_with_env("", |k| std::env::var(k).ok());
-        let d = Settings::default();
-        macro_rules! apply {
-            ($($field:ident),* $(,)?) => {$(
-                if env.$field != d.$field {
-                    s.$field = env.$field;
-                }
-            )*};
-        }
-        apply!(
-            enabled,
-            gain_x,
-            gain_y,
-            sniper_gain_x,
-            sniper_gain_y,
-            smoothing_ms,
-            tightening_dps,
-            deadzone_dps,
-            accel_max,
-            accel_min_dps,
-            accel_max_dps,
-            activation,
-            space,
-            driving,
-            auto_calibrate,
-            touch_gate,
-            steering,
-            steering_invert,
-            steering_touch_gate,
-            shoulder_clutch,
-            menu_vk,
-            keyboard_menu,
-            controller_menu,
-            check_updates,
-        );
-        let values = s.steering_tuning().values();
-        let overrides = env.steering_tuning().values();
-        let defaults = d.steering_tuning().values();
-        *s.steering_tuning_mut() = SteeringTuning::from_values(std::array::from_fn(|i| {
-            if overrides[i] != defaults[i] { overrides[i] } else { values[i] }
-        }));
-    }
-
-    /// Pushes every registered setting to the host (used when seeding a new
-    /// PengVIn config from `GyroAim.ini` and on Reset to Defaults).
     pub fn sync_to_host(s: Settings) {
         let Some((cfg, ids)) = binding() else {
             return;
@@ -1867,9 +2110,50 @@ pub fn clear_host_binding() {
     host_config::clear_binding();
 }
 
-#[cfg(pengvin)]
-pub(crate) fn ini_path_clone() -> Option<PathBuf> {
-    INI_PATH.read().unwrap_or_else(|e| e.into_inner()).clone()
+fn gain_percent(value: f32) -> String {
+    ((value.abs() * 100.0).round() as i32).to_string()
+}
+
+fn edit_ini(existing: &str, edits: BTreeMap<&str, Option<String>>) -> String {
+    let mut found = std::collections::BTreeSet::new();
+    let mut text = String::with_capacity(existing.len() + edits.len() * 24);
+    for line in existing.split_inclusive('\n') {
+        let body = line.trim_end_matches(['\r', '\n']);
+        let trimmed = body.trim_start();
+        if !trimmed.starts_with(['#', ';', '['])
+            && let Some((key, rest)) = trimmed.split_once('=')
+            && let Some((key, value)) = edits.get_key_value(key.trim().to_ascii_lowercase().as_str())
+        {
+            found.insert(*key);
+            let indent = &body[..body.len() - trimmed.len()];
+            let ending = &line[body.len()..];
+            let comment = rest.find(['#', ';']).map(|at| &rest[at..]);
+            if let Some(value) = value {
+                text.push_str(&format!("{indent}{key} = {value}"));
+                if let Some(comment) = comment {
+                    text.push_str("  ");
+                    text.push_str(comment);
+                }
+                text.push_str(ending);
+            } else if let Some(comment) = comment {
+                text.push_str(indent);
+                text.push_str(comment);
+                text.push_str(ending);
+            }
+        } else {
+            text.push_str(line);
+        }
+    }
+    let ending = if existing.contains("\r\n") { "\r\n" } else { "\n" };
+    for (key, value) in edits {
+        if let Some(value) = value && !found.contains(key) {
+            if !text.is_empty() && !text.ends_with('\n') {
+                text.push_str(ending);
+            }
+            text.push_str(&format!("{key} = {value}{ending}"));
+        }
+    }
+    text
 }
 
 fn parse_ini(text: &str) -> HashMap<String, String> {
@@ -1880,7 +2164,7 @@ fn parse_ini(text: &str) -> HashMap<String, String> {
             continue;
         }
         if let Some((key, val)) = trimmed.split_once('=') {
-            let val = val.split('#').next().unwrap_or(val).trim();
+            let val = val.split(['#', ';']).next().unwrap_or(val).trim();
             out.insert(key.trim().to_ascii_lowercase(), val.to_string());
         }
     }
@@ -1917,6 +2201,274 @@ pub fn parse_smoothing_ms(raw: Option<&str>) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    struct TempIni(PathBuf);
+
+    impl TempIni {
+        fn new() -> Self {
+            static NEXT_ID: AtomicU64 = AtomicU64::new(0);
+            Self(std::env::temp_dir().join(format!(
+                "gviro-ini-{}-{}.ini", std::process::id(), NEXT_ID.fetch_add(1, Ordering::Relaxed)
+            )))
+        }
+    }
+
+    impl Drop for TempIni {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_file(&self.0);
+        }
+    }
+
+    const PRECISE_INI: &str = concat!(
+        "check_updates = true  # enabled by choice\r\n",
+        "steering_speed_softening = 0.2340\r\n",
+        "  Helicopter_Deadzone_deg = 1.240  # precision matters\r\n",
+        "motorcycle = true\r\n",
+        "motorcycle_sensitivity = 1.2345\r\n",
+        "quad = false\r\n",
+        "quad_sensitivity = 2.5\r\n",
+        "smoothing_ms = high\r\n",
+        "plane_touch_gate = future_value\r\n",
+        "unknown_key = 42",
+    );
+
+    fn save_edit(file: &mut IniFile, before: Settings, after: Settings) -> Settings {
+        let mut edits = IniEdits::default();
+        edits.record(before, after);
+        file.apply_edits(edits, after, |_| None).0
+    }
+
+    #[test]
+    fn startup_only_creates_missing_ini_files() {
+        let path = TempIni::new();
+        let mut file = IniFile::new(&path.0);
+        assert_eq!(file.read().unwrap(), (DEFAULT_INI.to_string(), true));
+        assert_eq!(file.read().unwrap(), (DEFAULT_INI.to_string(), false));
+
+        let bad_bytes = b"\xff\xfe\xff";
+        std::fs::write(&path.0, bad_bytes).unwrap();
+        assert_eq!(file.read().unwrap_err().kind(), io::ErrorKind::InvalidData);
+        let before = Settings::default();
+        let after = Settings { check_updates: false, ..before };
+        assert_eq!(save_edit(&mut file, before, after), after);
+        assert_eq!(std::fs::read(&path.0).unwrap(), bad_bytes);
+        assert_eq!(file.pending.0.len(), 1);
+    }
+
+    #[test]
+    fn settings_switch_only_edits_its_own_line() {
+        let path = TempIni::new();
+        let mut file = IniFile::new(&path.0);
+        std::fs::write(&path.0, PRECISE_INI).unwrap();
+        let before = Settings::parse_with_env(PRECISE_INI, |_| None);
+        let after = Settings { check_updates: false, ..before };
+        assert_eq!(save_edit(&mut file, before, after), after);
+        let saved = std::fs::read_to_string(&path.0).unwrap();
+        assert_eq!(saved, PRECISE_INI.replacen(" = true", " = false", 1));
+        assert_eq!(Settings::parse_with_env(&saved, |_| None), after);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn locked_ini_recovers_on_a_switch_edit_or_reload() {
+        use std::os::windows::fs::OpenOptionsExt;
+        for edit_while_locked in [false, true] {
+            let path = TempIni::new();
+            let mut file = IniFile::new(&path.0);
+            std::fs::write(&path.0, PRECISE_INI).unwrap();
+            let lock = std::fs::OpenOptions::new().read(true).share_mode(0).open(&path.0).unwrap();
+            assert_eq!(file.read().unwrap_err().raw_os_error(), Some(32));
+
+            let before = Settings::default();
+            let after = Settings { check_updates: false, ..before };
+            if edit_while_locked {
+                assert_eq!(save_edit(&mut file, before, after), after);
+                assert_eq!(file.pending.0.len(), 1);
+            }
+            drop(lock);
+            assert_eq!(std::fs::read_to_string(&path.0).unwrap(), PRECISE_INI);
+            let recovered = if edit_while_locked {
+                let (text, _) = file.read().unwrap();
+                Settings::parse_with_env(&file.save_pending(text), |_| None)
+            } else {
+                save_edit(&mut file, before, after)
+            };
+            let expected = PRECISE_INI.replacen(" = true", " = false", 1);
+            assert_eq!(std::fs::read_to_string(&path.0).unwrap(), expected);
+            assert_eq!(recovered, Settings::parse_with_env(&expected, |_| None));
+            assert!(file.pending.0.is_empty());
+        }
+    }
+
+    #[test]
+    fn saving_child_edits_snapshots_inherited_profiles_once() {
+        let path = TempIni::new();
+        let mut file = IniFile::new(&path.0);
+        let original = "motorcycle_sensitivity = 2.345\nboat_sensitivity = 3.456\n";
+        std::fs::write(&path.0, original).unwrap();
+        let before = Settings::parse_with_env(original, |_| None);
+        let mut parents = before;
+        parents.motorcycle.enabled = true;
+        parents.boat.enabled = true;
+        save_edit(&mut file, before, parents);
+        let load = || Settings::parse_with_env(&std::fs::read_to_string(&path.0).unwrap(), |_| None);
+        assert_eq!(load(), parents);
+        assert!(parents.quad.is_none() && parents.bicycle.is_none() && parents.watercraft.is_none());
+
+        let mut children = parents;
+        children.quad_mut().invert = true;
+        children.bicycle_mut().enabled = false;
+        children.watercraft_mut().invert = true;
+        save_edit(&mut file, parents, children);
+        assert_eq!(load(), children);
+
+        let mut reedited = children;
+        reedited.motorcycle.tuning_mut().sensitivity = 1.0;
+        reedited.boat.tuning_mut().sensitivity = 1.0;
+        save_edit(&mut file, children, reedited);
+        assert_eq!(load(), reedited);
+        assert_eq!(reedited.quad().tuning().sensitivity, 2.345);
+        assert_eq!(reedited.bicycle().tuning().sensitivity, 2.345);
+        assert_eq!(reedited.watercraft().tuning().sensitivity, 3.456);
+    }
+
+    #[test]
+    fn saving_parent_edits_preserves_existing_partial_child_profiles() {
+        let path = TempIni::new();
+        let mut file = IniFile::new(&path.0);
+        let original = concat!(
+            "motorcycle = true\nmotorcycle_sensitivity = 2.345\nquad_invert = true\n",
+            "boat = true\nboat_balanced_lock_deg = 25.678\nwatercraft = false\n",
+        );
+        std::fs::write(&path.0, original).unwrap();
+        let before = Settings::parse_with_env(original, |_| None);
+        let mut after = before;
+        after.motorcycle.tuning_mut().sensitivity = 1.0;
+        after.boat.profile = SteeringProfile::Balanced;
+        after.boat.tuning_mut().lock_deg = 60.0;
+        save_edit(&mut file, before, after);
+
+        let saved = std::fs::read_to_string(&path.0).unwrap();
+        let restored = Settings::parse_with_env(&saved, |_| None);
+        assert_eq!(restored, after);
+        assert!(saved.contains("quad_sensitivity = 2.345\n"));
+        assert!(saved.contains("watercraft_balanced_lock_deg = 25.678\n"));
+        assert!(restored.bicycle.is_none());
+    }
+
+    #[test]
+    fn ini_and_environment_angles_leave_five_degrees_on_every_vehicle_axis() {
+        let mut ini = String::new();
+        let profiles = ["", "_responsive", "_balanced", "_comfort"];
+        for vehicle in ["steering", "motorcycle", "quad", "bicycle", "boat", "watercraft"] {
+            for profile in profiles {
+                ini.push_str(&format!("{vehicle}{profile}_deadzone_deg = 15\n{vehicle}{profile}_lock_deg = 10\n"));
+            }
+        }
+        ini.push_str(concat!(
+            "plane_deadzone_deg = 15\nplane_roll_lock_deg = 10\nplane_pitch_lock_deg = 25\n",
+            "helicopter_deadzone_deg = 15\nhelicopter_roll_lock_deg = 35\nhelicopter_pitch_lock_deg = 10\n",
+        ));
+        let s = Settings::parse_with_env(&ini, |key| match key {
+            "LARP_DS_GYRO_STEERING_DEADZONE" | "LARP_DS_GYRO_PLANE_DEADZONE" => Some("14.5".into()),
+            _ => None,
+        });
+        for profiles in [
+            s.steering_profiles, s.motorcycle.profiles, s.quad().profiles, s.bicycle().profiles,
+            s.boat.profiles, s.watercraft().profiles,
+        ] {
+            for tuning in profiles {
+                assert_eq!((tuning.deadzone_deg, tuning.lock_deg), (5.0, 10.0));
+            }
+        }
+        assert_eq!((s.plane.deadzone_deg, s.plane.roll_lock_deg, s.plane.pitch_lock_deg), (5.0, 10.0, 25.0));
+        assert_eq!((s.helicopter.deadzone_deg, s.helicopter.roll_lock_deg, s.helicopter.pitch_lock_deg), (5.0, 35.0, 10.0));
+    }
+
+    #[test]
+    fn restoring_inheritance_removes_optional_overrides_and_preserves_comments() {
+        let ini = concat!(
+            "[Settings]\n",
+            "motorcycle = true\n",
+            "boat = true\n",
+            "# Quad notes\n",
+            "  QUAD = true # Keep this note\n",
+            "quad_lock_deg = 33\n",
+            "quad_balanced_expo = 0.13\n",
+            "quad_third_party_key = enabled\n",
+            "bicycle = true\n",
+            "watercraft = true\n",
+        );
+        let shared = Settings { quad: None, bicycle: None, watercraft: None, ..Settings::default() };
+        let edited = shared.render_ini(ini, |_| None);
+        let reset = Settings::parse_with_env(&edited, |_| None);
+        assert!(reset.quad.is_none() && reset.bicycle.is_none() && reset.watercraft.is_none());
+        assert_eq!((*reset.quad(), *reset.bicycle(), *reset.watercraft()),
+            (reset.motorcycle, reset.motorcycle, reset.boat));
+        assert!(edited.contains("# Quad notes\n  # Keep this note\n"));
+        assert!(edited.contains("quad_third_party_key = enabled\n"));
+        assert!(!edited.contains("quad_balanced_expo"));
+
+        let existing = Settings::parse_with_env(ini, |_| None);
+        let saved = existing.render_ini(ini, |_| None);
+        let reloaded = Settings::parse_with_env(&saved, |_| None);
+        assert_eq!((reloaded.quad, reloaded.bicycle, reloaded.watercraft),
+            (existing.quad, existing.bicycle, existing.watercraft));
+
+        let changed_parent = edited.replace("motorcycle = false", "motorcycle = true")
+            .replace("boat = false", "boat = true");
+        let inherited = Settings::parse_with_env(&changed_parent, |_| None);
+        assert!(inherited.quad().enabled && inherited.bicycle().enabled && inherited.watercraft().enabled);
+    }
+
+    #[test]
+    fn new_vehicle_profiles_survive_parent_edits_and_reload() {
+        let path = TempIni::new();
+        let mut file = IniFile::new(&path.0);
+        let (ini, created) = file.read().unwrap();
+        assert!(created);
+        let fresh = Settings::parse_with_env(&ini, |_| None);
+        assert_eq!(fresh.quad().profile, SteeringProfile::Responsive);
+        assert_eq!(fresh.bicycle().profile, SteeringProfile::Responsive);
+        assert_eq!(fresh.watercraft().profile, SteeringProfile::Balanced);
+        assert!(!fresh.quad().enabled && !fresh.bicycle().enabled && !fresh.watercraft().enabled);
+
+        let mut changed = fresh;
+        changed.motorcycle.enabled = true;
+        changed.motorcycle.profile = SteeringProfile::Comfort;
+        changed.boat.enabled = true;
+        changed.boat.profile = SteeringProfile::Responsive;
+        changed.boat.tuning_mut().sensitivity = 1.8;
+        save_edit(&mut file, fresh, changed);
+        let reloaded = Settings::parse_with_env(&file.read().unwrap().0, |_| None);
+        assert_eq!(reloaded, changed);
+        assert_eq!(reloaded.quad(), fresh.quad());
+        assert_eq!(reloaded.bicycle(), fresh.bicycle());
+        assert_eq!(reloaded.watercraft(), fresh.watercraft());
+    }
+
+    #[test]
+    fn new_vehicle_sections_inherit_existing_settings_until_edited() {
+        let old = "motorcycle = true\nmotorcycle_mode = side_tilt\nboat = true\nboat_invert = true\n";
+        let mut settings = Settings::parse_with_env(old, |_| None);
+        assert_eq!(settings.quad(), settings.motorcycle());
+        assert_eq!(settings.bicycle(), settings.motorcycle());
+        assert_eq!(settings.watercraft(), settings.boat());
+        let saved = settings.render_ini(old, |_| None);
+        for prefix in ["quad", "bicycle", "watercraft"] {
+            assert!(!saved.lines().any(|line| line.starts_with(prefix)));
+        }
+
+        settings.quad_mut().enabled = false;
+        settings.watercraft_mut().invert = false;
+        let saved = settings.render_ini(old, |_| None);
+        let restored = Settings::parse_with_env(&saved, |_| None);
+        assert!(!restored.quad().enabled);
+        assert!(restored.motorcycle().enabled);
+        assert_eq!(restored.bicycle(), restored.motorcycle());
+        assert!(!restored.watercraft().invert);
+        assert!(restored.boat().invert);
+    }
 
     #[test]
     fn motorcycle_profiles_round_trip_and_restore_independently() {
@@ -2102,7 +2654,7 @@ mod tests {
         assert!(saved.contains("sensitivity_x = 175  # tuned for sniping\n"));
         assert!(saved.contains("custom_thing = 1\n"));
         // The env override (40) is not written; the file value stays.
-        assert!(saved.contains("smoothing_ms = 10.0\n"));
+        assert!(saved.contains("smoothing_ms = 10\n"));
         // Keys missing from the file are appended.
         assert!(saved.contains("check_updates = true\n"));
         let reread = Settings::parse_with_env(&saved, |_| None);

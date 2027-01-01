@@ -95,8 +95,9 @@ pub fn toggle() {
 
 /// Reloads `GyroAim.ini`, preserving any active `LARP_DS_GYRO_*` overrides.
 pub fn reload() {
-    let s = config::reload_from_disk();
-    tracing::info!(enabled = s.enabled, activation = ?s.activation, driving = ?s.driving, space = ?s.space, "GyroAim reloaded settings from GyroAim.ini");
+    if let Some(s) = config::reload_from_disk() {
+        tracing::info!(enabled = s.enabled, activation = ?s.activation, driving = ?s.driving, space = ?s.space, "GyroAim reloaded settings from GyroAim.ini");
+    }
 }
 
 /// A key press. `true` keeps it from the game.
@@ -391,6 +392,11 @@ fn draw_menu(p: &Painter, view: &View, width: f32, total: f32) {
     let value_w = if view.remap { REMAP_VALUE_W } else { VALUE_W };
     for (line, (i, item)) in view.rows.iter().enumerate().skip(view.top).take(ITEM_COUNT).enumerate() {
         let row = (list_top + line as f32 * ROW_H, ROW_H);
+        if item.kind == Kind::Heading {
+            p.fill(0.0, row.0, width, ROW_H, HEADER);
+            p.text(&item.label, PAD_X, row, small, inner, ACCENT, LEFT);
+            continue;
+        }
         let selected = i == view.sel;
         if selected {
             p.fill(0.0, row.0, width, ROW_H, SELECTION);

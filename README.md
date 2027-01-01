@@ -2,7 +2,7 @@
 
 Standalone pure-Rust 6-DOF gyro aiming & tilt steering mod for [VODKA](https://github.com/skuza-oss/vodka), **Larp More Better** (`v0.6.3`), and **Tequila** (GTA VI Xbox Series build `1.0.2.1`).
 
-Use the [standalone DLL](#standalone-windows-build) with a compatible Windows layer, or install the [VISE ASI](#vodka-continued-with-vise). The VISE plugin adds an in-game Settings page and drives the game's car steering and aircraft axes directly.
+Use the [standalone DLL](#standalone-windows-build) with a compatible Windows layer, or install the [VISE ASI](#vodka-continued-with-vise). The VISE plugin adds an in-game Settings page and drives the game's steering and flight axes directly.
 
 https://github.com/user-attachments/assets/f190e0f2-e044-44b1-95f0-b73130ab2c6f
 
@@ -10,15 +10,24 @@ https://github.com/user-attachments/assets/f190e0f2-e044-44b1-95f0-b73130ab2c6f
 
 [All menu screenshots](screenshots/menu-gallery.md).
 
-**VISE pause menu.** Open **Pause → VISE Plugins → gVIro Aim**. Select **Steering Mode** to see how Auto (Grip) blends the two steering gestures.
+**VISE pause menu.** Open **Pause → VISE Plugins → gVIro Aim → 4 Wheels**. Select **Steering Mode** under **Cars & Trucks** to see how Auto (Grip) blends the two steering gestures.
 
-![Native Steering tab with Auto (Grip) selected and both diagrams visible](screenshots/vise-steering.jpg)
+![Current VISE pause menu showing the 4 Wheels tab, Auto Grip diagrams, and PlayStation prompts](screenshots/gallery/vise-4-wheels.jpg)
+
+**Windows settings overlay.** The Windows and PengVIn overlays share the tab layout with the VISE pause page. Some controls depend on the build and runtime.
+
+![Current Windows settings overlay over the airport runway](screenshots/gallery/overlay-4-wheels.jpg)
+
+<details>
+<summary>Both menus before the Motorcycle, Boat and Heli tabs</summary>
+
+![Native Steering tab before the additional vehicle tabs](screenshots/vise-steering.jpg)
 
 [Plane](screenshots/vise-plane.jpg) · [Aiming](screenshots/vise-aiming.jpg) · [Other](screenshots/vise-other.jpg) · [Remapping](screenshots/vise-remapping.jpg)
 
-**Settings overlay.** The Windows and PengVIn overlays share the tab layout with the VISE pause page. Some controls depend on the build and runtime.
+![Windows settings overlay over the airport runway before the additional vehicle tabs](screenshots/overlay.jpg)
 
-![Windows settings overlay over the airport runway, with Steering, Plane, Aiming, Other and Remapping tabs](screenshots/overlay.jpg)
+</details>
 
 ## Compatibility
 
@@ -64,7 +73,7 @@ Settings and remap rules below describe the Windows builds. See the PengVIn READ
 - **Update notice:** once per session GyroAim asks GitHub for the latest release. If a newer one is out, a notice pops up at the top of the game for a few seconds and the overlay header shows it; press `U` / `Y` in the overlay to open the download page. Turn it off with `check_updates = false`.
 - **Advanced DualSense / DS4 features (ported from `joisful/vodka-dualsense`):**
   - **Touchpad gate (`touch_gate`):** Enable gyro only while touching the DualSense or DualShock 4 touchpad, or use contact to pause gyro temporarily.
-  - **Gyro steering (`steering`):** Lower one grip with the controller flat, or turn the controller like a wheel when holding it upright. **Auto (Grip)** blends those gestures by default. Sensitivity, deadzone and full-input angle are configurable. Steering centers on vehicle entry and on a quick **two-finger touchpad tap**, and pauses gyro aiming while steering is live.
+  - **Gyro steering (`steering`):** Lower one grip with the controller flat, or turn the controller like a wheel when holding it upright. **Auto (Grip)** blends those gestures by default. Sensitivity, deadzone and full-input angle are configurable. Steering takes priority over camera gyro while a fresh motion sample is available. Use **Reset Center** to set a new neutral grip.
 
 - **Steam Controller & extra-button remapping (experimental, new in v0.3.0):**
   - Maps inputs XInput can't carry (2026 Steam Controller grips and trackpads, plus extra buttons on other non-Sony SDL3 gyro pads) to Xbox buttons, keyboard keys or mouse buttons
@@ -98,32 +107,69 @@ The ASI requires a runner with [VISE](https://github.com/letilav0/VISE) and a gy
 
 1. Close the game. Download `GyroAim-VISE-<version>-win64.zip` from the release page and copy `GyroAim.asi` to the active VISE installation's `plugins\` folder. When migrating from the standalone build, move `mods\GyroAim.dll` out of the loader's search path so only the ASI loads.
 2. Keep any existing `GyroAim.ini` and `GyroRemap.ini` in the runner's `mods\` directory. The plugin creates a default `GyroAim.ini` if none exists. If the renderer has built-in gyro aiming enabled, turn it off to avoid double input.
-3. Launch the runner with VISE enabled. Open **Pause → VISE Plugins → gVIro Aim**. Enable **Gyro Steering** in **Steering**, or **Gyro Flight** in **Plane**. Under **Other**, **Keyboard Menu Shortcut** and **Controller Menu Shortcut** independently control the fallback overlay.
+3. Launch the runner with VISE enabled. Open **Pause → VISE Plugins → gVIro Aim**. Enable **Gyro Steering** under **4 Wheels → Cars & Trucks**, or **Gyro Flight** under **Aircraft → Planes**. Under **Other**, **Keyboard Menu Shortcut** and **Controller Menu Shortcut** independently control the fallback overlay.
 4. Take the driver's seat of a car or the pilot's seat of a fixed-wing plane. Check `mods\GyroAim.log` for `steering_output="VISE"` and the controller connection if the gyro does not respond.
 
 The VISE Settings page lives in Pause so each mod does not need its own menu shortcut. The keyboard and controller shortcuts remain optional ways to reach the standalone overlay.
 
-The **Steering** tab holds car sensitivity, deadzone, lock angle, inversion, response curve, and a separate smoothing setting. Gravity corrects a near-center angle while you raise the controller and preserves the angle of a held turn. On Native, smaller gyro movements are softened at parking and city speeds, while tight turns reach full lock with less rotation. This assist fades out by 34 km/h. The left stick is always available, and countersteering progressively hands control back to it. Throttle and brake use their usual controls.
+**4 Wheels → Cars & Trucks** holds road steering sensitivity, deadzone, lock angle, inversion, response curve, and smoothing. With Auto (Grip), lower one grip when the controller is flat and turn the controller like a wheel when it is upright. Gravity corrects a near-center angle while you raise the controller and preserves the angle of a held turn. On Native, smaller gyro movements are softened at parking and city speeds, while tight turns reach full lock with less rotation. This assist fades out by 34 km/h. The left stick is always available, and countersteering progressively hands control back to it. Throttle and brake use their usual controls.
 
-Choose **Custom**, **Responsive**, **Balanced**, or **Comfort** under **Steering Profile**. An existing INI keeps its selected profiles. Cars, motorcycles and boats with no saved profile keep their original sliders in **Custom**. Each profile saves its own sensitivity, deadzone, lock angle, response curve, smoothing and high-speed softening. **Restore Selected Profile** returns that profile to its original values. For Custom, that means the factory values. Inversion, gyro activation and the touchpad gate are shared across profiles. New files select **Balanced** for cars, trucks and motorcycles and **Comfort** for boats. Gyro steering starts off for each type.
+Choose **Custom**, **Responsive**, **Balanced**, or **Comfort** under **Steering Profile**. Each profile saves its own sensitivity, deadzone, lock angle, response curve, smoothing and high-speed softening. **Restore Selected Profile** returns that profile to its original values. For Custom, that means the factory values. Inversion, gyro activation and the touchpad gate are shared across profiles.
+
+A new `GyroAim.ini` starts with gyro steering off for every type. Enable it in the section you want to use.
+
+| Tab | Vehicle | Starting profile | INI key |
+| --- | --- | --- | --- |
+| 4 Wheels | Cars and trucks | **Balanced** | `steering_profile` |
+| 4 Wheels | Quads | **Responsive** | `quad_profile` |
+| 2 Wheels | Motorcycles | **Balanced** | `motorcycle_profile` |
+| 2 Wheels | Bicycles | **Responsive** | `bicycle_profile` |
+| Marine | Boats | **Comfort** | `boat_profile` |
+| Marine | Jet skis | **Balanced** | `watercraft_profile` |
+
+**Balanced** suits everyday driving. **Responsive** reaches full lock with less tilt and uses less smoothing. **Comfort** softens small movements and smooths turns more. Planes and helicopters use separate roll and pitch settings.
+
+Updating the plugin keeps your saved profiles and sliders. If your INI has no profile selection for cars, motorcycles or boats, those controls keep using **Custom**.
 
 **Steering Mode** selects how a gesture is read, independently of the profile. **Wheel (A)** uses rotation in the controller face. **Side Tilt (B)** uses rotation about the line from the center of the triggers to the gap between the grips. Lower one grip to steer to that side. **Auto (Grip)** is the default when no mode is saved. It uses Side Tilt with the controller flat or its trigger edge lowered, and gradually blends into Wheel as the triggers rise toward an upright grip. It blends angular movements, preserving the current steering angle while your grip changes. Highlight **Steering Mode** to see its diagram in the right-hand panel. Auto shows Side Tilt on the left and Wheel on the right.
 
-To diagnose car steering on Native, turn on **Record Steering Inputs** in the **Steering** tab and drive with gyro steering enabled. The rolling buffer keeps up to the last 10 minutes, including controller motion, touchpad state, recentering decisions, the left-stick and gyro commands, vehicle speed, and steering angle. Turning off recording pauses it and keeps the buffer in memory. Choose **Save Steering Capture** after reproducing the issue to stop recording and export the CSV files to `mods\GyroAim-captures` before closing the game. Recording starts off in every game session and does not capture keyboard input.
+Use **Record Inputs** in the diagnostic section for the vehicle type. Diagnostics are at the bottom of each vehicle tab, in the same order as the sections above. Each VISE vehicle type has a separate rolling buffer of up to 10 minutes of active recording. Pausing the recorder or leaving that vehicle type stops its timer. CSV timestamps still show the time between segments. A buffer receives data only while you are at the controls of that type with its gyro mode enabled. You can arm several types and switch off any recorder to pause it.
 
-For motorcycles, enable **Motorcycle → Gyro Steering** in the VISE build. This tab has independent gesture, touchpad, inversion and profile controls. The left stick remains available, and throttle and brake keep their normal controls. Motorcycle steering is off by default. Its INI keys use the `motorcycle` prefix in place of `steering`. Seat selection and independent settings have automated coverage. Motorcycle handling has not been tested in game.
+**Save Capture** stops only that recorder and exports its CSVs to a vehicle-named folder in `mods\GyroAim-captures`. Captures include the controller stream, game input and vehicle speed and model. Aircraft exports include both roll and pitch. In `vehicle.csv`, `gyro_active` means the selected pad has a fresh motion sample and its touchpad gate allows input. It can still read 1 at neutral. Save the capture before closing the game. Recording starts off in every game session.
 
-**Boat → Gyro Steering** offers the same tuning with separate profiles for boats. The gyro adds lateral steering with manual stick priority. Boat steering is off by default, and its INI keys use the `boat` prefix. Boat handling has not been tested in game.
+**2 Wheels → Motorcycles** has independent gesture, touchpad, inversion and profile controls. The left stick remains available, and throttle and brake keep their usual controls. Motorcycle steering is off by default. Its INI keys use the `motorcycle` prefix.
+
+**Marine → Boats** offers the same tuning for boat steering. The gyro adds lateral steering with manual stick priority. Boat steering is off by default, and its INI keys use the `boat` prefix.
 
 **High-Speed Center Softening (%)** reduces small gyro corrections by up to the displayed percentage. The effect starts at 25 km/h, reaches the displayed percentage at 100 km/h and stays at that level above 100 km/h. The full gyro input and the left stick keep their range. The VISE build uses HID and SDL3 for controller input and leaves XInput-only remapping to the standalone build.
 
-Enable **Plane → Gyro Flight** in the VISE plugin to fly a fixed-wing plane from the pilot seat. Turn the controller like a yoke to bank, or raise and lower its trigger edge to pitch the nose. The initial grip is the neutral position. A quick two-finger touchpad tap sets a new neutral position. The **Plane** tab has separate roll and pitch sensitivity, full-input angles and inversion, plus a shared deadzone. Moving the left stick takes priority on that axis. Throttle, rudder and landing gear use the usual controls.
+Enable **Aircraft → Planes → Gyro Flight** in the VISE plugin to fly a fixed-wing plane from the pilot seat. Turn the controller like a yoke to bank, or raise and lower its trigger edge to pitch the nose. The initial grip is the neutral position. Use **Reset Center** to set a new neutral position. Planes have separate roll and pitch sensitivity, full-input angles and inversion, plus a shared deadzone. Moving the left stick takes priority on that axis. Throttle, rudder and landing gear use the usual controls.
 
-After a long interruption in motion reports, hold the controller in a neutral grip as the flight controls reconnect.
+In flight, a gap of 250 ms or more in usable motion samples releases both axes. Hold the controller in a neutral grip on reconnect. The first steady sample sets the new roll and pitch center.
 
-**Helicopter → Gyro Helicopter** has its own roll and pitch controls with the same neutral-grip and manual stick behavior. Yaw and collective stay on the usual controls. Helicopter gyro is off by default, and its INI keys use the `helicopter` prefix in place of `plane`.
+**Aircraft → Helicopters → Gyro Helicopter** has its own roll and pitch controls with the same neutral-grip and manual stick behavior. Yaw and collective stay on the usual controls. Helicopter gyro is off by default, and its INI keys use the `helicopter` prefix.
 
-**Aiming**, **Steering**, and **Plane** each have a touchpad gate with **Off**, **Enable on Touch**, and **Pause on Touch**. With **Steering Touchpad Gate → Pause on Touch**, touch a supported pad to pause gyro, hold the controller straight, then release to set a new center. The left stick stays available. A quick two-finger tap resets the steering center in any gate mode. The gate defaults to **Off** if no setting is saved. The optional shortcut in **Other** pauses all gyro input while both shoulder buttons are held together (**L1 + R1** or **LB + RB**).
+Native tests used scripted stick and trigger inputs on the airport runway, in flight and on open water, with sensor input gated off for the comparisons. Tuning the physical controller grip for the additional vehicle types still needs hands-on play.
+
+### Settings scope
+
+The Pause page and Windows overlay open on **Aiming**, followed by **4 Wheels**, **2 Wheels**, **Marine**, **Aircraft**, **Other** and **Remapping**.
+
+| Tab | What its settings control |
+|---|---|
+| **Aiming** | Camera gyro on foot and in vehicles, including activation, touchpad gate, reference space, regular and sniper sensitivity, inversion and filtering. **Camera Gyro in Vehicles** sets the driver's camera activation. Vehicle steering or flight gyro takes priority when active. |
+| **4 Wheels**, **2 Wheels**, **Marine** | Cars and trucks, quads, motorcycles, bicycles, boats and jet skis each have a steering mode, touchpad gate, reset gesture, inversion, profiles and diagnostics. **Restore Selected Profile** resets the six tuning sliders in the current profile. |
+| **Aircraft** | Planes and helicopters each have an enable switch, touchpad gate, reset gesture and deadzone. Sensitivity, full-input angle and inversion are separate for roll and pitch. |
+| **Other** | **Calibration** holds the shared shoulder-button pause and **Auto Calibrate**. On DualSense and DualShock 4, sensor drift correction is shared by aiming, steering and flight. The keyboard and controller shortcuts open the standalone overlay. The update setting applies to the plugin. |
+| **Remapping** | Controller bindings are stored separately from tuning. Rules can have gameplay conditions, such as a vehicle or weapon requirement. |
+
+Each vehicle type and Aiming have a touchpad gate with **Off**, **Enable on Touch** and **Pause on Touch**. Gates default to **Off**. In vehicles, **Pause on Touch** lets you hold the controller in a neutral grip and release the touchpad to recenter. With **Other → Calibration → Hold L1 + R1 / LB + RB to Pause Gyro** enabled, holding both shoulder buttons pauses aiming, steering and flight.
+
+The controller centers when you enter an aircraft, change vehicle type or leave the controls for at least 500 ms. A shorter interruption in the same road or marine category preserves the center, even if you switch vehicles. The plugin stops sending vehicle controls as soon as the seat is unavailable. With **Pause on Touch**, opening the phone or the pause menu while touching the pad keeps your center until you release the pad and a valid motion sample arrives.
+
+If several Sony controllers send motion data, steering follows one controller until it disconnects or stops sending fresh samples for 125 ms on land or water, or 250 ms in flight.
+
+In each vehicle tab, **Reset Center** defaults to **One-Finger Double Tap**. It accepts a capacitive touch, with no physical click. Choose **Two-Finger Tap** for the previous gesture or **Off** to disable manual touch gestures. The gesture works with any Touchpad Gate. The recenter on release in **Pause on Touch** also works when the gesture is off.
 
 The **Aiming** tab holds camera settings. Select **Remapping → Choose a Button or Combo** or **Other → Button Remapping** to open the picker over Pause. Use **Detect a two-button combo** or **Detect a single button**, or open **Browse buttons and combos** to choose manually. Pick when the binding applies. Use **Detect a keyboard key** and confirm the detected key to save, or open **Browse keyboard keys** to choose manually. **Unbound** removes the binding for the selected context directly. Press **Esc** or the controller's back button to go back. Use **Page Up / Page Down** to jump through the lists with a keyboard. Detection times out after ten seconds. Press **Esc** or click **Cancel capture** to stop it early.
 
@@ -132,6 +178,10 @@ The dialog uses PlayStation, Xbox or Nintendo button names based on the controll
 I do not use remapping in regular play. The VISE picker opens, but saving a binding and exercising it end to end in game has not been verified on this branch. There may be regressions in that workflow.
 
 ## Configuration (`GyroAim.ini`)
+
+An edit in the menu saves only the settings you change. If the INI file is locked or unreadable, the plugin keeps your edits in memory and tries to merge them on the next edit or reload. After restoring access, make an edit or reload before quitting to save pending changes. In PengVIn, **Reset Settings to Defaults** resets all recognized settings and preserves unknown keys.
+
+Leave at least 5° between the deadzone and full input. In flight, the shared deadzone must leave that much room for both roll and pitch. If a file leaves less room, the plugin reduces the effective deadzone on load.
 
 Environment variables `LARP_DS_GYRO_*` override values from `GyroAim.ini` when set:
 
@@ -158,7 +208,7 @@ Environment variables `LARP_DS_GYRO_*` override values from `GyroAim.ini` when s
 | `accel` | `LARP_DS_GYRO_ACCEL` | `1.0` | Fast-turn acceleration multiplier (`1.0`–`4.0`) |
 | `accel_min_dps` | `LARP_DS_GYRO_ACCEL_MIN` | `5.0` | Speed where acceleration begins (deg/s) |
 | `accel_max_dps` | `LARP_DS_GYRO_ACCEL_MAX` | `75.0` | Speed where acceleration peaks (deg/s) |
-| `auto_calibrate` | `LARP_DS_GYRO_AUTOCAL` | `true` | Learn rest gyro bias automatically while inactive |
+| `auto_calibrate` | `LARP_DS_GYRO_AUTOCAL` | `true` | Learn sensor drift while the controller is still and camera gyro is idle. Sony HID steering and flight use the same correction. |
 | `touch_gate` | `LARP_DS_GYRO_TOUCH` | `false` | Aiming gate: `false`, `true` for enable on touch, or `pause_while_touched` |
 | `shoulder_clutch` | `LARP_DS_GYRO_SHOULDER_CLUTCH` | `false` | Pause gyro while holding both shoulder buttons |
 | `steering` | `LARP_DS_GYRO_STEERING` | `false` | Tilt-based gyro steering while driving. On Windows, the standalone DLL uses XInput and the VISE ASI uses the car's steering axis. |
@@ -170,7 +220,7 @@ Environment variables `LARP_DS_GYRO_*` override values from `GyroAim.ini` when s
 | `steering_expo` | `LARP_DS_GYRO_STEERING_EXPO` | `0.0` | Blend from a linear response to a softer center (`0.0`–`1.0`) |
 | `steering_profile` | — | `balanced` | Select `custom`, `responsive`, `balanced`, or `comfort`. Existing steering sliders belong to Custom. |
 | `steering_touch_gate` | `LARP_DS_GYRO_STEERING_TOUCH` | `false` | Car steering touchpad gate |
-| `steering_smoothing_ms` | `LARP_DS_GYRO_STEERING_SMOOTHING` | `20.0` | Time constant for smoothing gyro steering only (`0.0`–`100.0` ms) |
+| `steering_smoothing_ms` | `LARP_DS_GYRO_STEERING_SMOOTHING` | `20.0` | Profile smoothing (`0.0`–`100.0` ms). At zero, low-speed assistance can still smooth steering. |
 | `steering_speed_softening` | `LARP_DS_GYRO_STEERING_SPEED_SOFTENING` | `0.0` | Additional center softening at high speed on Native (`0.0`–`0.8`, shown as 0–80% in the menu) |
 | `plane` | `LARP_DS_GYRO_PLANE` | `false` | Enable fixed-wing gyro controls in the VISE build |
 | `plane_roll_sensitivity` / `plane_pitch_sensitivity` | `LARP_DS_GYRO_PLANE_ROLL_SENS` / `LARP_DS_GYRO_PLANE_PITCH_SENS` | `1.0` / `1.0` | Flight axis gain (`0.2`–`5.0`) |
@@ -178,6 +228,14 @@ Environment variables `LARP_DS_GYRO_*` override values from `GyroAim.ini` when s
 | `plane_roll_lock_deg` / `plane_pitch_lock_deg` | `LARP_DS_GYRO_PLANE_ROLL_LOCK` / `LARP_DS_GYRO_PLANE_PITCH_LOCK` | `35.0` / `25.0` | Tilt in degrees for full axis input (`10.0`–`90.0`) |
 | `plane_invert_roll` / `plane_invert_pitch` | `LARP_DS_GYRO_PLANE_INVERT_ROLL` / `LARP_DS_GYRO_PLANE_INVERT_PITCH` | `false` / `false` | Reverse either flight axis |
 | `plane_touch_gate` | `LARP_DS_GYRO_PLANE_TOUCH` | `false` | Flight touchpad gate |
+| `motorcycle` / `boat` | — | `false` | Enable the corresponding VISE steering controls. Use the same suffixes as `steering`, e.g. `boat_mode` and `motorcycle_profile`. |
+| `quad` / `bicycle` / `watercraft` | — | `false` | Enable gyro steering for quads, bicycles or jet skis. Each type has its own profile in a new INI. |
+| `helicopter` | — | `false` | Enable helicopter controls in VISE. Replace `plane_` with `helicopter_` for the axis settings and touchpad gate. |
+| `<type>_recenter_gesture` | — | `double_tap` | Choose `double_tap` (one finger), `two_finger_tap` (one tap) or `off` per vehicle type. |
+
+Use `steering` for cars and trucks, or the vehicle key above (including `plane`) as the type prefix. Steering profiles store their six sliders separately. For example, `boat_lock_deg` changes Custom and `boat_balanced_lock_deg` changes Balanced. The enable switch, mode, inversion, touchpad gate and reset gesture apply across that type's profiles.
+
+If a type has no keys in an existing INI, quads and bicycles follow motorcycle settings and jet skis follow boat settings. The first edit copies the current parent settings. To resume inheritance, close the game and remove the type's switch and all its tuning keys, e.g. `quad` and `quad_*`. **Restore Selected Profile** only resets the active profile's sliders.
 
 ## Remapping (`GyroRemap.ini`)
 

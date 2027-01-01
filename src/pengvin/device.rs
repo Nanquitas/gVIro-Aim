@@ -677,7 +677,7 @@ impl Device {
         for (finger, pad) in self.fingers.iter_mut().zip(r.pads) {
             *finger = pad.map(|at| (at, 0));
         }
-        // A finger on each trackpad counts as two fingers, so tapping both recentres steering.
+        // A contact on each trackpad counts as two fingers for the recenter gesture.
         let point = |id: u8, at: Option<(f32, f32)>| {
             at.map(|(x, y)| TouchPoint { id, x: (x * f32::from(STEAM_PAD)) as u16, y: (y * f32::from(STEAM_PAD)) as u16 })
         };
