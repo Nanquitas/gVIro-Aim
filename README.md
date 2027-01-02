@@ -1,8 +1,25 @@
-# gVIro Aim (`GyroAim.dll`)
+# gVIro Aim (`GyroAim`)
 
-Standalone pure-Rust 6-DOF gyro aiming & tilt steering mod for [VODKA](https://github.com/skuza-oss/vodka), **Larp More Better** (`v0.6.3`), and **Tequila** (GTA VI Xbox Series build `1.0.2.1`).
+Pure-Rust gyro aiming, gyro steering and gyro flight for GTA VI (Xbox Series build `1.0.2.1`) on [VODKA](https://github.com/skuza-oss/vodka), **Larp More Better** (`v0.6.3`), **Tequila** and **PengVIn** (Linux).
 
-Use the [standalone DLL](#standalone-windows-build) with a compatible Windows layer, or install the [VISE ASI](#vodka-continued-with-vise). The VISE plugin adds an in-game Settings page and drives the game's steering and flight axes directly.
+## Which download?
+
+Get the files from the [latest release](https://github.com/SixEyedVixen/gVIro-Aim/releases/latest). Install only one Windows version.
+
+| Your setup | Download | Installs as |
+|---|---|---|
+| Windows without VISE | `GyroAim-<version>-win64.zip` | [`GyroAim.dll` in `mods\`](#standalone-windows-build) |
+| Windows with [VISE](https://github.com/letilav0/VISE) | `GyroAim-VISE-<version>-win64.zip` | [`GyroAim.asi` in VISE's `plugins\`](#windows-with-vise) |
+| Linux with PengVIn | `GyroAim-PengVIn-<version>-linux-x86_64.zip` | [`gyro-aim` folder](pengvin/README.md#install) |
+
+| | Standalone DLL | VISE plugin |
+|---|---|---|
+| Gyro aiming, overlay and remapping | Yes | Yes, except XInput-only remapping |
+| Gyro steering for cars and trucks | Through an XInput device | Directly in the game, no XInput needed |
+| Quads, motorcycles, bicycles, boats and jet skis | No | Yes |
+| Gyro flight for planes and helicopters | No | Yes |
+| Automatic Vehicle Response | No | Yes |
+| Settings page in the pause menu | No | Yes |
 
 https://github.com/user-attachments/assets/f190e0f2-e044-44b1-95f0-b73130ab2c6f
 
@@ -38,8 +55,8 @@ Verified against source for build `1.0.2.1` (`b99f876b...`, PE timestamp `1_794_
 | **VODKA** | Supported | Drop into `mods\`. Disable built-in `LARP_DS_GYRO=1` if your build includes it so turns don't double up. |
 | **VODKA Continued + VISE** | Tested only with the Native renderer (1.1.6 beta 1, VISE 1.2.2) | Install `GyroAim.asi` in VISE's `plugins\` folder. Car steering was tested with a USB DualSense without XInput. Flight tests used scripted inputs in Native. Hands-on flight with a physical controller still needs validation. |
 | **Larp More Better** (`v0.6.3`) | Supported | Drop into `<larp-root>\mods`, `<exe-dir>\mods`, or `%LOCALAPPDATA%\larp\mods`. Loads after the title image is ready and chains cleanly with `mousehook`. |
-| **Tequila** (`main`) | Supported | Drop into `mods\` beside the exe (or `LARP_MODS_DIR`). Chains cleanly with `mouselook`. |
-| **PengVIn** (native Linux) | New, not yet tried in game | Uses its own package, `GyroAim-PengVIn-<version>-linux-x86_64.zip`, not `GyroAim.dll`. The overlay provides additional settings and a rule editor. See [pengvin/README.md](pengvin/README.md). |
+| **Tequila** | Supported | Drop into `mods\` beside the exe (or `LARP_MODS_DIR`). Chains cleanly with `mouselook`. Turn off Tequila's own gyro aiming so turns don't double up. The VISE plugin has also been started on its Native renderer (1.1.0, VISE 1.2.2). |
+| **PengVIn** (native Linux) | Supported (0.3.1 or newer) | Uses its own package, `GyroAim-PengVIn-<version>-linux-x86_64.zip`, not `GyroAim.dll`. The overlay provides additional settings and a rule editor. See [pengvin/README.md](pengvin/README.md). |
 
 On Windows, tilt steering and flight require a DualSense, DualSense Edge or DualShock 4 sending motion reports over HID. SDL3 alone supports camera gyro and button mappings. If the steering sensor disconnects or stops reporting, the camera follows the normal vehicle aiming settings once the last valid steering sample expires.
 
@@ -50,6 +67,8 @@ Settings and remap rules below describe the Windows builds. See the PengVIn READ
 
 ## Features
 
+- **Gyro for every vehicle (VISE plugin):** cars and trucks, quads, motorcycles, bicycles, boats, jet skis, planes and helicopters each have their own switch and tuning. All of them start off.
+- **Automatic Vehicle Response (VISE plugin):** evens out small gyro corrections between vehicles by model and speed. On by default at 50% while vehicle gyro is in use. See [Automatic Vehicle Response](VEHICLE_RESPONSE.md).
 - **Controllers:**
   - **DualShock 4** (both revisions + Sony wireless adapter / virtual DS4) over USB & Bluetooth via read-only Windows HID
   - **DualSense & DualSense Edge** over USB & Bluetooth via read-only Windows HID
@@ -83,25 +102,15 @@ Settings and remap rules below describe the Windows builds. See the PengVIn READ
 
 ## Installation
 
-### Build the Windows versions
-
-On Windows x64, install Rust through rustup and Visual Studio Build Tools with **Desktop development with C++**. From the repository root, run:
-
-```powershell
-.\scripts\build-windows.ps1
-```
-
-The script produces `target\dist\windows\standalone\GyroAim.dll` and `target\dist\windows\vise\GyroAim.asi`. Pass `-Variant Standalone` or `-Variant Vise` to build one version. A plain `cargo build --release --locked` still builds the standalone DLL.
-
 ### Standalone Windows build
 
-1. Copy `GyroAim.dll` into your compatibility layer's `mods\` folder (see [Compatibility](#compatibility) above).
+1. Close the game. Download `GyroAim-<version>-win64.zip` and copy `GyroAim.dll` into your compatibility layer's `mods\` folder (see [Compatibility](#compatibility) above).
 2. Optional: copy `GyroAim.ini.example` to `mods\GyroAim.ini` and customize your settings (on first run, `GyroAim.dll` creates a default `GyroAim.ini` automatically if missing).
 3. Launch the game normally and press **`F4`** or **RB + D-pad down** (`R1 + D-pad down`) to open the overlay. Check `mods\GyroAim.log` for connection and hook diagnostics.
 
 > **Note:** If you are running a VODKA build with built-in gyro aiming (`LARP_DS_GYRO=1`), turn one of them off so gyro turns are not applied twice.
 
-### VODKA Continued with VISE
+### Windows with VISE
 
 The ASI requires a runner with [VISE](https://github.com/letilav0/VISE) and a gyro-capable controller. The plugin checks the VISE host interfaces and the supported title build's vehicle input handler. The documented setup was tested only with the **Native** renderer in [VODKA Continued](https://git.gtahub.st/ClemEsBot1/vodka-continued) 1.1.6 beta 1 and VISE 1.2.2. The standalone DLL needs neither VISE nor the Native renderer.
 
@@ -168,6 +177,12 @@ In flight, a gap of 250 ms or more in usable motion samples releases both axes. 
 
 Native tests used scripted stick and trigger inputs on the airport runway, in flight and on open water, with sensor input gated off for the comparisons. Tuning the physical controller grip for the additional vehicle types still needs hands-on play.
 
+### Updating
+
+Close the game and replace `GyroAim.dll` or `GyroAim.asi`. Keep your `GyroAim.ini` and `GyroRemap.ini`. GyroAim tells you about new versions on Windows but does not install them.
+
+To switch from the DLL to the VISE plugin, move `GyroAim.dll` out of `mods\`. If both are installed, only the first one to start runs.
+
 ### Settings scope
 
 The Pause page and Windows overlay open on **Aiming**, followed by **4 Wheels**, **2 Wheels**, **Marine**, **Aircraft**, **Other** and **Remapping**.
@@ -192,7 +207,7 @@ The **Aiming** tab holds camera settings. Select **Remapping → Choose a Button
 
 The dialog uses PlayStation, Xbox or Nintendo button names based on the controller, and shows keyboard or controller navigation hints. On Windows, bindings work over Sony HID even when SDL3 is unavailable. They also work with supported SDL controllers. Assign an existing gameplay keyboard key. The controller's usual actions can still occur alongside the key. Bindings are suspended in Pause and each combo picks its own modifier. The selector adds or edits a `bind.*` entry in `GyroRemap.ini`, alongside any existing rules.
 
-I do not use remapping in regular play. The VISE picker opens, but saving a binding and exercising it end to end in game has not been verified on this branch. There may be regressions in that workflow.
+The button picker in the VISE pause menu has had little testing in the game. If a binding does not save or work, please [report it](https://github.com/SixEyedVixen/gVIro-Aim/issues).
 
 ## Configuration (`GyroAim.ini`)
 
@@ -300,19 +315,20 @@ driving+radio.btn18 = toggle:RT
 
 ## Building from source
 
-Requires Rust (stable MSVC toolchain on Windows):
+On Windows x64, install Rust through rustup and Visual Studio Build Tools with **Desktop development with C++**. From the repository root, run:
 
 ```powershell
-cargo test
-cargo build --release
+.\scripts\build-windows.ps1
 ```
 
-The built DLL is written to `target\release\GyroAim.dll`.
+The script produces `target\dist\windows\standalone\GyroAim.dll` and `target\dist\windows\vise\GyroAim.asi`. Pass `-Variant Standalone` or `-Variant Vise` to build one version. A plain `cargo build --release --locked` still builds the standalone DLL. It is written to `target\release\GyroAim.dll`.
+
+Run the tests with `cargo test --locked`, and add `--features vise` for the VISE plugin.
 
 The PengVIn version is built on Linux: see [pengvin/README.md](pengvin/README.md#build-and-test).
 
 ## License
 
-GPL-3.0-or-later. Calibration and report layouts reference [libsdl-org/SDL](https://github.com/libsdl-org/SDL) (`SDL_hidapi_ps5.c`, `SDL_hidapi_ps4.c`). Player/World-Space gyro projection formulas reference [GamepadMotionHelpers](https://github.com/JibbSmart/GamepadMotionHelpers) (MIT). Touchpad-touch gating, two-finger tap recentering, and gravity-tilt steering reference [joisful/vodka-dualsense](https://github.com/joisful/vodka-dualsense) (GPL-3.0). Steam Controller and context-aware remapping by [Sandhu-Saabji](https://github.com/Sandhu-Saabji/gVIro-Aim). Extracted from the pure-Rust gyro aiming PR for [skuza-oss/vodka](https://github.com/skuza-oss/vodka).
+GPL-3.0-or-later. Calibration and report layouts reference [libsdl-org/SDL](https://github.com/libsdl-org/SDL) (`SDL_hidapi_ps5.c`, `SDL_hidapi_ps4.c`). Player/World-Space gyro projection formulas reference [GamepadMotionHelpers](https://github.com/JibbSmart/GamepadMotionHelpers) (MIT). Touchpad-touch gating, two-finger tap recentering, and gravity-tilt steering reference [joisful/vodka-dualsense](https://github.com/joisful/vodka-dualsense) (GPL-3.0). Steam Controller and context-aware remapping by [Sandhu-Saabji](https://github.com/Sandhu-Saabji/gVIro-Aim). VISE support, vehicle controls and Automatic Vehicle Response by [Nanquitas](https://github.com/Nanquitas/gVIro-Aim). Extracted from the pure-Rust gyro aiming PR for [skuza-oss/vodka](https://github.com/skuza-oss/vodka).
 
 Menu control-action blocking list from [Kerosene](https://github.com/ACDevkit/Kerosene) (MIT).
