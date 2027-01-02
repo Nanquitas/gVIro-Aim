@@ -28,15 +28,26 @@ https://github.com/user-attachments/assets/f190e0f2-e044-44b1-95f0-b73130ab2c6f
 
 ## Screenshots
 
-[All menu screenshots](screenshots/menu-gallery.md).
+[Browse all seven tabs in both menus](screenshots/menu-gallery.md) · [Enable the new aiming options after an update](#enable-new-aiming-options-after-an-update)
 
-**VISE pause menu.** Open **Pause → VISE Plugins → gVIro Aim → 4 Wheels**. Select **Steering Mode** under **Cars & Trucks** to see how Auto (Grip) blends the two steering gestures.
+Open **Pause → VISE Plugins → gVIro Aim** or press **F4** for the Windows overlay. Both open on **Aiming**. These screenshots show the VISE build on Windows.
 
-![Current VISE pause menu showing the 4 Wheels tab, Auto Grip diagrams, and PlayStation prompts](screenshots/gallery/vise-4-wheels.jpg)
+| VISE pause menu | Windows overlay |
+| --- | --- |
+| ![Precision Start and its release threshold in the VISE pause menu](screenshots/gallery/vise-aiming-precision-start.jpg) | ![Trigger Assist with Precision + Freeze and a 35% fallback in the Windows overlay](screenshots/gallery/overlay-aiming-r2.png) |
 
-**Windows settings overlay.** The Windows and PengVIn overlays share the tab layout with the VISE pause page. Some controls depend on the build and runtime.
+**Precision + Freeze** lets you line up a shot with a light squeeze of R2, then steady your aim as you press through the trigger resistance. Ease off to make another correction. [See the trigger and zoom controls](screenshots/menu-gallery.md#aiming).
 
-![Current Windows settings overlay over the airport runway](screenshots/gallery/overlay-4-wheels.jpg)
+<details>
+<summary>Steering with the controller in both menus</summary>
+
+Open **4 Wheels → Cars & Trucks → Steering Mode**. In Auto (Grip), tilt the controller when holding it flat and turn it like a steering wheel when holding it upright.
+
+| VISE pause menu | Windows overlay |
+| --- | --- |
+| ![Auto Grip diagrams and PlayStation prompts in the 4 Wheels tab](screenshots/gallery/vise-4-wheels.jpg) | ![Cars and trucks steering settings in the Windows overlay](screenshots/gallery/overlay-4-wheels.png) |
+
+</details>
 
 <details>
 <summary>Both menus before the Motorcycle, Boat and Heli tabs</summary>
@@ -200,6 +211,8 @@ Keep your existing `GyroAim.ini`. Open **Pause → VISE Plugins → gVIro Aim �
 | Trigger Assist → R2 Assist | Off if both switches are absent. An existing Freeze setting still works on its own. | Select **Precision + Freeze**. For the new defaults, choose **Sniper Rifles**, enable **Require L2**, set **Precision Start** to 3% and **Precision Speed** to 15%, then choose **Adaptive Stop** with **R2 Fallback** at 35%. |
 | Aim Multipliers → Automatic Zoom Compensation (%) | 0% | On VISE, set it to **100%** to slow gyro aim as you zoom in. Leave view and zoom multipliers at **1.00** to try compensation by itself. |
 
+You can switch back to **Custom**, **R2 Assist → Off** or **Automatic Zoom Compensation → 0%** independently. Choosing a profile leaves your other profiles intact. **Restore Selected Profile** resets only the six sliders in the current profile.
+
 ### Settings scope
 
 The Pause page and Windows overlay open on **Aiming**, followed by **4 Wheels**, **2 Wheels**, **Marine**, **Aircraft**, **Other** and **Remapping**.
@@ -245,6 +258,10 @@ In **Aiming**, choose **Aim Profile** or **Sniper Profile**. The six sliders bel
 
 Sniper settings apply while aiming a sniper rifle. Carrying it or aiming another weapon with a scope uses General Aim. Binoculars use the sniper axes with the general curve. **Shared Aim Settings** covers gyro space, inversion, deadzone, stabilization and smoothing. Trigger Assist, Automatic Zoom Compensation and all view and zoom multipliers also stay independent of profile selection and restoration.
 
+Highlight a slider in Pause or the overlay to see its current effect. The restore action previews the factory values.
+
+**VISE help refresh.** On VISE 1.2.2 and 1.3.0, changing a setting can leave the previous description on screen until you move to another row and back. The setting itself takes effect immediately. [VISE #819](https://github.com/letilav0/VISE/pull/819) fixes the refresh while the row stays selected. The screenshots use a local VISE build with that fix. Once the fix ships, update VISE to get live help without moving the selection. The Windows overlay already refreshes on its own.
+
 The original sensitivity keys seed the axes of untouched profiles. Custom also starts with the existing `accel`, `accel_min_dps` and `accel_max_dps`. Editing or restoring a profile saves its six values as a separate INI entry, for example `sniper_precision = 1, 1, 0.55, 1, 8, 60`. The order is horizontal and vertical multipliers, slow and fast gains, then start and end speeds. The prefixes are `aim_` and `sniper_` followed by the lowercase profile name.
 
 ### Automatic Zoom Compensation and manual multipliers (VISE)
@@ -277,7 +294,7 @@ In **Aiming**, the VISE pause menu and Windows overlay use the zoom scale printe
 | Aftermath 3-9x | 3×, 4×, 5×, 6×, 7×, 8×, 9× |
 | Convert 4-12x | 4×, 5×, 6×, 7×, 8×, 9×, 10×, 11×, 12× |
 
-Zoom is continuous. With **Multiplier at 5x** set to 1.00 and **Multiplier at 6x** set to 0.80 in the same section, the multiplier at **5.5×** is 0.90. A base of 0.90 and a slider at 0.80 give 0.72× after Automatic Zoom Compensation.
+Zoom is continuous. With **Multiplier at 5x** set to 1.00 and **Multiplier at 6x** set to 0.80 in the same section, the multiplier at **5.5×** is 0.90. The help shows the combined speed after **Magnified Scope**. A base of 0.90 and a slider at 0.80 give 0.72× after Automatic Zoom Compensation.
 
 The labels use the nominal range of the mounted scope. VISE provides the rendered field of view. The plugin maps the observed image size between minimum and maximum zoom onto that range, then interpolates between adjacent sliders. The same image keeps the same gain even if the zoom control has travel left. Fixed optics are unaffected.
 

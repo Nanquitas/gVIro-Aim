@@ -3,6 +3,9 @@
 
 use std::ffi::CStr;
 
+mod help;
+pub(crate) use help::help_text;
+
 use crate::config::{ActivationMode, AimProfile, DrivingMode, FreezeMode, GyroSpace, RecenterGesture, ResponseTogglePad, Settings, SteeringMode, SteeringProfile, TouchGate};
 use crate::steering::VehicleMode;
 

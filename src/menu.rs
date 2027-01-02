@@ -934,7 +934,7 @@ unsafe fn paint_menu(p: &Painter, rc: RECT, mode: Mode, notice: Option<&Notice>)
             let help = RECT { top: footer_top - s(HELP_H), bottom: footer_top, ..rc };
             SelectObject(p.hdc, small);
             p.fill(help, RGB_ROW_ALT);
-            p.paragraph(view.help, RECT { left: s(PAD_X), top: help.top + s(6), right: rc.right - s(PAD_X), ..help }, RGB_DIM);
+            p.paragraph(&view.help, RECT { left: s(PAD_X), top: help.top + s(6), right: rc.right - s(PAD_X), ..help }, RGB_DIM);
         }
         p.fill(RECT { top: footer_top, ..rc }, RGB_HEADER);
         SelectObject(p.hdc, small);

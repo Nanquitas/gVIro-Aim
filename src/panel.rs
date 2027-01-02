@@ -234,7 +234,7 @@ pub fn back() -> bool {
 pub struct View {
     pub remap: bool,
     pub tab: Option<usize>,
-    pub help: &'static str,
+    pub help: String,
     pub title: String,
     pub status: String,
     pub warn: bool,
@@ -254,7 +254,7 @@ pub fn view(status: impl FnOnce() -> String) -> View {
     if let Some((pages, top)) = PAGES.lock().unwrap_or_else(PoisonError::into_inner).as_mut() {
         let (rows, sel, (status, warn)) = (pages.rows(), pages.selected(), pages.status());
         *top = scroll(*top, sel, rows.len());
-        return View { remap: true, tab: None, help: "", title: pages.title(), status, warn, rows, sel, top: *top };
+        return View { remap: true, tab: None, help: String::new(), title: pages.title(), status, warn, rows, sel, top: *top };
     }
     let tab = active_tab();
     let settings = config::current();
@@ -268,8 +268,9 @@ pub fn view(status: impl FnOnce() -> String) -> View {
     if is_remap_tab(tab) {
         rows.push(Row { label: "Legacy Remapping Rules".into(), value: format!("{} rules", remap::rule_count()), kind: Kind::Link });
     }
-    let help = settings_ui::tab_sections_rows(tab).nth(sel).map_or(
-        "Edit controller, mouse and trackpad rules.", |(section, &(label, _))| text(settings_ui::row_help(section, label)),
+    let help = settings_ui::tab_sections_rows(tab).nth(sel).map_or_else(
+        || "Edit controller, mouse and trackpad rules.".to_owned(),
+        |(section, &(label, entry))| settings_ui::help_text(section, label, entry, &settings),
     );
     let display_sel = rows.iter().enumerate().filter(|(_, row)| row.kind != Kind::Heading)
         .nth(sel).map_or(0, |(index, _)| index);
@@ -477,6 +478,9 @@ mod tests {
                     expected.aim_multipliers.zoom_4_12[i] = 0.75;
                 }
                 assert_eq!(s, expected);
+                s.aim_multipliers.scope = 0.8;
+                let help = settings_ui::help_text(section, label, entry, &s);
+                assert!(help.contains("0.60x"), "{help}");
             }
         }
     }
@@ -541,8 +545,36 @@ mod tests {
     fn help_fits_the_native_text_limit() {
         for (_, sections) in TABS {
             for (section, rows) in *sections {
-                for (label, _) in *rows {
-                    assert!(settings_ui::row_help(section, label).to_bytes().len() <= 255, "{label:?}");
+                for &(label, value) in *rows {
+                    let fallback = settings_ui::row_help(section, label).to_bytes();
+                    assert!(!fallback.is_empty() && fallback.len() <= 255, "{label:?}");
+                    let mut s = Settings::default();
+                    let check = |s: &Settings| {
+                        let help = settings_ui::help_text(section, label, value, s);
+                        assert!(!help.is_empty() && help.len() <= 255 && !help.contains('\0'), "{label:?} {help}");
+                    };
+                    check(&s);
+                    match value {
+                        Value::List(_, set, choices) => {
+                            for index in 0..choices.len() {
+                                set(&mut s, index as i32);
+                                check(&s);
+                            }
+                        }
+                        Value::Bool(_, set) => {
+                            set(&mut s, true);
+                            check(&s);
+                            set(&mut s, false);
+                            check(&s);
+                        }
+                        Value::Float(_, _, min, max, _) => {
+                            for v in [min, max] {
+                                value.edit_float(&mut s, v);
+                                check(&s);
+                            }
+                        }
+                        _ => {}
+                    }
                 }
             }
         }

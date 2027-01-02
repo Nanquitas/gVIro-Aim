@@ -1,76 +1,202 @@
 # Menu gallery
 
-Captured at the airport under Vodka-Continued Native with PlayStation prompts. The Reset Center row shows the full gesture name in both menus.
+[Aiming](#aiming) · [4 Wheels](#4-wheels) · [2 Wheels](#2-wheels) · [Marine](#marine) · [Aircraft](#aircraft) · [Other](#other) · [Remapping](#remapping)
 
-## Menu tabs
+Open **Pause → VISE Plugins → gVIro Aim** or press **F4** for the Windows overlay. Select an image to see the full resolution. Expand each section for the settings below the first screen.
 
-### Aiming
+These captures show the VISE build on Windows under Vodka-Continued Native. The game uses French for its navigation prompts. The plugin labels and help are in English. The overlay shows the options available with VISE.
 
-| VISE pause menu | Windows overlay |
-| --- | --- |
-| ![Aiming in VISE](gallery/vise-aiming.jpg) | ![Aiming in the Windows overlay](gallery/overlay-aiming.jpg) |
+The native captures use a local build with the [VISE #819 help refresh fix](https://github.com/letilav0/VISE/pull/819). On affected versions, move to another row and back if the description still shows the previous value.
 
-### 4 Wheels
+[How to enable the new aiming options after an update](../README.md#enable-new-aiming-options-after-an-update)
 
-| VISE pause menu | Windows overlay |
-| --- | --- |
-| ![4 Wheels in VISE](gallery/vise-4-wheels.jpg) | ![4 Wheels in the Windows overlay](gallery/overlay-4-wheels.jpg) |
+## Aiming
 
-### 2 Wheels
+Choose **L2 and Weapon** to require both conditions. **Hold L2** remains the default. The native capture shows the combined mode and the overlay shows Hold L2.
 
 | VISE pause menu | Windows overlay |
 | --- | --- |
-| ![2 Wheels in VISE](gallery/vise-2-wheels.jpg) | ![2 Wheels in the Windows overlay](gallery/overlay-2-wheels.jpg) |
+| ![Aiming in VISE showing L2 and Weapon](gallery/vise-aiming.jpg) | ![Aiming in the Windows overlay showing Activation and general aim](gallery/overlay-aiming.png) |
 
-### Marine
-
-| VISE pause menu | Windows overlay |
-| --- | --- |
-| ![Marine in VISE](gallery/vise-marine.jpg) | ![Marine in the Windows overlay](gallery/overlay-marine.jpg) |
-
-### Aircraft
+<details>
+<summary>Aim When Armed, general aim and sniper profiles</summary>
 
 | VISE pause menu | Windows overlay |
 | --- | --- |
-| ![Aircraft in VISE](gallery/vise-aircraft.jpg) | ![Aircraft in the Windows overlay](gallery/overlay-aircraft.jpg) |
+| ![Aiming in VISE showing Precision profile](gallery/vise-aiming-sniper.jpg) | ![Aiming in the Windows overlay showing Sniper rifles and shared settings](gallery/overlay-aiming-sniper.png) |
 
-### Other
+| Aim When Armed | Balanced profile |
+| --- | --- |
+| ![Aiming in VISE showing Aim When Armed](gallery/vise-aiming-armed.jpg) | ![Aiming in VISE showing Balanced profile](gallery/vise-aiming-balanced.jpg) |
+
+| General movement gains | Sniper acceleration |
+| --- | --- |
+| ![Aiming in VISE showing General movement gains](gallery/vise-aiming-fast-gain.jpg) | ![Aiming in VISE showing Sniper acceleration](gallery/vise-aiming-sniper-acceleration.jpg) |
+
+| Gyro space | Deadzone and shared settings |
+| --- | --- |
+| ![Aiming in VISE showing Gyro space](gallery/vise-aiming-gyro-space.jpg) | ![Aiming in VISE showing Deadzone and shared settings](gallery/vise-aiming-deadzone.jpg) |
+
+</details>
+
+<details>
+<summary>Trigger Assist and R2 thresholds</summary>
 
 | VISE pause menu | Windows overlay |
 | --- | --- |
-| ![Other in VISE](gallery/vise-other.jpg) | ![Other in the Windows overlay](gallery/overlay-other.jpg) |
+| ![Aiming in VISE showing Precision + Freeze](gallery/vise-aiming-r2.jpg) | ![Aiming in the Windows overlay showing R2 trigger assist](gallery/overlay-aiming-r2.png) |
 
-### Remapping
+| Precision Start | Adaptive Stop |
+| --- | --- |
+| ![Aiming in VISE showing Precision Start](gallery/vise-aiming-precision-start.jpg) | ![Aiming in VISE showing Adaptive Stop](gallery/vise-aiming-adaptive-stop.jpg) |
+
+</details>
+
+<details>
+<summary>Automatic Zoom Compensation and variable scopes</summary>
 
 | VISE pause menu | Windows overlay |
 | --- | --- |
-| ![Remapping in VISE](gallery/vise-remapping.jpg) | ![Remapping in the Windows overlay](gallery/overlay-remapping.jpg) |
+| ![Aiming in VISE showing Automatic Zoom Compensation](gallery/vise-aiming-zoom-compensation.jpg) | ![Aiming in the Windows overlay showing View multipliers and 3–9×](gallery/overlay-aiming-3-9x.png) |
 
-## Vehicle input diagnostics
-
-### 4 Wheels diagnostics
+| 3–9× minimum | 3–9× maximum |
+| --- | --- |
+| ![Aiming in VISE showing 3–9× minimum](gallery/vise-aiming-3x.jpg) | ![Aiming in VISE showing 3–9× maximum](gallery/vise-aiming-9x.jpg) |
 
 | VISE pause menu | Windows overlay |
 | --- | --- |
-| ![4 Wheels diagnostics in VISE](gallery/vise-4-wheels-diagnostics.jpg) | ![4 Wheels diagnostics in the Windows overlay](gallery/overlay-4-wheels-diagnostics.jpg) |
+| ![Aiming in VISE showing 6× on the 4–12× scope](gallery/vise-aiming-6x.jpg) | ![Aiming in the Windows overlay showing 4–12× variable zoom](gallery/overlay-aiming-4-12x.png) |
 
-### 2 Wheels diagnostics
+**4–12× maximum**
 
-| VISE pause menu | Windows overlay |
-| --- | --- |
-| ![2 Wheels diagnostics in VISE](gallery/vise-2-wheels-diagnostics.jpg) | ![2 Wheels diagnostics in the Windows overlay](gallery/overlay-2-wheels-diagnostics.jpg) |
+![Aiming in VISE showing 4–12× maximum](gallery/vise-aiming-12x.jpg)
 
-### Marine diagnostics
+</details>
 
-| VISE pause menu | Windows overlay |
-| --- | --- |
-| ![Marine diagnostics in VISE](gallery/vise-marine-diagnostics.jpg) | ![Marine diagnostics in the Windows overlay](gallery/overlay-marine-diagnostics.jpg) |
+## 4 Wheels
 
-### Aircraft diagnostics
+Highlight **Steering Mode** to see how to rotate or tilt the controller.
 
 | VISE pause menu | Windows overlay |
 | --- | --- |
-| ![Aircraft diagnostics in VISE](gallery/vise-aircraft-diagnostics.jpg) | ![Aircraft diagnostics in the Windows overlay](gallery/overlay-aircraft-diagnostics.jpg) |
+| ![4 Wheels in VISE showing Cars & trucks steering mode](gallery/vise-4-wheels.jpg) | ![4 Wheels in the Windows overlay showing Cars and trucks](gallery/overlay-4-wheels.png) |
+
+<details>
+<summary>Cars, trucks and quads · Tuning and diagnostics</summary>
+
+| Cars & trucks response curve | Quads steering mode |
+| --- | --- |
+| ![4 Wheels in VISE showing Cars & trucks response curve](gallery/vise-4-wheels-curve.jpg) | ![4 Wheels in VISE showing Quads steering mode](gallery/vise-4-wheels-quad.jpg) |
+
+| Quads profile | Restore the selected profile |
+| --- | --- |
+| ![4 Wheels in VISE showing Quads profile](gallery/vise-4-wheels-quad-profile.jpg) | ![4 Wheels in VISE showing Restore the selected profile](gallery/vise-4-wheels-quad-restore.jpg) |
+
+| VISE pause menu | Windows overlay |
+| --- | --- |
+| ![4 Wheels in VISE showing Diagnostics](gallery/vise-4-wheels-diagnostics.jpg) | ![4 Wheels in the Windows overlay showing Quads and diagnostics](gallery/overlay-4-wheels-diagnostics.png) |
+
+</details>
+
+## 2 Wheels
+
+Use separate steering profiles for motorcycles and bicycles.
+
+| VISE pause menu | Windows overlay |
+| --- | --- |
+| ![2 Wheels in VISE showing Motorcycles steering mode](gallery/vise-2-wheels.jpg) | ![2 Wheels in the Windows overlay showing Motorcycles](gallery/overlay-2-wheels.png) |
+
+<details>
+<summary>Motorcycles and bicycles · Tuning and diagnostics</summary>
+
+| Motorcycles response curve | Bicycles steering mode |
+| --- | --- |
+| ![2 Wheels in VISE showing Motorcycles response curve](gallery/vise-2-wheels-curve.jpg) | ![2 Wheels in VISE showing Bicycles steering mode](gallery/vise-2-wheels-bicycle.jpg) |
+
+| Bicycles profile | Restore the selected profile |
+| --- | --- |
+| ![2 Wheels in VISE showing Bicycles profile](gallery/vise-2-wheels-bicycle-profile.jpg) | ![2 Wheels in VISE showing Restore the selected profile](gallery/vise-2-wheels-bicycle-restore.jpg) |
+
+| VISE pause menu | Windows overlay |
+| --- | --- |
+| ![2 Wheels in VISE showing Diagnostics](gallery/vise-2-wheels-diagnostics.jpg) | ![2 Wheels in the Windows overlay showing Bicycles and diagnostics](gallery/overlay-2-wheels-diagnostics.png) |
+
+</details>
+
+## Marine
+
+Switch between the boat and jet ski sections to adjust their steering independently.
+
+| VISE pause menu | Windows overlay |
+| --- | --- |
+| ![Marine in VISE showing Boats steering mode](gallery/vise-marine.jpg) | ![Marine in the Windows overlay showing Boats](gallery/overlay-marine.png) |
+
+<details>
+<summary>Boats and jet skis · Tuning and diagnostics</summary>
+
+| Boats response curve | Jet skis steering mode |
+| --- | --- |
+| ![Marine in VISE showing Boats response curve](gallery/vise-marine-curve.jpg) | ![Marine in VISE showing Jet skis steering mode](gallery/vise-marine-jet-ski.jpg) |
+
+| Jet skis profile | Restore the selected profile |
+| --- | --- |
+| ![Marine in VISE showing Jet skis profile](gallery/vise-marine-jet-ski-profile.jpg) | ![Marine in VISE showing Restore the selected profile](gallery/vise-marine-jet-ski-restore.jpg) |
+
+| VISE pause menu | Windows overlay |
+| --- | --- |
+| ![Marine in VISE showing Diagnostics](gallery/vise-marine-diagnostics.jpg) | ![Marine in the Windows overlay showing Jet skis and diagnostics](gallery/overlay-marine-diagnostics.png) |
+
+</details>
+
+## Aircraft
+
+Tune roll and pitch independently for each aircraft type.
+
+| VISE pause menu | Windows overlay |
+| --- | --- |
+| ![Aircraft in VISE showing Planes](gallery/vise-aircraft.jpg) | ![Aircraft in the Windows overlay showing Planes](gallery/overlay-aircraft.png) |
+
+<details>
+<summary>Planes and helicopters · Tuning and diagnostics</summary>
+
+| Pitch range | Helicopters |
+| --- | --- |
+| ![Aircraft in VISE showing Pitch range](gallery/vise-aircraft-pitch.jpg) | ![Aircraft in VISE showing Helicopters](gallery/vise-aircraft-helicopter.jpg) |
+
+| Roll range | Pitch and inversion |
+| --- | --- |
+| ![Aircraft in VISE showing Roll range](gallery/vise-aircraft-helicopter-roll.jpg) | ![Aircraft in VISE showing Pitch and inversion](gallery/vise-aircraft-helicopter-pitch.jpg) |
+
+| VISE pause menu | Windows overlay |
+| --- | --- |
+| ![Aircraft in VISE showing Diagnostics](gallery/vise-aircraft-diagnostics.jpg) | ![Aircraft in the Windows overlay showing Helicopters and diagnostics](gallery/overlay-aircraft-diagnostics.png) |
+
+</details>
+
+## Other
+
+**Auto Calibrate** applies to the sensor used by aiming, steering and flight.
+
+| VISE pause menu | Windows overlay |
+| --- | --- |
+| ![Other in VISE showing Calibration and adaptation](gallery/vise-other.jpg) | ![Other in the Windows overlay showing Calibration, adaptation and shortcuts](gallery/overlay-other.png) |
+
+<details>
+<summary>Menu shortcuts and plugin settings in VISE</summary>
+
+![Other in VISE showing Shortcuts and plugin settings](gallery/vise-other-shortcuts.jpg)
+
+</details>
+
+## Remapping
+
+Open **Choose a Button or Combo** to bind a controller input to a keyboard key. The overlay also includes the original rule editor.
+
+| VISE pause menu | Windows overlay |
+| --- | --- |
+| ![Remapping in VISE showing Button and combo picker](gallery/vise-remapping.jpg) | ![Remapping in the Windows overlay showing Button picker and legacy rules](gallery/overlay-remapping.png) |
+
+## Archive
 
 <details>
 <summary>Earlier layouts and settings</summary>

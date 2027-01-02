@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! A native Settings page reached from the Pause menu's VISE Plugins list.
 
-use std::ffi::{c_char, c_void};
+use std::ffi::{CStr, CString, c_char, c_void};
 use std::mem::{offset_of, size_of};
 use std::ptr;
 use std::sync::Mutex;
@@ -12,7 +12,7 @@ use windows_sys::core::w;
 
 use crate::config::{self, Settings};
 use crate::menu;
-use crate::settings_ui::{OFF_ON, TABS, Value, row_help};
+use crate::settings_ui::{OFF_ON, TABS, Value, help_text, row_help};
 use crate::steering::VehicleMode;
 use crate::steering_capture;
 
@@ -69,7 +69,7 @@ struct GameUi {
     poll_row: Option<extern "C" fn(Context, Id, *mut i32, *mut f32, *mut i32) -> i32>,
     open: Option<PageCall>,
     is_open: Option<extern "C" fn(Context, Id, *mut i32) -> i32>,
-    set_help: usize,
+    set_help: Option<extern "C" fn(Context, Id, *const c_char) -> i32>,
     focused_row: Option<extern "C" fn(Context, Id, *mut Id) -> i32>,
 }
 
@@ -115,10 +115,33 @@ impl Route {
 
 type SteeringModeRow = (Id, fn(Settings) -> i32);
 
+// VISE's settings_choice_add accepts per-choice descriptions only for the
+// game's Display/Gameplay section. Plugin Settings Pages have one help slot
+// per row. Keep its last accepted text so an idle page never forces a redraw.
+struct HelpRow {
+    id: Id,
+    section: &'static CStr,
+    label: &'static CStr,
+    value: Value,
+    shown: CString,
+}
+
+impl HelpRow {
+    fn sync(&mut self, api: GameUi, settings: &Settings) {
+        let Some(set) = api.set_help else { return };
+        let next = help_text(self.section, self.label, self.value, settings);
+        if self.shown.as_bytes() == next.as_bytes() { return; }
+        if let Ok(next) = CString::new(next) && set(api.ctx, self.id, next.as_ptr()) == OK {
+            self.shown = next;
+        }
+    }
+}
+
 struct Page {
     api: GameUi,
     id: Id,
     rows: Vec<(Id, Value)>,
+    help_rows: Vec<HelpRow>,
     shown_settings: Settings,
     recorders: Vec<(Id, VehicleMode, bool)>,
     steering_mode_rows: Vec<SteeringModeRow>,
@@ -155,6 +178,9 @@ fn game_ui() -> Option<GameUi> {
         || api.available == 0 || (api.size as usize) < offset_of!(GameUi, set_help)
     {
         return None;
+    }
+    if (api.size as usize) < offset_of!(GameUi, focused_row) {
+        api.set_help = None;
     }
     if (api.size as usize) < size_of::<GameUi>() {
         api.focused_row = None;
@@ -351,7 +377,7 @@ impl Page {
         let mut id = 0;
         if create(api.ctx, c"gVIro Aim".as_ptr(), &mut id) != OK { return None }
         let mut page = Self {
-            api, id, rows: Vec::new(), shown_settings: current, recorders: Vec::new(),
+            api, id, rows: Vec::new(), shown_settings: current, help_rows: Vec::new(), recorders: Vec::new(),
             steering_mode_rows: Vec::new(), requested: None, was_open: false, route: None, picker_active: false,
         };
         let rows = (|| {
@@ -374,7 +400,10 @@ impl Page {
                         let mut desc: RowDesc = unsafe { std::mem::zeroed() };
                         desc.size = size_of::<RowDesc>() as u32;
                         desc.label = label.as_ptr();
-                        desc.help = row_help(section_name, label).as_ptr();
+                        let help = api.set_help.and_then(|_| {
+                            CString::new(help_text(section_name, label, *value, &current)).ok()
+                        });
+                        desc.help = help.as_deref().unwrap_or_else(|| row_help(section_name, label)).as_ptr();
                         if !options.is_empty() {
                             desc.kind = 3;
                             desc.options = options.as_ptr();
@@ -410,6 +439,9 @@ impl Page {
                         if *label == c"Steering Mode" && let Value::List(get, _, _) = *value {
                             page.steering_mode_rows.push((row, get));
                         }
+                        if let Some(shown) = help {
+                            page.help_rows.push(HelpRow { id: row, section: section_name, label, value: *value, shown });
+                        }
                         rows.push((row, *value));
                     }
                 }
@@ -436,6 +468,9 @@ impl Page {
                 _ => {}
             }
         }
+        if settings != self.shown_settings {
+            for row in &mut self.help_rows { row.sync(self.api, &settings); }
+        }
         self.shown_settings = settings;
         self.sync_recorders(false);
     }
@@ -461,6 +496,133 @@ mod tests {
     use super::*;
 
     #[test]
+    fn native_page_registers_both_zoom_ranges_and_updates_only_changed_help() {
+        #[derive(Default)]
+        struct HostRows {
+            initial: Vec<(String, String)>,
+            updates: Vec<(Id, String)>,
+            sliders: std::collections::BTreeMap<Id, f32>,
+        }
+        // The mock owns the context for the entire test. VISE copies each
+        // string during the call, including the initial row description.
+        extern "C" fn create(_: Context, _: *const c_char, out: *mut Id) -> i32 {
+            unsafe { *out = 1 };
+            OK
+        }
+        extern "C" fn group(ctx: Context, _: Id, name: *const c_char, out: *mut Id) -> i32 {
+            create(ctx, name, out)
+        }
+        extern "C" fn add(ctx: Context, _: Id, desc: *const RowDesc, out: *mut Id) -> i32 {
+            unsafe {
+                let rows = &mut *(ctx as *mut HostRows);
+                let read = |p| CStr::from_ptr(p).to_string_lossy().into_owned();
+                rows.initial.push((read((*desc).label), read((*desc).help)));
+                *out = rows.initial.len() as Id;
+            }
+            OK
+        }
+        extern "C" fn slider(ctx: Context, row: Id, value: f32) -> i32 {
+            // SAFETY: ctx points to the test recorder until the page is dropped.
+            unsafe { &mut *(ctx as *mut HostRows) }.sliders.insert(row, value);
+            OK
+        }
+        extern "C" fn help(ctx: Context, row: Id, text: *const c_char) -> i32 {
+            unsafe {
+                let rows = &mut *(ctx as *mut HostRows);
+                rows.updates.push((row, CStr::from_ptr(text).to_string_lossy().into_owned()));
+            }
+            OK
+        }
+
+        let mut host = HostRows::default();
+        // All unused ABI fields are plain integers or nullable function pointers.
+        let mut api: GameUi = unsafe { std::mem::zeroed() };
+        api.ctx = ptr::from_mut(&mut host) as Context;
+        api.create = Some(create);
+        api.add_tab = Some(group);
+        api.add_section = Some(group);
+        api.add_row = Some(add);
+        api.set_help = Some(help);
+        api.set_float = Some(slider);
+        let mut page = Page::create(api).unwrap();
+        let initial = page.shown_settings;
+        assert_eq!(host.initial.iter().filter(|(k, _)| k.starts_with("Multiplier at ")).count(), 16);
+        let five_x: Vec<_> = host.initial.iter().enumerate()
+            .filter(|(_, (k, _))| k == "Multiplier at 5x")
+            .map(|(i, _)| i as Id + 1).collect();
+        assert_eq!(five_x.len(), 2);
+        let id = |target: &str| host.initial.iter().position(|(k, _)| k == target).unwrap() as Id + 1;
+        let row = id("Sniper Profile");
+        assert!(host.initial[(row - 1) as usize].1.contains("Sniper aim"));
+        page.refresh(initial, true);
+        assert!(host.updates.is_empty());
+        let next = Settings { sniper_profile: config::AimProfile::Balanced, ..initial };
+        page.refresh(next, false);
+        assert!(host.updates.iter().any(|(r, text)| *r == row && text.contains("0.80x")));
+        assert!(!host.updates.iter().any(|(r, _)| *r == id("Aim Profile")));
+        let sliders = |host: &HostRows| (1..=6).map(|i| host.sliders[&(row + i)]).collect::<Vec<_>>();
+        assert_eq!(sliders(&host), [1.0, 1.0, 0.8, 1.25, 5.0, 50.0]);
+        let mut edited = next;
+        edited.aim_tuning_mut(true).fine = 0.25;
+        page.refresh(edited, false);
+        assert_eq!(sliders(&host)[2], 0.25);
+        let Value::RestoreProfile(restore) = page.rows[(row + 6) as usize].1 else { panic!() };
+        restore(&mut edited);
+        page.refresh(edited, true);
+        assert_eq!(sliders(&host)[2], 0.8);
+        host.updates.clear();
+        page.refresh(next, true);
+        assert!(host.updates.is_empty());
+        let mut zoom = next;
+        zoom.aim_multipliers.zoom_4_12[8] = 0.75;
+        page.refresh(zoom, false);
+        assert_eq!(host.updates.len(), 1);
+        assert_eq!(host.updates[0].0, id("Multiplier at 12x (Max)"));
+        assert!(host.updates[0].1.contains("0.75x"));
+
+        host.updates.clear();
+        // Identical labels in separate sections must still target different rows.
+        zoom.aim_multipliers.zoom_4_12[1] = 0.85;
+        page.refresh(zoom, false);
+        assert_eq!(host.updates.len(), 1);
+        assert_eq!(host.updates[0].0, five_x[1]);
+        assert_eq!(host.sliders[&five_x[1]], 0.85);
+        assert_eq!(host.sliders[&five_x[0]], next.aim_multipliers.zoom_3_9[2]);
+
+        host.updates.clear();
+        zoom.r2_require_l2 = !zoom.r2_require_l2;
+        page.refresh(zoom, false);
+        assert_eq!(host.updates.len(), 1);
+        assert_eq!(host.updates[0].0, id("Require L2"));
+
+        zoom.r2_precision = true;
+        zoom.sniper_r2_freeze = true;
+        zoom.r2_use_fallback = false;
+        page.refresh(zoom, false);
+        host.updates.clear();
+        zoom.r2_use_fallback = true;
+        zoom.r2_freeze_fallback = 70.0;
+        page.refresh(zoom, false);
+        assert!(host.updates.iter().any(|(r, t)| *r == id("Freeze Trigger") && t.contains("even on a DualSense")));
+        assert!(host.updates.iter().any(|(r, t)| *r == id("R2 Fallback (%)") && t.contains("68%")));
+        assert_eq!(host.sliders[&id("R2 Fallback (%)")], 70.0);
+        let compensation = id("Automatic Zoom Compensation (%)");
+        zoom.scope_matching = 0.0;
+        page.refresh(zoom, false);
+        host.updates.clear();
+        zoom.scope_matching = 100.0;
+        page.refresh(zoom, false);
+        assert_eq!(host.sliders[&compensation], 100.0);
+        assert!(host.updates.iter().any(|(r, t)| *r == compensation && t.contains("pistol")));
+
+        api.set_help = None;
+        host.initial.clear();
+        let fallback = Page::create(api).unwrap();
+        assert!(fallback.help_rows.is_empty());
+        assert!(host.initial.iter().all(|(_, help)| !help.is_empty()));
+    }
+
+    #[test]
     fn open_native_page_refreshes_values_changed_by_the_overlay() {
         extern "C" fn set_float(ctx: Context, row: Id, value: f32) -> i32 {
             // SAFETY: this test is the only caller and the recorder lives longer than the page.
@@ -476,7 +638,7 @@ mod tests {
         api.ctx = (&mut writes as *mut Vec<(Id, f32)>) as Context;
         api.set_float = Some(set_float);
         let mut page = Page {
-            api, id: 1, shown_settings: initial, recorders: Vec::new(),
+            api, id: 1, shown_settings: initial, help_rows: Vec::new(), recorders: Vec::new(),
             rows: vec![(2, Value::Float(
                 |s| s.vehicle_response_strength,
                 |s, strength| s.vehicle_response_strength = strength,
