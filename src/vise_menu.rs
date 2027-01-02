@@ -276,7 +276,7 @@ pub(crate) fn poll() {
                 set(&mut after, integer);
                 sync_controls = true;
             }
-            Value::RestoreSteeringProfile(restore) => restore_profile.push(restore),
+            Value::RestoreProfile(restore) => restore_profile.push(restore),
             Value::RecordInputs(mode) if open != 0 => recording.push((*mode, integer != 0)),
             Value::SaveCapture(mode) if open != 0 => saves.push(*mode),
             Value::OpenRemapping => go_to_remap = true,
@@ -398,7 +398,7 @@ impl Page {
                             Value::RecordInputs(mode) => {
                                 desc.int_value = steering_capture::recording(*mode).into();
                             }
-                            Value::OpenRemapping | Value::RestoreSteeringProfile(_) | Value::SaveCapture(_) => {
+                            Value::OpenRemapping | Value::RestoreProfile(_) | Value::SaveCapture(_) => {
                                 desc.kind = 4;
                             }
                         }

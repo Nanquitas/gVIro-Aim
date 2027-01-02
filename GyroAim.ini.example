@@ -21,7 +21,7 @@ menu_ui = auto
 # When one is out, a notice pops up in-game and the settings menu shows it.
 check_updates = true
 
-# Horizontal and vertical sensitivity multiplier in percent (1 - 300)
+# Initial axis sensitivity for unedited general aim profiles in percent (1 - 300).
 sensitivity_x = 100
 sensitivity_y = 100
 
@@ -30,10 +30,16 @@ invert_x = false
 invert_y = false
 
 # Sensitivity while aiming (L2 / LT) with a sniper rifle or binoculars, in percent (1 - 300).
-# Lower it for finer control through the scope. Without these lines, snipers use
-# the sensitivity above.
+# Seeds each unedited sniper profile. Omitted values follow the general sensitivity above.
 sniper_sensitivity_x = 100
 sniper_sensitivity_y = 100
+
+# Each category saves independent edits to custom, precision, balanced and responsive.
+aim_profile = balanced
+sniper_profile = precision
+# Each edited profile stores X, Y, slow gain, fast gain, start and end in deg/s.
+# Example for the factory sniper Precision curve:
+# sniper_precision = 1, 1, 0.55, 1, 8, 60
 
 # On-foot & passenger activation: l2_hold | weapon | l2_or_weapon | l2_and_weapon | always
 # l2_and_weapon requires a detected weapon and L2 / LT held at the same time.
@@ -56,7 +62,7 @@ tightening_dps = 3.0
 # Speed deadzone in deg/s (0 - 5)
 deadzone_dps = 0.5
 
-# Fast-turn acceleration multiplier (1.0 = linear, up to 4.0)
+# Initial fast gain and transition speeds for unedited Custom profiles.
 accel = 1.0
 accel_min_dps = 5.0
 accel_max_dps = 75.0

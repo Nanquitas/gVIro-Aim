@@ -294,6 +294,95 @@ impl SteeringMode {
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum AimProfile {
+    #[default]
+    Custom,
+    Precision,
+    Balanced,
+    Responsive,
+}
+
+impl AimProfile {
+    const ALL: [Self; 4] = [Self::Custom, Self::Precision, Self::Balanced, Self::Responsive];
+
+    pub fn from_index(index: i32) -> Self {
+        Self::ALL.get(index as usize).copied().unwrap_or_default()
+    }
+
+    fn key(self) -> &'static str {
+        match self {
+            Self::Custom => "custom",
+            Self::Precision => "precision",
+            Self::Balanced => "balanced",
+            Self::Responsive => "responsive",
+        }
+    }
+
+    fn parse(raw: &str) -> Self {
+        Self::ALL.into_iter().find(|p| raw.trim().eq_ignore_ascii_case(p.key())).unwrap_or_default()
+    }
+
+    pub(crate) fn factory(self) -> AimTuning {
+        let (fine, fast, start, end) = match self {
+            Self::Custom => (1.0, DEFAULT_ACCEL_MAX, DEFAULT_ACCEL_MIN_DPS, DEFAULT_ACCEL_MAX_DPS),
+            Self::Precision => (0.55, 1.00, 8.0, 60.0),
+            Self::Balanced => (0.80, 1.25, 5.0, 50.0),
+            Self::Responsive => (1.00, 1.60, 3.0, 38.0),
+        };
+        AimTuning { x: 1.0, y: 1.0, fine, fast, start, end }
+    }
+}
+
+/// Each aim profile owns its two axis gains and speed response. Speed is in
+/// degrees per second, measured before axis sensitivity and zoom correction.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct AimTuning {
+    pub x: f32,
+    pub y: f32,
+    pub fine: f32,
+    pub fast: f32,
+    pub start: f32,
+    pub end: f32,
+}
+
+impl AimTuning {
+    pub(crate) fn scale(self, speed: f32, profile: AimProfile) -> f32 {
+        if !speed.is_finite() || speed <= self.start || self.fine == self.fast { return self.fine; }
+        let span = self.end - self.start;
+        if span <= 1e-3 { return self.fast; }
+        let t = ((speed - self.start) / span).clamp(0.0, 1.0);
+        // Keep Custom linear so existing acceleration settings retain their feel.
+        let delta = (self.fast - self.fine) * t;
+        self.fine + if profile == AimProfile::Custom { delta } else { delta * t * (3.0 - 2.0 * t) }
+    }
+
+    pub(crate) fn set_start(&mut self, value: f32) { self.start = value.min((self.end - 1.0).max(0.0)); }
+    pub(crate) fn set_end(&mut self, value: f32) { self.end = value.max(self.start + 1.0); }
+
+    fn parse(text: &str) -> Option<Self> {
+        let mut fields = text.split(',');
+        let mut next = || fields.next()?.trim().parse::<f32>().ok().filter(|v| v.is_finite());
+        let tuning = Self {
+            x: next()?.clamp(0.01, 3.0), y: next()?.clamp(0.01, 3.0),
+            fine: next()?.clamp(0.1, 1.0), fast: next()?.clamp(1.0, 4.0),
+            start: next()?.clamp(0.0, 100.0), end: next()?.clamp(0.0, 300.0),
+        };
+        fields.next().is_none().then_some(tuning)
+    }
+
+    fn encode(self) -> String {
+        [self.x, self.y, self.fine, self.fast, self.start, self.end]
+            .map(|v| v.to_string()).join(", ")
+    }
+}
+
+// One optional INI row per edited profile. The order follows AimProfile::ALL.
+const AIM_KEYS: [[&str; 4]; 2] = [
+    ["aim_custom", "aim_precision", "aim_balanced", "aim_responsive"],
+    ["sniper_custom", "sniper_precision", "sniper_balanced", "sniper_responsive"],
+];
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum SteeringProfile {
     // INIs without a selected profile store their tuning in the Custom sliders.
     // New files select a profile explicitly for each vehicle type.
@@ -525,6 +614,11 @@ pub struct Settings {
     pub space: GyroSpace,
     pub driving: DrivingMode,
     pub driver_aim_priority: bool,
+    pub aim_profile: AimProfile,
+    pub sniper_profile: AimProfile,
+    /// General and sniper overrides. Untouched slots use the original INI axis
+    /// sensitivities and Custom acceleration, including in older profiles.
+    pub aim_tunings: [[Option<AimTuning>; 4]; 2],
     pub auto_calibrate: bool,
     pub touch_gate: TouchGate,
     pub shoulder_clutch: bool,
@@ -615,6 +709,27 @@ static LIVE_SETTINGS: LazyLock<RwLock<Settings>> = LazyLock::new(|| RwLock::new(
 static SETTINGS_REV: AtomicU64 = AtomicU64::new(1);
 static INI: Mutex<Option<IniFile>> = Mutex::new(None);
 
+// A first slider edit saves all six values. Do not copy temporary environment
+// overrides into the untouched fields of that new profile.
+fn preserve_aim_seeds(edits: &mut BTreeMap<&str, Option<String>>, file: &Settings, loaded: &Settings) {
+    if file == loaded { return; }
+    for (sniper, keys) in [false, true].into_iter().zip(AIM_KEYS) {
+        for (profile, key) in AimProfile::ALL.into_iter().zip(keys) {
+            let Some(Some(raw)) = edits.get_mut(key) else { continue };
+            let Some(mut edited) = AimTuning::parse(raw) else { continue };
+            if edited == profile.factory() { continue; }
+            let seed = loaded.tuning_for(sniper, profile);
+            let original = file.tuning_for(sniper, profile);
+            if edited.x == seed.x { edited.x = original.x; }
+            if edited.y == seed.y { edited.y = original.y; }
+            if edited.fast == seed.fast { edited.fast = original.fast; }
+            if edited.start == seed.start { edited.start = original.start; }
+            if edited.end == seed.end { edited.end = original.end; }
+            *raw = edited.encode();
+        }
+    }
+}
+
 #[derive(Default)]
 struct IniEdits(BTreeMap<&'static str, Option<String>>);
 
@@ -626,6 +741,9 @@ impl IniEdits {
                 self.0.insert(key, Some(value));
             }
         }
+        for ((key, old), (_, new)) in before.aim_slots().zip(after.aim_slots()) {
+            if old.is_some() && new.is_none() { self.0.insert(key, None); }
+        }
         for ((old, _), (new, keys)) in before.lateral_overrides().into_iter().zip(after.lateral_overrides()) {
             if old.is_some() && new.is_none() {
                 self.0.extend(keys.names().map(|key| (key, None)));
@@ -634,11 +752,17 @@ impl IniEdits {
     }
 
     fn apply(&self, existing: &str) -> String {
+        self.apply_with_env(existing, |_| None)
+    }
+
+    fn apply_with_env(&self, existing: &str, env: impl Fn(&str) -> Option<String>) -> String {
         let mut edits = self.0.clone();
-        // Aiming and sniper gains used to share one key. An aiming edit should
-        // give a legacy file its own sniper value before changing the old key.
         let keys = parse_ini(existing);
         let file = Settings::parse_with_env(existing, |_| None);
+        if AIM_KEYS.iter().flatten().any(|key| edits.contains_key(key)) {
+            let loaded = Settings::parse_with_env(existing, env);
+            preserve_aim_seeds(&mut edits, &file, &loaded);
+        }
         for (group, parent, effective) in [
             (&QUAD_KEYS, &MOTORCYCLE_KEYS, file.quad()),
             (&BICYCLE_KEYS, &MOTORCYCLE_KEYS, file.bicycle()),
@@ -657,6 +781,7 @@ impl IniEdits {
                 }
             }
         }
+        // Give older files their own sniper values before editing shared axes.
         for (aim, sniper, value) in [
             ("sensitivity_x", "sniper_sensitivity_x", file.sniper_gain_x),
             ("sensitivity_y", "sniper_sensitivity_y", file.sniper_gain_y),
@@ -698,7 +823,7 @@ impl IniFile {
 
     fn save_pending(&mut self, existing: String) -> String {
         if self.pending.0.is_empty() { return existing; }
-        let text = self.pending.apply(&existing);
+        let text = self.pending.apply_with_env(&existing, |key| std::env::var(key).ok());
         if text != existing && let Err(err) = save_text(&self.path, &text) {
             tracing::warn!(%err, path = %self.path.display(), "GyroAim failed to save INI");
         } else {
@@ -798,7 +923,8 @@ fn reset_and_save() {
     let defaults = Settings::default();
     if let Some(file) = ini.as_mut() {
         let edits = IniEdits(defaults.ini_values(false).into_iter()
-            .map(|(key, value)| (key, Some(value))).collect());
+            .map(|(key, value)| (key, Some(value)))
+            .chain(AIM_KEYS.into_iter().flatten().map(|key| (key, None))).collect());
         file.apply_edits(edits, defaults, |key| std::env::var(key).ok());
     }
     set_live(defaults);
@@ -1106,6 +1232,9 @@ impl Default for Settings {
             space: GyroSpace::Player,
             driving: DrivingMode::R3Toggle,
             driver_aim_priority: false,
+            aim_profile: AimProfile::Balanced,
+            sniper_profile: AimProfile::Precision,
+            aim_tunings: [[None; 4]; 2],
             auto_calibrate: true,
             touch_gate: TouchGate::Off,
             shoulder_clutch: false,
@@ -1204,6 +1333,8 @@ impl Settings {
         keep_file_value!(
             enabled, gain_x, gain_y, sniper_gain_x, sniper_gain_y, smoothing_ms, tightening_dps,
             driver_aim_priority,
+            aim_profile,
+            sniper_profile,
             deadzone_dps, accel_max,
             accel_min_dps, accel_max_dps, activation, space, driving, auto_calibrate, touch_gate, shoulder_clutch,
             steering, steering_invert, steering_touch_gate, steering_profile,
@@ -1226,10 +1357,12 @@ impl Settings {
             .filter(|(key, value)| file_values.get(key) != Some(value) || !existing_keys.contains_key(*key))
             .map(|(key, value)| (key, Some(value)))
             .collect();
+        edits.extend(out.aim_slots().filter(|(_, t)| t.is_none()).map(|(key, _)| (key, None)));
         edits.extend(out.lateral_overrides().into_iter()
             .filter(|(settings, _)| settings.is_none())
             .flat_map(|(_, keys)| keys.names())
             .map(|key| (key, None)));
+        preserve_aim_seeds(&mut edits, &file, &loaded);
         edit_ini(existing, edits)
     }
 
@@ -1261,6 +1394,8 @@ impl Settings {
             ("accel_min_dps", format!("{:?}", self.accel_min_dps)),
             ("accel_max_dps", format!("{:?}", self.accel_max_dps)),
             ("driver_aim_priority", self.driver_aim_priority.to_string()),
+            ("aim_profile", self.aim_profile.key().to_string()),
+            ("sniper_profile", self.sniper_profile.key().to_string()),
             ("auto_calibrate", self.auto_calibrate.to_string()),
             ("touch_gate", self.touch_gate.as_str().into()),
             ("shoulder_clutch", self.shoulder_clutch.to_string()),
@@ -1293,6 +1428,9 @@ impl Settings {
         values.extend(flight_values!(helicopter, "helicopter"));
         for (keys, tuning) in STEERING_KEYS.into_iter().zip(self.steering_profiles) {
             values.extend(keys.into_iter().zip(tuning.values().map(|value| format!("{value:?}"))));
+        }
+        for (key, tuning) in self.aim_slots() {
+            if let Some(tuning) = tuning { values.push((key, tuning.encode())); }
         }
         self.motorcycle.write(&mut values, &MOTORCYCLE_KEYS);
         self.boat.write(&mut values, &BOAT_KEYS);
@@ -1358,6 +1496,8 @@ impl Settings {
             .map(|v| DrivingMode::parse(&v))
             .unwrap_or_default();
         let driver_aim_priority = get_bool("driver_aim_priority", "LARP_DS_GYRO_DRIVER_AIM_PRIORITY", false);
+        let aim_profile = get("aim_profile", "LARP_DS_GYRO_AIM_PROFILE").map_or_else(AimProfile::default, |value| AimProfile::parse(&value));
+        let sniper_profile = get("sniper_profile", "LARP_DS_GYRO_SNIPER_PROFILE").map_or_else(AimProfile::default, |value| AimProfile::parse(&value));
         let auto_calibrate = get_bool("auto_calibrate", "LARP_DS_GYRO_AUTOCAL", true);
         let get_touch_gate = |key, env_key| get(key, env_key).map_or_else(TouchGate::default, |value| TouchGate::parse(&value));
         let touch_gate = get_touch_gate("touch_gate", "LARP_DS_GYRO_TOUCH");
@@ -1434,6 +1574,9 @@ impl Settings {
             space,
             driving,
             driver_aim_priority,
+            aim_profile,
+            sniper_profile,
+            aim_tunings: AIM_KEYS.map(|keys| keys.map(|key| map.get(key).and_then(|v| AimTuning::parse(v)))),
             auto_calibrate,
             touch_gate,
             shoulder_clutch,
@@ -1468,27 +1611,52 @@ impl Settings {
         }
     }
 
+    fn aim_slots(&self) -> impl Iterator<Item = (&'static str, Option<AimTuning>)> + '_ {
+        AIM_KEYS.into_iter().flatten().zip(self.aim_tunings.iter().flatten().copied())
+    }
+
+    pub(crate) fn selected_aim(&self, sniper: bool) -> AimProfile {
+        if sniper { self.sniper_profile } else { self.aim_profile }
+    }
+
+    pub fn aim_tuning(&self, sniper: bool) -> AimTuning {
+        self.tuning_for(sniper, self.selected_aim(sniper))
+    }
+
+    fn tuning_for(&self, sniper: bool, profile: AimProfile) -> AimTuning {
+        if let Some(tuning) = self.aim_tunings[sniper as usize][profile as usize] { return tuning; }
+        let mut tuning = profile.factory();
+        (tuning.x, tuning.y) = if sniper {
+            (self.sniper_gain_x, self.sniper_gain_y)
+        } else {
+            (self.gain_x.abs(), self.gain_y.abs())
+        };
+        if profile == AimProfile::Custom {
+            (tuning.fast, tuning.start, tuning.end) = (self.accel_max, self.accel_min_dps, self.accel_max_dps);
+        }
+        tuning
+    }
+
+    pub(crate) fn aim_tuning_mut(&mut self, sniper: bool) -> &mut AimTuning {
+        let profile = self.selected_aim(sniper);
+        let current = self.aim_tuning(sniper);
+        self.aim_tunings[sniper as usize][profile as usize].get_or_insert(current)
+    }
+
+    pub(crate) fn restore_aim(&mut self, sniper: bool) {
+        *self.aim_tuning_mut(sniper) = self.selected_aim(sniper).factory();
+    }
+
     /// Horizontal and vertical gain, negative where inverted.
     #[inline]
-    pub fn gains(self, sniper: bool) -> [f32; 2] {
-        if sniper {
-            [self.sniper_gain_x.copysign(self.gain_x), self.sniper_gain_y.copysign(self.gain_y)]
-        } else {
-            [self.gain_x, self.gain_y]
-        }
+    pub fn gains(&self, sniper: bool) -> [f32; 2] {
+        let tuning = self.aim_tuning(sniper);
+        [tuning.x.copysign(self.gain_x), tuning.y.copysign(self.gain_y)]
     }
 
     #[inline]
-    pub fn accel_scale(self, speed_dps: f32) -> f32 {
-        if !speed_dps.is_finite() || self.accel_max <= 1.0 || speed_dps <= self.accel_min_dps {
-            return 1.0;
-        }
-        let span = self.accel_max_dps - self.accel_min_dps;
-        if span <= 1e-3 {
-            return self.accel_max;
-        }
-        let t = ((speed_dps - self.accel_min_dps) / span).clamp(0.0, 1.0);
-        1.0 + t * (self.accel_max - 1.0)
+    pub fn aim_scale(&self, speed_dps: f32, sniper: bool) -> f32 {
+        self.aim_tuning(sniper).scale(speed_dps, self.selected_aim(sniper))
     }
 }
 
@@ -1499,7 +1667,7 @@ mod host_config {
 
     use crate::pengvin::abi::{self, Config, ConfigId, Utf8};
 
-    use super::{ActivationMode, DrivingMode, GyroSpace, Settings, TouchGate, update_and_save};
+    use super::{ActivationMode, AimProfile, DrivingMode, GyroSpace, Settings, TouchGate, update_and_save};
 
     // PengVIn persists these indices. Keep Always On at 3 regardless of the overlay order.
     const ACTIVATION_OPTIONS: [Utf8; 5] = [
@@ -1544,6 +1712,8 @@ mod host_config {
         pub accel_min_dps: Option<ConfigId>,
         pub accel_max_dps: Option<ConfigId>,
         pub driver_aim_priority: Option<ConfigId>,
+        pub aim_profile: Option<ConfigId>,
+        pub sniper_profile: Option<ConfigId>,
         pub auto_calibrate: Option<ConfigId>,
         pub touch_gate: Option<ConfigId>,
         pub steering: Option<ConfigId>,
@@ -1619,16 +1789,16 @@ mod host_config {
 
     impl Settings {
         fn sens_x_pct(self) -> i32 {
-            (self.gain_x.abs() * 100.0).round().clamp(1.0, 300.0) as i32
+            (self.aim_tuning(false).x * 100.0).round().clamp(1.0, 300.0) as i32
         }
         fn sens_y_pct(self) -> i32 {
-            (self.gain_y.abs() * 100.0).round().clamp(1.0, 300.0) as i32
+            (self.aim_tuning(false).y * 100.0).round().clamp(1.0, 300.0) as i32
         }
         fn sniper_sens_x_pct(self) -> i32 {
-            (self.sniper_gain_x * 100.0).round().clamp(1.0, 300.0) as i32
+            (self.aim_tuning(true).x * 100.0).round().clamp(1.0, 300.0) as i32
         }
         fn sniper_sens_y_pct(self) -> i32 {
-            (self.sniper_gain_y * 100.0).round().clamp(1.0, 300.0) as i32
+            (self.aim_tuning(true).y * 100.0).round().clamp(1.0, 300.0) as i32
         }
         fn invert_x(self) -> bool {
             self.gain_x < 0.0
@@ -1668,16 +1838,16 @@ mod host_config {
         guard(|| mutate_and_persist(|s| s.enabled = v));
     }
     unsafe extern "C" fn on_sens_x(_: usize, _: ConfigId, v: i64) {
-        guard(|| mutate_and_persist(|s| s.set_sens_x_pct(v.clamp(1, 300) as i32)));
+        guard(|| mutate_and_persist(|s| s.aim_tuning_mut(false).x = v.clamp(1, 300) as f32 / 100.0));
     }
     unsafe extern "C" fn on_sens_y(_: usize, _: ConfigId, v: i64) {
-        guard(|| mutate_and_persist(|s| s.set_sens_y_pct(v.clamp(1, 300) as i32)));
+        guard(|| mutate_and_persist(|s| s.aim_tuning_mut(false).y = v.clamp(1, 300) as f32 / 100.0));
     }
     unsafe extern "C" fn on_sniper_sens_x(_: usize, _: ConfigId, v: i64) {
-        guard(|| mutate_and_persist(|s| s.set_sniper_sens_x_pct(v.clamp(1, 300) as i32)));
+        guard(|| mutate_and_persist(|s| s.aim_tuning_mut(true).x = v.clamp(1, 300) as f32 / 100.0));
     }
     unsafe extern "C" fn on_sniper_sens_y(_: usize, _: ConfigId, v: i64) {
-        guard(|| mutate_and_persist(|s| s.set_sniper_sens_y_pct(v.clamp(1, 300) as i32)));
+        guard(|| mutate_and_persist(|s| s.aim_tuning_mut(true).y = v.clamp(1, 300) as f32 / 100.0));
     }
     unsafe extern "C" fn on_invert_x(_: usize, _: ConfigId, v: bool) {
         guard(|| mutate_and_persist(|s| s.set_invert_x(v)));
@@ -1704,16 +1874,22 @@ mod host_config {
         guard(|| mutate_and_persist(|s| s.deadzone_dps = (v as f32).clamp(0.0, 5.0)));
     }
     unsafe extern "C" fn on_accel(_: usize, _: ConfigId, v: f64) {
-        guard(|| mutate_and_persist(|s| s.accel_max = (v as f32).clamp(1.0, 4.0)));
+        guard(|| mutate_and_persist(|s| s.aim_tuning_mut(false).fast = (v as f32).clamp(1.0, 4.0)));
     }
     unsafe extern "C" fn on_accel_min(_: usize, _: ConfigId, v: f64) {
-        guard(|| mutate_and_persist(|s| s.accel_min_dps = (v as f32).clamp(0.0, 100.0)));
+        guard(|| mutate_and_persist(|s| s.aim_tuning_mut(false).set_start((v as f32).clamp(0.0, 100.0))));
     }
     unsafe extern "C" fn on_accel_max(_: usize, _: ConfigId, v: f64) {
-        guard(|| mutate_and_persist(|s| s.accel_max_dps = (v as f32).clamp(0.0, 300.0)));
+        guard(|| mutate_and_persist(|s| s.aim_tuning_mut(false).set_end((v as f32).clamp(0.0, 300.0))));
     }
     unsafe extern "C" fn on_driver_aim_priority(_: usize, _: ConfigId, v: bool) {
         guard(|| mutate_and_persist(|s| s.driver_aim_priority = v));
+    }
+    unsafe extern "C" fn on_aim_profile(_: usize, _: ConfigId, v: u32) {
+        guard(|| mutate_and_persist(|s| s.aim_profile = AimProfile::from_index(v as i32)));
+    }
+    unsafe extern "C" fn on_sniper_profile(_: usize, _: ConfigId, v: u32) {
+        guard(|| mutate_and_persist(|s| s.sniper_profile = AimProfile::from_index(v as i32)));
     }
     unsafe extern "C" fn on_auto_calibrate(_: usize, _: ConfigId, v: bool) {
         guard(|| mutate_and_persist(|s| s.auto_calibrate = v));
@@ -1772,6 +1948,7 @@ mod host_config {
             return super::current();
         };
         let d = Settings::default();
+        let aim_profiles = ["Custom", "Precision", "Balanced", "Responsive"].map(Utf8::new);
         // Registration is the only way to get a setting ID in ConfigApi v1.
         // A saved choice wins over its registration default, including Off.
         let legacy_gate = first_start && cfg.register_bool(
@@ -1913,8 +2090,8 @@ mod host_config {
             ),
             accel: cfg.register_float(
                 "accel",
-                "Acceleration Multiplier",
-                "Fast-turn acceleration multiplier (1.0 is linear).",
+                "General Aim Fast Movement Gain",
+                "Multiplier for quick turns in the selected general aim profile.",
                 f64::from(d.accel_max),
                 1.0,
                 4.0,
@@ -1950,6 +2127,24 @@ mod host_config {
                 "While driving with a weapon drawn, use the gyro for aiming and the stick for steering.",
                 d.driver_aim_priority,
                 Some(on_driver_aim_priority),
+                0,
+            ),
+            aim_profile: cfg.register_choice(
+                "aim_profile",
+                "Aim Profile",
+                "Select six independent general aim settings. Open the overlay to edit the full curve or restore the profile.",
+                &aim_profiles,
+                d.aim_profile as u32,
+                Some(on_aim_profile),
+                0,
+            ),
+            sniper_profile: cfg.register_choice(
+                "sniper_profile",
+                "Sniper Profile",
+                "Select six independent sniper settings. Open the overlay to edit the curve or restore the profile.",
+                &aim_profiles,
+                d.sniper_profile as u32,
+                Some(on_sniper_profile),
                 0,
             ),
             auto_calibrate: cfg.register_bool(
@@ -2050,6 +2245,8 @@ mod host_config {
                 let text = file.save_pending(text);
                 let loaded = Settings::parse_with_env(&text, |key| std::env::var(key).ok());
                 super::set_live(loaded);
+                drop(ini);
+                sync_to_host(Settings::parse_with_env(&text, |_| None));
                 return loaded;
             }
         }
@@ -2078,6 +2275,8 @@ mod host_config {
             || ids.accel_min_dps.is_some_and(|id| cfg.get_float(id) != f64::from(d.accel_min_dps))
             || ids.accel_max_dps.is_some_and(|id| cfg.get_float(id) != f64::from(d.accel_max_dps))
             || ids.driver_aim_priority.is_some_and(|id| cfg.get_bool(id) != d.driver_aim_priority)
+            || ids.aim_profile.is_some_and(|id| cfg.get_choice(id) != d.aim_profile as u32)
+            || ids.sniper_profile.is_some_and(|id| cfg.get_choice(id) != d.sniper_profile as u32)
             || ids.auto_calibrate.is_some_and(|id| cfg.get_bool(id) != d.auto_calibrate)
             || ids.touch_gate.is_some_and(|id| cfg.get_choice(id) != d.touch_gate as u32)
     }
@@ -2143,6 +2342,12 @@ mod host_config {
         if let Some(id) = ids.driver_aim_priority {
             s.driver_aim_priority = cfg.get_bool(id);
         }
+        if let Some(id) = ids.aim_profile {
+            s.aim_profile = AimProfile::from_index(cfg.get_choice(id) as i32);
+        }
+        if let Some(id) = ids.sniper_profile {
+            s.sniper_profile = AimProfile::from_index(cfg.get_choice(id) as i32);
+        }
         if let Some(id) = ids.auto_calibrate {
             s.auto_calibrate = cfg.get_bool(id);
         }
@@ -2206,17 +2411,24 @@ mod host_config {
         if let Some(id) = ids.deadzone_dps {
             cfg.set_float(id, f64::from(s.deadzone_dps));
         }
+        let aim = s.aim_tuning(false);
         if let Some(id) = ids.accel {
-            cfg.set_float(id, f64::from(s.accel_max));
+            cfg.set_float(id, f64::from(aim.fast));
         }
         if let Some(id) = ids.accel_min_dps {
-            cfg.set_float(id, f64::from(s.accel_min_dps));
+            cfg.set_float(id, f64::from(aim.start));
         }
         if let Some(id) = ids.accel_max_dps {
-            cfg.set_float(id, f64::from(s.accel_max_dps));
+            cfg.set_float(id, f64::from(aim.end));
         }
         if let Some(id) = ids.driver_aim_priority {
             cfg.set_bool(id, s.driver_aim_priority);
+        }
+        if let Some(id) = ids.aim_profile {
+            cfg.set_choice(id, s.aim_profile as u32);
+        }
+        if let Some(id) = ids.sniper_profile {
+            cfg.set_choice(id, s.sniper_profile as u32);
         }
         if let Some(id) = ids.auto_calibrate {
             cfg.set_bool(id, s.auto_calibrate);
@@ -2245,6 +2457,8 @@ mod host_config {
         let Some((cfg, ids)) = binding() else {
             return;
         };
+        let new_aim = new.aim_tuning(false);
+        let old_aim = old.aim_tuning(false);
         let new_tuning = new.steering_tuning();
         let old_tuning = old.steering_tuning();
         macro_rules! changed {
@@ -2270,10 +2484,12 @@ mod host_config {
             smoothing_ms => (new.smoothing_ms != old.smoothing_ms, set_float, f64::from(new.smoothing_ms)),
             tightening_dps => (new.tightening_dps != old.tightening_dps, set_float, f64::from(new.tightening_dps)),
             deadzone_dps => (new.deadzone_dps != old.deadzone_dps, set_float, f64::from(new.deadzone_dps)),
-            accel => (new.accel_max != old.accel_max, set_float, f64::from(new.accel_max)),
-            accel_min_dps => (new.accel_min_dps != old.accel_min_dps, set_float, f64::from(new.accel_min_dps)),
-            accel_max_dps => (new.accel_max_dps != old.accel_max_dps, set_float, f64::from(new.accel_max_dps)),
+            accel => (new_aim.fast != old_aim.fast, set_float, f64::from(new_aim.fast)),
+            accel_min_dps => (new_aim.start != old_aim.start, set_float, f64::from(new_aim.start)),
+            accel_max_dps => (new_aim.end != old_aim.end, set_float, f64::from(new_aim.end)),
             driver_aim_priority => (new.driver_aim_priority != old.driver_aim_priority, set_bool, new.driver_aim_priority),
+            aim_profile => (new.aim_profile != old.aim_profile, set_choice, new.aim_profile as u32),
+            sniper_profile => (new.sniper_profile != old.sniper_profile, set_choice, new.sniper_profile as u32),
             auto_calibrate => (new.auto_calibrate != old.auto_calibrate, set_bool, new.auto_calibrate),
             touch_gate => (new.touch_gate != old.touch_gate, set_choice, new.touch_gate as u32),
             steering => (new.steering != old.steering, set_bool, new.steering),
@@ -2775,6 +2991,138 @@ mod tests {
         assert_eq!(s.deadzone_dps, 0.8);
         assert_eq!(s.accel_max, 2.0);
         assert!(!s.auto_calibrate);
+    }
+
+    #[test]
+    fn new_files_use_balanced_and_precision_without_changing_old_settings() {
+        for s in [Settings::default(), Settings::parse_with_env(DEFAULT_INI, |_| None)] {
+            assert_eq!(s.aim_profile, AimProfile::Balanced);
+            assert_eq!(s.sniper_profile, AimProfile::Precision);
+            assert_eq!(s.aim_tuning(false), AimProfile::Balanced.factory());
+            assert_eq!(s.aim_tuning(true), AimProfile::Precision.factory());
+        }
+        let old = "sniper_profile=balanced\nsniper_sensitivity_x=65\naccel=1.8\n";
+        let s = Settings::parse_with_env(old, |_| None);
+        assert_eq!((s.aim_profile, s.sniper_profile), (AimProfile::Custom, AimProfile::Balanced));
+        assert_eq!(s.aim_tuning(false).fast, 1.8);
+        assert_eq!(s.aim_tuning(true).x, 0.65);
+        assert_eq!(s.aim_tuning(true).fast, 1.25);
+        assert_eq!(s.aim_tuning(true).fine, 0.8);
+    }
+
+    #[test]
+    fn edited_curves_persist_across_all_eight_slots_and_reset_in_isolation() {
+        let old = "sensitivity_x=137\nsniper_sensitivity_y=82\naccel=2\ninvert_x=true\nother=keep\n";
+        let mut text = old.to_string();
+        let mut s = Settings::parse_with_env(old, |_| None);
+        let save = |text: &mut String, before: Settings, after: Settings| {
+            let mut delta = IniEdits::default();
+            delta.record(before, after);
+            *text = delta.apply(text);
+            let loaded = Settings::parse_with_env(text, |_| None);
+            assert_eq!(loaded, after);
+            loaded
+        };
+        for sniper in [false, true] {
+            for profile in AimProfile::ALL {
+                let before = s;
+                if sniper { s.sniper_profile = profile; } else { s.aim_profile = profile; }
+                let t = s.aim_tuning_mut(sniper);
+                t.x = 0.5 + 0.1 * profile as u8 as f32;
+                t.y = if sniper { 1.25 } else { 1.5 };
+                t.fine = 0.4;
+                t.fast = 1.75;
+                t.set_start(4.0);
+                t.set_end(47.0);
+                s = save(&mut text, before, s);
+                assert_eq!(s.aim_scale(2.0, sniper), 0.4);
+                assert_eq!(s.aim_scale(50.0, sniper), 1.75);
+                assert!(s.gains(sniper)[0] < 0.0);
+            }
+        }
+        for sniper in [false, true] {
+            for profile in AimProfile::ALL {
+                let before = s;
+                if sniper { s.sniper_profile = profile; } else { s.aim_profile = profile; }
+                assert_eq!(s.aim_tuning(sniper).fast, 1.75);
+                let mut expected = s;
+                expected.aim_tunings[sniper as usize][profile as usize] = Some(profile.factory());
+                s.restore_aim(sniper);
+                assert_eq!(s, expected);
+                s = save(&mut text, before, s);
+            }
+        }
+        assert!(text.contains("other=keep") && text.contains("sensitivity_x=137"));
+    }
+
+    #[test]
+    fn editing_one_slider_never_copies_temporary_axis_or_acceleration_overrides() {
+        let old = "sensitivity_x=135\naccel=1.5\n";
+        let env = |name: &str| match name {
+            "LARP_DS_GYRO_X" => Some("190".into()),
+            "LARP_DS_GYRO_ACCEL" => Some("2".into()),
+            _ => None,
+        };
+        let before = Settings::parse_with_env(old, env);
+        let mut after = before;
+        after.aim_tuning_mut(false).fine = 0.75;
+        let mut delta = IniEdits::default();
+        delta.record(before, after);
+        for text in [delta.apply_with_env(old, env), after.render_ini(old, env)] {
+            let saved = Settings::parse_with_env(&text, |_| None).aim_tuning(false);
+            assert_eq!((saved.x, saved.fine, saved.fast), (1.35, 0.75, 1.5));
+        }
+    }
+
+    #[test]
+    fn invalid_tuning_cannot_poison_the_gyro() {
+        for bad in ["1,1,NaN,1,5,50", "1, 0", "1,1,1,1,1,1,2"] {
+            assert!(AimTuning::parse(bad).is_none());
+        }
+        let mut t = AimTuning::parse("9,0,-1,100,999,1").unwrap();
+        assert_eq!((t.x, t.y, t.fine, t.fast), (3.0, 0.01, 0.1, 4.0));
+        t.set_end(40.0);
+        assert_eq!(t.end, 101.0);
+        t.set_start(30.0);
+        t.set_end(50.0);
+        t.set_start(90.0);
+        assert_eq!(t.start, 49.0);
+    }
+
+    #[test]
+    fn old_aiming_settings_are_unchanged_until_an_option_is_selected() {
+        let ini = "[gyro]\nsensitivity_x = 144\nsniper_sensitivity_x = 53\naccel = 2.2\n";
+        let mut s = Settings::parse_with_env(ini, |_| None);
+        assert_eq!((s.aim_profile, s.sniper_profile), (AimProfile::Custom, AimProfile::Custom));
+        assert!(!s.driver_aim_priority);
+        for rate in [1.0, 10.0, 30.0, 90.0] {
+            let expected = 1.0 + 1.2 * ((rate - 5.0_f32) / 70.0).clamp(0.0, 1.0);
+            assert!((s.aim_scale(rate, false) - expected).abs() < 1e-5);
+        }
+        s.aim_profile = AimProfile::Responsive;
+        s.sniper_profile = AimProfile::Precision;
+        s.driver_aim_priority = true;
+        let saved = s.render_ini(ini, |_| None);
+        assert_eq!(Settings::parse_with_env(&saved, |_| None), s);
+        assert_eq!((s.gain_x, s.sniper_gain_x, s.accel_max), (1.44, 0.53, 2.2));
+    }
+
+    #[test]
+    fn aim_profiles_are_monotonic_and_independent_of_custom_acceleration() {
+        let mut s = Settings { accel_max: 4.0, ..Settings::default() };
+        for profile in [AimProfile::Precision, AimProfile::Balanced, AimProfile::Responsive] {
+            s.aim_profile = profile;
+            let mut last = 0.0;
+            for step in 0..=1000 {
+                let current = s.aim_scale(step as f32 * 0.1, false);
+                assert!(current >= last && current <= 1.61);
+                last = current;
+            }
+            assert!(s.aim_scale(0.1, false) < last);
+        }
+        let invalid = "aim_profile=unknown";
+        let s = Settings::parse_with_env(invalid, |_| None);
+        assert_eq!(s.aim_profile, AimProfile::Custom);
     }
 
     #[test]

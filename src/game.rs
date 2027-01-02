@@ -46,8 +46,7 @@ const BINOCULARS: u32 = 0x39e0_c0cd;
 /// Kerosene's weapon catalog, <https://github.com/ACDevkit/Kerosene>). The indented
 /// variants, base-game names and binoculars were added by jucaTHOR; not all of them
 /// have been tried in game.
-const SNIPER_RIFLES: [u32; 23] = [
-    BINOCULARS, // scoped like a sniper
+const SNIPER_RIFLES: [u32; 22] = [
     0xf6f0_83a9, // Fairview FF-50
     0x8115_09a3, //   Island Poacher FF-50
     0x2f82_4957, // Fairview FF-SR
@@ -254,8 +253,7 @@ pub(crate) fn refresh_context(driver: &mut DriverAim, prioritize_aim: bool) -> (
     gyro::set_driving_seat(driving);
     let weapon = if blocked { None } else { held_weapon_in(base) };
     crate::steering::set_aim_priority(driver.update(prioritize_aim && driving, weapon, Instant::now()));
-    gyro::set_weapon_held(weapon.is_some());
-    gyro::set_sniper_held(weapon.is_some_and(is_sniper));
+    gyro::set_weapon(weapon.is_some(), weapon.is_some_and(is_sniper), weapon == Some(BINOCULARS));
     gyro::set_game_ctx(GameCtx::from_state(seat, driving, blocked, radio, wheel));
     (driving, blocked)
 }
@@ -574,7 +572,7 @@ mod tests {
         let start = Instant::now();
         let mut aim = DriverAim::default();
         assert!(!aim.update(true, None, start));
-        assert!(aim.update(true, Some(SNIPER_RIFLES[2]), start));
+        assert!(aim.update(true, Some(SNIPER_RIFLES[0]), start));
         assert!(aim.update(true, None, start + Duration::from_millis(175)));
         assert!(aim.update(true, Some(SNIPER_RIFLES[1]), start + Duration::from_millis(180)));
         assert!(!aim.update(true, None, start + Duration::from_millis(390)));
@@ -600,8 +598,9 @@ mod tests {
             h.wrapping_add(h << 15)
         };
         assert_eq!(hash("weapon_unarmed"), WEAPON_UNARMED);
+        assert_eq!(hash("weapon_tool_binoculars"), BINOCULARS);
+        assert!(!is_sniper(BINOCULARS));
         for name in [
-            "weapon_tool_binoculars",
             "weapon_sniper_country",
             "weapon_sniper_heavy",
             "weapon_sniper_hunter",

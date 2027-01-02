@@ -3,7 +3,7 @@
 
 use std::ffi::CStr;
 
-use crate::config::{ActivationMode, DrivingMode, GyroSpace, RecenterGesture, ResponseTogglePad, Settings, SteeringMode, SteeringProfile, TouchGate};
+use crate::config::{ActivationMode, AimProfile, DrivingMode, GyroSpace, RecenterGesture, ResponseTogglePad, Settings, SteeringMode, SteeringProfile, TouchGate};
 use crate::steering::VehicleMode;
 
 #[derive(Clone, Copy)]
@@ -11,7 +11,7 @@ pub(crate) enum Value {
     Bool(fn(Settings) -> bool, fn(&mut Settings, bool)),
     Float(fn(Settings) -> f32, fn(&mut Settings, f32), f32, f32, f32),
     List(fn(Settings) -> i32, fn(&mut Settings, i32), &'static [&'static CStr]),
-    RestoreSteeringProfile(fn(&mut Settings)),
+    RestoreProfile(fn(&mut Settings)),
     #[cfg_attr(not(all(not(pengvin), feature = "vise")), allow(dead_code))]
     RecordInputs(VehicleMode),
     #[cfg_attr(not(all(not(pengvin), feature = "vise")), allow(dead_code))]
@@ -41,6 +41,32 @@ macro_rules! slider {
     ($($field:ident).+, $min:literal, $max:literal, $step:literal) => {
         Value::Float(|s| s.$($field).+, |s, value| s.$($field).+ = value, $min, $max, $step)
     };
+}
+macro_rules! aim_slider {
+    ($sniper:literal, $field:ident, $min:literal, $max:literal, $step:literal) => {
+        Value::Float(|s| s.aim_tuning($sniper).$field, |s, v| s.aim_tuning_mut($sniper).$field = v, $min, $max, $step)
+    };
+}
+
+macro_rules! aim_rows {
+    ($sniper:literal, $field:ident, $title:literal, $horizontal:literal, $vertical:literal) => {&[
+        ($title, Value::List(
+            |s| s.$field as i32,
+            |s, value| s.$field = AimProfile::from_index(value),
+            &[c"Custom", c"Precision", c"Balanced", c"Responsive"],
+        )),
+        ($horizontal, aim_slider!($sniper, x, 0.01, 3.0, 0.05)),
+        ($vertical, aim_slider!($sniper, y, 0.01, 3.0, 0.05)),
+        (c"Slow Movement Gain", aim_slider!($sniper, fine, 0.1, 1.0, 0.05)),
+        (c"Fast Movement Gain", aim_slider!($sniper, fast, 1.0, 4.0, 0.05)),
+        (c"Acceleration Start (deg/s)", Value::Float(
+            |s| s.aim_tuning($sniper).start, |s, v| s.aim_tuning_mut($sniper).set_start(v), 0.0, 100.0, 1.0,
+        )),
+        (c"Acceleration End (deg/s)", Value::Float(
+            |s| s.aim_tuning($sniper).end, |s, v| s.aim_tuning_mut($sniper).set_end(v), 0.0, 300.0, 1.0,
+        )),
+        (c"Restore Selected Profile", Value::RestoreProfile(|s| s.restore_aim($sniper))),
+    ]};
 }
 macro_rules! touch_gate {
     ($($field:ident).+) => {
@@ -126,7 +152,7 @@ macro_rules! lateral_rows {
                 |s, value| s.$edit().tuning_mut().speed_softening = value / 100.0,
                 0.0, 80.0, 5.0,
             )),
-            (c"Restore Selected Profile", Value::RestoreSteeringProfile(|s| s.$edit().reset_profile())),
+            (c"Restore Selected Profile", Value::RestoreProfile(|s| s.$edit().reset_profile())),
     ]};
 }
 
@@ -154,20 +180,15 @@ pub(crate) static TABS: &[Tab] = &[
             (c"Aim When Armed", switch!(driver_aim_priority)),
             (c"Aiming Touchpad Gate", touch_gate!(touch_gate)),
         ]),
-        (c"Sensitivity and Direction", &[
+        (c"General Aim", aim_rows!(false, aim_profile, c"Aim Profile", c"Horizontal Sensitivity", c"Vertical Sensitivity")),
+        (c"Sniper Rifles", aim_rows!(true, sniper_profile, c"Sniper Profile", c"Sniper Horizontal", c"Sniper Vertical")),
+        (c"Shared Aim Settings", &[
             (c"Gyro Space", Value::List(|s| s.space as i32, |s, v| s.space = GyroSpace::Player.cycle(v), &[c"Player Space", c"World Space", c"Local Pad"])),
-            (c"Horizontal Sensitivity", Value::Float(|s| s.gain_x.abs(), |s, v| s.gain_x = v.copysign(s.gain_x), 0.01, 3.0, 0.05)),
-            (c"Vertical Sensitivity", Value::Float(|s| s.gain_y.abs(), |s, v| s.gain_y = v.copysign(s.gain_y), 0.01, 3.0, 0.05)),
             (c"Invert Horizontal", Value::Bool(|s| s.gain_x.is_sign_negative(), |s, b| s.gain_x = s.gain_x.abs() * if b { -1.0 } else { 1.0 })),
             (c"Invert Vertical", Value::Bool(|s| s.gain_y.is_sign_negative(), |s, b| s.gain_y = s.gain_y.abs() * if b { -1.0 } else { 1.0 })),
-            (c"Sniper Horizontal", slider!(sniper_gain_x, 0.01, 3.0, 0.05)),
-            (c"Sniper Vertical", slider!(sniper_gain_y, 0.01, 3.0, 0.05)),
-        ]),
-        (c"Response", &[
             (c"Deadzone (deg/s)", slider!(deadzone_dps, 0.0, 5.0, 0.1)),
             (c"Stabilization (deg/s)", slider!(tightening_dps, 0.0, 20.0, 0.5)),
             (c"Smoothing (ms)", slider!(smoothing_ms, 0.0, 50.0, 2.0)),
-            (c"Acceleration", slider!(accel_max, 1.0, 4.0, 0.1)),
         ]),
     ]),
     (c"4 Wheels", &[
@@ -196,7 +217,7 @@ pub(crate) static TABS: &[Tab] = &[
                 |s, value| s.steering_tuning_mut().speed_softening = value / 100.0,
                 0.0, 80.0, 5.0,
             )),
-            (c"Restore Selected Profile", Value::RestoreSteeringProfile(Settings::reset_steering_profile)),
+            (c"Restore Selected Profile", Value::RestoreProfile(Settings::reset_steering_profile)),
         ]),
         (c"Quads", lateral_rows!(quad, quad_mut)),
         diagnostics!(c"Car & Truck Diagnostics", Car),
@@ -277,6 +298,9 @@ pub(crate) fn requires_vise(tab: &CStr, section: &CStr, label: &str) -> bool {
 }
 
 pub(crate) fn row_help(section: &CStr, label: &CStr) -> &'static CStr {
+    if label == c"Restore Selected Profile" && [c"General Aim", c"Sniper Rifles"].contains(&section) {
+        return c"Restore the two axis sensitivities, slow and fast gains and both speed thresholds for this profile alone. Shared settings stay unchanged.";
+    }
     if label == c"Gyro Steering" {
         if [c"Quads", c"Bicycles"].contains(&section) {
             return c"Starts with your motorcycle settings. Changing any setting in this section creates independent steering settings for this type.";
@@ -319,18 +343,23 @@ pub(crate) fn row_help(section: &CStr, label: &CStr) -> &'static CStr {
         b"Gyro Aiming" => c"Enable camera gyro when your chosen activation condition is met. Each vehicle type has its own switch for motion steering or flight.",
         b"Horizontal Sensitivity" => c"Sets how far the camera turns left or right for the same controller movement.",
         b"Vertical Sensitivity" => c"Sets how far the camera moves up or down for the same controller movement.",
-        b"Sniper Horizontal" => c"Horizontal gyro sensitivity while using a sniper rifle.",
-        b"Sniper Vertical" => c"Vertical gyro sensitivity while using a sniper rifle.",
-        b"Invert Horizontal" => c"Reverse horizontal gyro aiming.",
-        b"Invert Vertical" => c"Reverse vertical gyro aiming.",
+        b"Sniper Horizontal" => c"Left and right sensitivity for sniper aim and binoculars. Both use the general horizontal inversion.",
+        b"Sniper Vertical" => c"Up and down sensitivity for sniper aim and binoculars. Both use the general vertical inversion.",
+        b"Invert Horizontal" => c"Reverse left and right for general aim, sniper rifles and binoculars. Steering keeps its own inversion.",
+        b"Invert Vertical" => c"Reverse up and down for general aim, sniper rifles and binoculars. Flight keeps its own pitch inversion.",
         b"Activation" => c"Choose when gyro aiming starts on foot or as a passenger. L2 and Weapon requires holding L2 / LT with a weapon drawn. L2 or Weapon accepts either.",
         b"Camera Gyro in Vehicles" => c"Choose how to move the camera in the driver or pilot seat. Gyro steering takes priority unless Aim When Armed takes over.",
         b"Aim When Armed" => c"Draw a weapon as the driver to aim with gyro without holding L2, even if Camera Gyro in Vehicles is Off. Steer with the stick. Holster to recenter and resume gyro steering.",
         b"Gyro Space" => c"Choose the reference for aiming motion. Player Space follows your grip, World Space follows gravity, and Local Pad uses fixed controller axes.",
-        b"Smoothing (ms)" => c"Filter camera movements over this time. Increase it for steadier aim or lower it for a faster response.",
-        b"Stabilization (deg/s)" => c"Reduces the effect of very slow camera movement to steady fine aim.",
-        b"Deadzone (deg/s)" => c"Ignore gyro rotation slower than this rate when aiming.",
-        b"Acceleration" => c"Controls how much faster controller motions increase camera sensitivity.",
+        b"Smoothing (ms)" => c"Smooth general and sniper aim. Increase this for steadier movement or lower it for a faster response.",
+        b"Stabilization (deg/s)" => c"Soften small movements above the deadzone for both aim profiles. Raise this for steadier aim.",
+        b"Deadzone (deg/s)" => c"Ignore gyro movement up to this speed in both aim profiles. Lower it if fine adjustments feel stuck.",
+        b"Slow Movement Gain" => c"Multiplier for small corrections below Acceleration Start. At 0.50 the same movement turns the camera half as far.",
+        b"Fast Movement Gain" => c"Multiplier for quick turns above Acceleration End. At 1.50 a fast movement turns the camera 50% farther.",
+        b"Acceleration Start (deg/s)" => c"Controller speed where sensitivity starts to increase. Raise this to keep more of your movements at the slow gain.",
+        b"Acceleration End (deg/s)" => c"Controller speed where sensitivity reaches the fast gain. Raise this for a longer transition or lower it for quicker turns.",
+        b"Aim Profile" => c"Select six saved settings for general aim. Precision favors fine adjustments and Responsive speeds up turns. All four profiles are editable.",
+        b"Sniper Profile" => c"Select six saved settings used while aiming a sniper rifle. Other scoped weapons use General Aim. Restore Selected Profile resets this sniper profile only.",
         b"Auto Calibrate" => c"Learn sensor drift while the controller is still and camera gyro is idle. On DualSense and DualShock 4, the correction applies to aiming, steering and flight.",
         b"Hold L1 + R1 / LB + RB to Pause Gyro" => c"Temporarily suspend aiming, steering and flight gyro while you hold both shoulder buttons.",
         b"Keyboard Menu Shortcut" => c"Enable the configured menu key (F4 by default), including its Shift reload shortcut.",

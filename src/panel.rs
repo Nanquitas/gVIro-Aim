@@ -192,7 +192,7 @@ pub fn act(act: Act) {
             let _ = entry.edit_float(&mut next, get(before) + direction as f32 * step);
         }
         Value::List(get, set, options) => set(&mut next, (get(before) + direction).rem_euclid(options.len() as i32)),
-        Value::RestoreSteeringProfile(restore) if act == Act::Go => restore(&mut next),
+        Value::RestoreProfile(restore) if act == Act::Go => restore(&mut next),
         #[cfg(not(pengvin))]
         Value::OpenRemapping if act == Act::Go => { crate::menu::open_binding_picker(); }
         #[cfg(all(not(pengvin), feature = "vise"))]
@@ -349,6 +349,60 @@ mod tests {
             }
         }
         assert!(TABS.iter().all(|(_, sections)| !sections.is_empty() && sections.iter().all(|(_, rows)| !rows.is_empty())));
+    }
+
+    #[test]
+    fn aiming_sections_keep_sniper_and_general_choices_separate() {
+        let mut s = Settings::default();
+        for (heading, label, index) in [
+            (c"General Aim", c"Aim Profile", 3),
+            (c"Sniper Rifles", c"Sniper Profile", 1),
+        ] {
+            let (_, &(_, Value::List(get, set, options))) = settings_ui::tab_sections_rows(0)
+                .find(|(section, (name, _))| *section == heading && *name == label).unwrap()
+                else { panic!("expected an aiming profile list") };
+            set(&mut s, index);
+            assert_eq!(get(s), index);
+            assert_eq!(options.len(), 4);
+        }
+        assert_eq!(s.aim_profile, crate::config::AimProfile::Responsive);
+        assert_eq!(s.sniper_profile, crate::config::AimProfile::Precision);
+        let labels = settings_ui::tab_sections_rows(0)
+            .filter(|(section, _)| *section == c"Sniper Rifles")
+            .map(|(_, (label, _))| *label).collect::<Vec<_>>();
+        assert_eq!(labels, [
+            c"Sniper Profile", c"Sniper Horizontal", c"Sniper Vertical", c"Slow Movement Gain",
+            c"Fast Movement Gain", c"Acceleration Start (deg/s)", c"Acceleration End (deg/s)", c"Restore Selected Profile",
+        ]);
+    }
+
+    #[test]
+    fn aiming_profile_rows_switch_edit_and_restore_the_visible_six_sliders() {
+        let mut s = Settings::default();
+        for (sniper, section) in [(false, c"General Aim"), (true, c"Sniper Rifles")] {
+            let (_, rows) = TABS[0].1.iter().find(|(name, _)| *name == section).unwrap();
+            let Value::List(_, select, _) = rows[0].1 else { panic!() };
+            let Value::RestoreProfile(restore) = rows[7].1 else { panic!() };
+            let read = |s: Settings| rows[1..7].iter().map(|(_, v)| {
+                let Value::Float(get, ..) = v else { panic!() };
+                get(s)
+            }).collect::<Vec<_>>();
+            let other = s.aim_tuning(!sniper);
+            select(&mut s, 1);
+            let original = read(s);
+            assert_eq!(original, [1.0, 1.0, 0.55, 1.0, 8.0, 60.0]);
+            let edited = [0.85, 0.75, 0.35, 1.55, 11.0, 45.0];
+            for ((_, v), input) in rows[1..7].iter().zip(edited) {
+                assert_eq!(v.edit_float(&mut s, input), Some(input));
+            }
+            select(&mut s, 3);
+            assert_eq!(read(s), [1.0, 1.0, 1.0, 1.6, 3.0, 38.0]);
+            select(&mut s, 1);
+            assert_eq!(read(s), edited);
+            restore(&mut s);
+            assert_eq!(read(s), original);
+            assert_eq!(s.aim_tuning(!sniper), other);
+        }
     }
 
     #[test]

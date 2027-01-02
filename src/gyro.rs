@@ -80,11 +80,15 @@ const TS_SCALE_MAX: f32 = 4.0;
 const AUTO_CAL_MAX_BIAS_DPS: f32 = 15.0;
 
 static DRIVING_SEAT: AtomicBool = AtomicBool::new(false);
-static WEAPON_HELD: AtomicBool = AtomicBool::new(false);
-static SNIPER_HELD: AtomicBool = AtomicBool::new(false);
+// Publish the weapon type and binocular flag as a single snapshot.
+const HELD: u8 = 1;
+const RIFLE: u8 = 2;
+const BINOCULARS: u8 = 4;
+static WEAPON: AtomicU8 = AtomicU8::new(0);
 static WEAPON_DETECTION_READY: AtomicBool = AtomicBool::new(false);
 static WORLD_PAUSED: AtomicBool = AtomicBool::new(false);
 static VEHICLE_AIM: AtomicBool = AtomicBool::new(false);
+
 /// The remap layer's game context, packed so readers never see a half-updated mix.
 /// Stays "unknown" until `game.rs` has read the game for the first time.
 static GAME_CTX: AtomicU8 = AtomicU8::new(GameCtx::UNKNOWN.to_bits());
@@ -93,17 +97,13 @@ pub fn set_driving_seat(driving: bool) {
     DRIVING_SEAT.store(driving, Ordering::Release);
 }
 
-pub fn set_weapon_held(held: bool) {
-    WEAPON_HELD.store(held, Ordering::Release);
+pub fn set_weapon(held: bool, sniper: bool, binoculars: bool) {
+    let kind = if sniper { RIFLE } else if binoculars { BINOCULARS } else { 0 };
+    WEAPON.store(u8::from(held) | kind, Ordering::Release);
 }
 
-pub fn set_sniper_held(held: bool) {
-    SNIPER_HELD.store(held, Ordering::Release);
-}
-
-/// Whether the player holds a sniper rifle (as last refreshed).
 pub fn sniper_held() -> bool {
-    SNIPER_HELD.load(Ordering::Acquire)
+    WEAPON.load(Ordering::Acquire) & RIFLE != 0
 }
 
 pub fn set_weapon_detection_ready(ready: bool) {
@@ -144,6 +144,7 @@ pub struct SampleContext {
     pub in_driving_seat: bool,
     pub weapon_held: bool,
     pub sniper_held: bool,
+    pub binoculars: bool,
     pub weapon_detection_ready: bool,
     pub paused: bool,
     pub touched: bool,
@@ -155,10 +156,12 @@ pub struct SampleContext {
 
 impl SampleContext {
     pub(crate) fn from_globals(touched: bool) -> Self {
+        let weapon = WEAPON.load(Ordering::Acquire);
         Self {
             in_driving_seat: DRIVING_SEAT.load(Ordering::Acquire),
-            weapon_held: WEAPON_HELD.load(Ordering::Acquire),
-            sniper_held: sniper_held(),
+            weapon_held: weapon & HELD != 0,
+            sniper_held: weapon & RIFLE != 0,
+            binoculars: weapon & BINOCULARS != 0,
             weapon_detection_ready: WEAPON_DETECTION_READY.load(Ordering::Acquire),
             paused: WORLD_PAUSED.load(Ordering::Acquire),
             touched,
@@ -1065,7 +1068,9 @@ impl Tracker {
 
         // Only while aiming: with `weapon` or `always` activation, walking around
         // with a sniper rifle keeps the normal sensitivity.
-        let sniper = ctx.sniper_held && (ctx.vehicle_aim || self.l2_held(l2, now));
+        let l2_down = self.l2_held(l2, now);
+        let aiming = ctx.vehicle_aim || l2_down;
+        let sniper = (ctx.sniper_held || ctx.binoculars) && aiming;
         let active_dt = self
             .last_active
             .map(|t| now.saturating_duration_since(t))
@@ -1102,11 +1107,12 @@ impl Tracker {
             x *= s;
             y *= s;
         }
-        let accel = self.settings.accel_scale(x.hypot(y));
+        // Binoculars use the sniper axes but retain the general response curve.
+        let [gain_x, gain_y] = self.settings.gains(sniper);
+        let accel = self.settings.aim_scale(x.hypot(y), ctx.sniper_held && aiming);
         let scale = active_dt.unwrap_or_default().as_secs_f32()
             * (std::f32::consts::PI / 180.0)
             * accel;
-        let [gain_x, gain_y] = self.settings.gains(sniper);
         Some(Motion {
             at: now,
             radians: [x * gain_x * scale, y * gain_y * scale],
@@ -1173,6 +1179,8 @@ mod tests {
 
     fn raw_settings() -> Settings {
         Settings {
+            aim_profile: crate::config::AimProfile::Custom,
+            sniper_profile: crate::config::AimProfile::Custom,
             smoothing_ms: 0.0,
             tightening_dps: 0.0,
             deadzone_dps: 0.0,
@@ -1223,6 +1231,39 @@ mod tests {
         pad.settings.touch_gate = crate::config::TouchGate::Off.cycle(2);
         ctx.touched = true;
         assert!(!pad.update_activation(0.0, false, ctx, now));
+    }
+
+    #[test]
+    fn sniper_curve_applies_only_for_a_rifle_in_ads() {
+        let start = Instant::now();
+        let settings = Settings {
+            aim_profile: crate::config::AimProfile::Responsive,
+            sniper_profile: crate::config::AimProfile::Precision,
+            activation: ActivationMode::AlwaysOn, ..raw_settings()
+        };
+        let turn = |settings, sniper_held, binoculars, l2| {
+            let mut pad = Tracker::new(ImuCalibration::default(), settings);
+            let ctx = SampleContext { sniper_held, binoculars, ..Default::default() };
+            let now = start + Duration::from_millis(4);
+            let first = ds4_usb(0, -32, 0, 0);
+            let second = ds4_usb(0, -32, 0, 750);
+            pad.sample_sony_with_context(Sony::DualShock4, &first, false, l2, false, ctx, start);
+            pad.sample_sony_with_context(Sony::DualShock4, &second, false, l2, false, ctx, now)
+                .unwrap().drain(now)[0].abs()
+        };
+        let regular = turn(settings, false, false, 1.0);
+        assert!(regular > 0.0);
+        assert_eq!(turn(settings, true, false, 0.0), regular);
+        assert_eq!(turn(settings, false, true, 1.0), regular);
+        assert!((turn(settings, true, false, 1.0) / regular - 0.55).abs() < 1e-5);
+        let mut edited = settings;
+        edited.aim_tuning_mut(true).x = 0.8;
+        edited.aim_tuning_mut(true).fine = 0.25;
+        assert!((turn(edited, true, false, 1.0) / regular - 0.20).abs() < 1e-5);
+        assert_eq!(turn(edited, true, false, 0.0), regular);
+        assert!((turn(edited, false, true, 1.0) / regular - 0.8).abs() < 1e-5);
+        edited.restore_aim(true);
+        assert_eq!(turn(edited, true, false, 1.0), turn(settings, true, false, 1.0));
     }
 
     #[test]
@@ -1288,6 +1329,7 @@ mod tests {
                 smoothing_ms: 0.0,
                 tightening_dps: 0.0,
                 deadzone_dps: 0.0,
+                aim_profile: crate::config::AimProfile::Custom,
                 accel_max: 3.0,
                 accel_min_dps: 10.0,
                 accel_max_dps: 50.0,

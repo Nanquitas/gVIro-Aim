@@ -641,12 +641,19 @@ fn the_mod_works_from_loading_to_shutdown() {
     step();
     assert!(!menu::is_open(), "nothing drives the overlay before the player is in the game");
     set_user_config("sensitivity_x", ConfigVal::Int(175));
-    assert!((config::current().gain_x - 1.75).abs() < 1e-5);
+    assert!((config::current().gains(false)[0] - 1.75).abs() < 1e-5);
     assert_eq!(config_val("sensitivity_x"), Some(ConfigVal::Int(175)));
     set_user_config("invert_x", ConfigVal::Bool(true));
-    assert!((config::current().gain_x + 1.75).abs() < 1e-5);
+    assert!((config::current().gains(false)[0] + 1.75).abs() < 1e-5);
     set_user_config("sniper_sensitivity_x", ConfigVal::Int(45));
-    assert!((config::current().sniper_gain_x - 0.45).abs() < 1e-5);
+    // Horizontal inversion applies to both categories, even when the profile changes.
+    assert!((config::current().gains(true)[0] + 0.45).abs() < 1e-5);
+    set_user_config("aim_profile", ConfigVal::Choice(3));
+    assert_eq!(config_val("sensitivity_x"), Some(ConfigVal::Int(100)));
+    assert_eq!(config_val("accel"), Some(ConfigVal::Float(f64::from(1.6f32))));
+    assert_eq!(config_val("sniper_sensitivity_x"), Some(ConfigVal::Int(45)));
+    set_user_config("aim_profile", ConfigVal::Choice(2));
+    assert_eq!(config_val("sensitivity_x"), Some(ConfigVal::Int(175)));
     set_user_config("activation", ConfigVal::Choice(1));
     assert_eq!(config::current().activation, ActivationMode::WeaponHeld);
     set_user_config("activation", ConfigVal::Choice(3));

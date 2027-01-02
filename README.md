@@ -18,6 +18,7 @@ Get the files from the [latest release](https://github.com/SixEyedVixen/gVIro-Ai
 | Gyro steering for cars and trucks | Through an XInput device | Directly in the game, no XInput needed |
 | Quads, motorcycles, bicycles, boats and jet skis | No | Yes |
 | Gyro flight for planes and helicopters | No | Yes |
+| Independent aim profiles and Aim When Armed | Yes | Yes |
 | Automatic Vehicle Response | No | Yes |
 | Settings page in the pause menu | No | Yes |
 
@@ -192,6 +193,8 @@ Keep your existing `GyroAim.ini`. Open **Pause → VISE Plugins → gVIro Aim �
 | --- | --- | --- |
 | Activation → Activation | Hold L2 | Select **L2 and Weapon** to require both L2 / LT and a drawn weapon on foot or as a passenger. |
 | Activation → Aim When Armed | Off | Turn it **On** to aim with gyro while driving. Draw a weapon, steer with the stick, then holster to resume gyro steering. |
+| General Aim → Aim Profile | Custom uses your previous sensitivity and acceleration. | Select **Balanced** for finer corrections and faster turns. |
+| Sniper Rifles → Sniper Profile | Custom keeps the previous sniper sensitivity and acceleration. | Select **Precision** for smaller movements through a scope. |
 
 ### Settings scope
 
@@ -219,6 +222,27 @@ The dialog uses PlayStation, Xbox or Nintendo button names based on the controll
 
 The button picker in the VISE pause menu has had little testing in the game. If a binding does not save or work, please [report it](https://github.com/SixEyedVixen/gVIro-Aim/issues).
 
+### Aiming profiles
+
+New installations use **Balanced** for General Aim and **Precision** for Sniper Rifles. General aim keeps small movements steady while allowing quick turns. Sniper aim starts slower for fine corrections through a scope. Existing profiles keep their selections. An older INI without a profile key uses **Custom** for that category.
+
+In **Aiming**, choose **Aim Profile** or **Sniper Profile**. The six sliders below the selection show the saved settings for that profile. You can edit all four profiles in each category, including the presets. **Restore Selected Profile** returns only those six sliders to their factory values. For example, restoring sniper Precision leaves general Precision and the other sniper profiles alone.
+
+| Factory profile | Slow Movement Gain | Fast Movement Gain | Acceleration Start → End |
+|---|---:|---:|---|
+| Custom | 1.00× | 1.00× | 5–75°/s |
+| Precision | 0.55× | 1.00× | 8–60°/s |
+| Balanced | 0.80× | 1.25× | 5–50°/s |
+| Responsive | 1.00× | 1.60× | 3–38°/s |
+
+- **Horizontal and vertical sensitivity** each start at 1.00×. Change one to adjust that axis at all speeds.
+- **Slow and fast movement gains** multiply both axes. With Sniper Horizontal at 0.80 and Precision's factory curve, horizontal gain goes from 0.44× for small adjustments to 0.80× for fast turns, before zoom correction.
+- **Acceleration Start and End** refer to controller speed. Below Start the slow gain applies, above End the fast gain applies. The transition is linear for Custom and smooth for the three presets. Equal gains give constant sensitivity.
+
+Sniper settings apply while aiming a sniper rifle. Carrying it or aiming another weapon with a scope uses General Aim. Binoculars use the sniper axes with the general curve. **Shared Aim Settings** covers gyro space, inversion, deadzone, stabilization and smoothing.
+
+The original sensitivity keys seed the axes of untouched profiles. Custom also starts with the existing `accel`, `accel_min_dps` and `accel_max_dps`. Editing or restoring a profile saves its six values as a separate INI entry, for example `sniper_precision = 1, 1, 0.55, 1, 8, 60`. The order is horizontal and vertical multipliers, slow and fast gains, then start and end speeds. The prefixes are `aim_` and `sniper_` followed by the lowercase profile name.
+
 ## Configuration (`GyroAim.ini`)
 
 An edit in the menu saves only the settings you change. If the INI file is locked or unreadable, the plugin keeps your edits in memory and tries to merge them on the next edit or reload. After restoring access, make an edit or reload before quitting to save pending changes. In PengVIn, **Reset Settings to Defaults** resets all recognized settings and preserves unknown keys.
@@ -237,6 +261,8 @@ Environment variables `LARP_DS_GYRO_*` override values from `GyroAim.ini` when s
 | `check_updates` | `LARP_DS_GYRO_UPDATES` | `true` | Check GitHub once per session for a newer GyroAim release |
 | `sensitivity_x` | `LARP_DS_GYRO_X` | `100` | Horizontal sensitivity (`1`–`300`%) |
 | `sensitivity_y` | `LARP_DS_GYRO_Y` | `100` | Vertical sensitivity (`1`–`300`%) |
+| `aim_profile` | `LARP_DS_GYRO_AIM_PROFILE` | `balanced` | General aim curve. Choose `custom`, `precision`, `balanced` or `responsive`. |
+| `sniper_profile` | `LARP_DS_GYRO_SNIPER_PROFILE` | `precision` | Independent curve while aiming a sniper rifle. Same choices as `aim_profile`. |
 | `sniper_sensitivity_x` | `LARP_DS_GYRO_SNIPER_X` | `100` | Horizontal sensitivity while aiming a sniper rifle with L2 / LT (`1`–`300`%). If the line is missing, `sensitivity_x` is used |
 | `sniper_sensitivity_y` | `LARP_DS_GYRO_SNIPER_Y` | `100` | The same for vertical. If the line is missing, `sensitivity_y` is used |
 | `invert_x` | `LARP_DS_GYRO_INVERT_X` | `false` | Invert horizontal gyro axis (also for sniper rifles) |
@@ -248,7 +274,7 @@ Environment variables `LARP_DS_GYRO_*` override values from `GyroAim.ini` when s
 | `smoothing_ms` | `LARP_DS_GYRO_SMOOTHING` | `10` | Smoothing window in ms (`0`–`50`, or `off`/`low`/`medium`/`high`) |
 | `tightening_dps` | `LARP_DS_GYRO_TIGHTENING` | `3.0` | Small-movement stabilization threshold in deg/s (`0`–`20`) |
 | `deadzone_dps` | `LARP_DS_GYRO_DEADZONE` | `0.5` | Speed deadzone in deg/s (`0`–`5`) |
-| `accel` | `LARP_DS_GYRO_ACCEL` | `1.0` | Fast-turn acceleration multiplier (`1.0`–`4.0`) |
+| `accel` | `LARP_DS_GYRO_ACCEL` | `1.0` | Initial fast gain for unedited Custom profiles (`1.0`–`4.0`) |
 | `accel_min_dps` | `LARP_DS_GYRO_ACCEL_MIN` | `5.0` | Speed where acceleration begins (deg/s) |
 | `accel_max_dps` | `LARP_DS_GYRO_ACCEL_MAX` | `75.0` | Speed where acceleration peaks (deg/s) |
 | `auto_calibrate` | `LARP_DS_GYRO_AUTOCAL` | `true` | Learn sensor drift while the controller is still and camera gyro is idle. Sony HID steering and flight use the same correction. |
