@@ -34,7 +34,13 @@ Open **Pause → VISE Plugins → gVIro Aim** or press **F4** for the Windows ov
 
 | VISE pause menu | Windows overlay |
 | --- | --- |
-| ![Precision Start and its release threshold in the VISE pause menu](screenshots/gallery/vise-aiming-precision-start.jpg) | ![Trigger Assist with Precision + Freeze and a 35% fallback in the Windows overlay](screenshots/gallery/overlay-aiming-r2.png) |
+| ![VISE pause menu — Full pull on foot](screenshots/gallery/vise-aiming-l2-start.jpg) | ![Windows overlay — 75% pull as a passenger](screenshots/gallery/overlay-aiming-roles.png) |
+
+**Choose how far to pull L2.** In this example, you need a drawn weapon and a full pull on foot. As a passenger, a 75% pull is enough. Braking never activates gyro aim for the driver. [Set up each role](#choose-how-far-to-pull-l2).
+
+| VISE pause menu | Windows overlay |
+| --- | --- |
+| ![VISE pause menu — Precision Start](screenshots/gallery/vise-aiming-precision-start.jpg) | ![Windows overlay — Precision Start](screenshots/gallery/overlay-aiming-r2.png) |
 
 **Precision + Freeze** lets you line up a shot with a light squeeze of R2, then steady your aim as you press through the trigger resistance. Ease off to make another correction. [See the trigger and zoom controls](screenshots/menu-gallery.md#aiming).
 
@@ -95,9 +101,9 @@ Settings and remap rules below describe the Windows builds. See the PengVIn READ
   - Separate sensitivity while aiming a sniper rifle or binoculars, and horizontal / vertical inversion
   - Configurable smoothing window, small-movement tightening, speed deadzone, and fast-turn acceleration
 - **Context-aware activation (read-only ECS checks, build `1.0.2.1`):**
-  - On foot & passenger seats (including wheelchairs): `l2_hold` (default), `weapon`, `l2_or_weapon`, `l2_and_weapon`, or `always`
-  - Choose **Aiming → Activation → L2 and Weapon** in the VISE pause menu or Windows overlay to use gyro only while holding L2 / LT with a weapon drawn. Release the trigger or holster to stop. Binoculars count as a weapon. If weapon detection is unavailable, this mode stays off.
-  - Driver / pilot seats: `r3_toggle` (default), `l2_hold`, or `off`
+  - **On Foot** and **Passenger** each have their own activation mode and L2 / LT threshold. Wheelchairs follow the passenger settings.
+  - Choose **L2 and Weapon** to require both a drawn weapon and a held trigger. Release the trigger or holster to stop. Binoculars count as a weapon. If weapon detection is unavailable, this mode stays off.
+  - **Driver** keeps the brake separate from gyro aim. Toggle camera gyro with R3, or enable **Aim When Armed** to switch from steering to aiming when drawing a weapon.
   - Automatically pauses during frontend, pause/shop menus, modals, and the radial weapon wheel
 - **In-game live settings overlay (`F4` / **RB + D-pad down** / `Shift+F4`):**
   - Press **`F4`** (configurable via `menu_key`) or **RB + D-pad down** on a controller (R1 + D-pad down on PlayStation pads) to open the settings overlay. It is drawn over the game itself — no separate window, taskbar button or focus change, so fullscreen games are not minimised.
@@ -204,8 +210,11 @@ Keep your existing `GyroAim.ini`. Open **Pause → VISE Plugins → gVIro Aim �
 
 | Under Aiming | If the setting is missing | How to try it |
 | --- | --- | --- |
-| Activation → Activation | Hold L2 | Select **L2 and Weapon** to require both L2 / LT and a drawn weapon on foot or as a passenger. |
-| Activation → Aim When Armed | Off | Turn it **On** to aim with gyro while driving. Draw a weapon, steer with the stick, then holster to resume gyro steering. |
+| On Foot → Activation | Hold L2 | Choose **L2 and Weapon** to require a drawn weapon as well. |
+| Driver → Camera Shortcut | R3 Toggle | Choose **Off** to disable the shortcut. Old `driving = l2_hold` bindings now behave as Off so braking cannot start gyro aim. |
+| Driver → Aim When Armed | Off | Draw a weapon to switch from steering to aiming. Steer with the stick until you holster. |
+| Passenger → Activation | Your previous on-foot mode | Set a different mode for the passenger seat, including **Off**. Editing the on-foot mode keeps the previous passenger choice. |
+| On Foot or Passenger → Custom L2 Threshold | Off in each section | Turn it on and set **L2 Start (%)**. Each role remembers its own value. |
 | General Aim → Aim Profile | Custom uses your previous sensitivity and acceleration. | Select **Balanced** for finer corrections and faster turns. |
 | Sniper Rifles → Sniper Profile | Custom keeps the previous sniper sensitivity and acceleration. | Select **Precision** for smaller movements through a scope. |
 | Trigger Assist → R2 Assist | Off if both switches are absent. An existing Freeze setting still works on its own. | Select **Precision + Freeze**. For the new defaults, choose **Sniper Rifles**, enable **Require L2**, set **Precision Start** to 3% and **Precision Speed** to 15%, then choose **Adaptive Stop** with **R2 Fallback** at 35%. |
@@ -213,13 +222,22 @@ Keep your existing `GyroAim.ini`. Open **Pause → VISE Plugins → gVIro Aim �
 
 You can switch back to **Custom**, **R2 Assist → Off** or **Automatic Zoom Compensation → 0%** independently. Choosing a profile leaves your other profiles intact. **Restore Selected Profile** resets only the six sliders in the current profile.
 
+#### Choose how far to pull L2
+
+Under **Aiming → On Foot** or **Aiming → Passenger**, select **Hold L2** or **L2 and Weapon**, then turn on **Custom L2 Threshold**. Leave **L2 Start (%)** at **100** for a full pull or lower it if your controller stops short. For example, set 100% on foot and 75% as a passenger. At 75%, a half pull leaves the gyro idle. Once active, it stays on until you ease below 73%. This small gap prevents flicker near the threshold. Changing seats clears the previous press.
+
+- **0%** accepts the first nonzero input. Release fully to reset.
+- **Custom L2 Threshold** off restores activation at 15% and release below 10%, keeping the slider value for later.
+- **L2 or Weapon** still lets a drawn weapon activate gyro independently. **Weapon Held** uses the trigger only if weapon detection is unavailable. **Always On** and **Off** ignore trigger travel.
+- **Driver** covers drivers and pilots. The brake never starts camera gyro or satisfies **Require L2**. Motion steering keeps priority unless **Aim When Armed** takes over.
+
 ### Settings scope
 
 The Pause page and Windows overlay open on **Aiming**, followed by **4 Wheels**, **2 Wheels**, **Marine**, **Aircraft**, **Other** and **Remapping**.
 
 | Tab | What its settings control |
 |---|---|
-| **Aiming** | Camera gyro on foot and in vehicles, including activation, touchpad gate, reference space, regular and sniper sensitivity, inversion and filtering. **Camera Gyro in Vehicles** sets the driver's camera activation. Steering and flight take priority by default. Enable **Aim When Armed** to aim with gyro as soon as you draw a weapon, even with camera activation set to Off. Steer with the stick until you holster. The current grip then becomes the new center. |
+| **Aiming** | Camera gyro on foot and in vehicles, including activation, touchpad gate, reference space, regular and sniper sensitivity, inversion and filtering. **Driver → Camera Shortcut** controls R3. Steering and flight take priority by default. Enable **Aim When Armed** to aim with gyro as soon as you draw a weapon, even with camera activation set to Off. Steer with the stick until you holster. The current grip then becomes the new center. |
 | **4 Wheels**, **2 Wheels**, **Marine** | Cars and trucks, quads, motorcycles, bicycles, boats and jet skis each have a steering mode, touchpad gate, reset gesture, inversion, profiles and diagnostics. **Restore Selected Profile** resets the six tuning sliders in the current profile. |
 | **Aircraft** | Planes and helicopters each have an enable switch, touchpad gate, reset gesture and deadzone. Sensitivity, full-input angle and inversion are separate for roll and pitch. |
 | **Other** | **Calibration** holds the shared shoulder-button pause and **Auto Calibrate**. On DualSense and DualShock 4, sensor drift correction is shared by aiming, steering and flight. **Keyboard Menu Shortcut** and **Controller Menu Shortcut** open the overlay. **Vehicle Adaptation** sets automatic response for all VISE vehicles. **Response Toggle Key** and **Response Controller Shortcut** toggle that feature during play. The update setting applies to the plugin. |
@@ -313,7 +331,7 @@ Existing files keep their switches. If both are missing, R2 Assist stays off. A 
 | **Precision** | Slow down for fine corrections and keep tracking through the shot. |
 | **Precision + Freeze** (default) | Pull lightly for fine aim, then pull farther to freeze. Ease back to return to precision, squeeze again to freeze, or let go to return to normal speed. |
 
-**Require L2** is on by default. Hold L2 / LT to allow trigger assist, even if the game reports vehicle aim. Turn it off to allow R2 / RT whenever the weapon matches **R2 Weapon Filter** and camera gyro is already active. For example, choose **Activation → Weapon Held** and **All Weapons** for fine corrections with a drawn pistol without holding L2. **Hold L2** and **L2 and Weapon** still require L2 on foot. The toggle cannot enable camera gyro during gyro steering or override the touchpad gate.
+**Require L2** is on by default. Hold L2 / LT to allow trigger assist on foot or as a passenger. The custom L2 threshold controls gyro activation only. Drivers must turn **Require L2** off to use trigger assist because L2 is the brake. Turn it off to allow R2 / RT whenever the weapon matches **R2 Weapon Filter** and camera gyro is already active. For example, choose **Activation → Weapon Held** and **All Weapons** for fine corrections with a drawn pistol without holding L2. **Hold L2** and **L2 and Weapon** still require L2 on foot. The toggle cannot enable camera gyro during gyro steering or override the touchpad gate.
 
 **Precision Start** defaults to 3% travel in both precision modes. Raise it if resting a finger slows your aim. **Freeze Start** affects Freeze alone and also defaults to 3%. Zero reacts to the first nonzero sample. At a 3% start, release below 1.5% to return to normal speed.
 
@@ -370,9 +388,14 @@ Environment variables `LARP_DS_GYRO_*` override values from `GyroAim.ini` when s
 | `sniper_sensitivity_y` | `LARP_DS_GYRO_SNIPER_Y` | `100` | The same for vertical. If the line is missing, `sensitivity_y` is used |
 | `invert_x` | `LARP_DS_GYRO_INVERT_X` | `false` | Invert horizontal gyro axis (also for sniper rifles) |
 | `invert_y` | `LARP_DS_GYRO_INVERT_Y` | `false` | Invert vertical gyro axis (also for sniper rifles) |
-| `activation` | `LARP_DS_GYRO_ACTIVATION` | `l2_hold` | On-foot/passenger activation: `l2_hold`, `weapon`, `l2_or_weapon`, `l2_and_weapon`, `always` |
+| `activation` | `LARP_DS_GYRO_ACTIVATION` | `l2_hold` | On-foot activation. Choose `l2_hold`, `weapon`, `l2_or_weapon`, `l2_and_weapon`, `always` or `off`. |
+| `custom_l2_threshold` | `LARP_DS_GYRO_CUSTOM_L2_THRESHOLD` | `false` | Use a custom L2 / LT threshold on foot. |
+| `l2_threshold` | `LARP_DS_GYRO_L2_THRESHOLD` | `100` | On-foot trigger travel in whole percent (0–100). |
+| `passenger_activation` | `LARP_DS_GYRO_PASSENGER_ACTIVATION` | `l2_hold` | Same choices as `activation`. Older files inherit the previous activation mode until edited. |
+| `passenger_custom_l2_threshold` | `LARP_DS_GYRO_PASSENGER_CUSTOM_L2_THRESHOLD` | `false` | Use a custom threshold as a passenger. |
+| `passenger_l2_threshold` | `LARP_DS_GYRO_PASSENGER_L2_THRESHOLD` | `100` | Passenger trigger travel in whole percent (0–100). |
 | `driver_aim_priority` | `LARP_DS_GYRO_DRIVER_AIM_PRIORITY` | `false` | Reserve gyro for aiming while a driver has a weapon drawn. The aiming touchpad gate and shoulder clutch still apply. |
-| `driving` | `LARP_DS_GYRO_DRIVING` | `r3_toggle` | Driver/pilot activation: `r3_toggle`, `l2_hold`, `off` |
+| `driving` | `LARP_DS_GYRO_DRIVING` | `r3_toggle` | Driver or pilot camera shortcut. Choose `r3_toggle` or `off`. |
 | `space` | `LARP_DS_GYRO_SPACE` | `player` | Projection space: `player`, `world`, `local` |
 | `smoothing_ms` | `LARP_DS_GYRO_SMOOTHING` | `10` | Smoothing window in ms (`0`–`50`, or `off`/`low`/`medium`/`high`) |
 | `tightening_dps` | `LARP_DS_GYRO_TIGHTENING` | `3.0` | Small-movement stabilization threshold in deg/s (`0`–`20`) |

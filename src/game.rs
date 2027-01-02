@@ -7,7 +7,7 @@ use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
 use std::sync::{LazyLock, Mutex};
 use std::time::{Duration, Instant};
 
-use crate::gyro;
+use crate::gyro::{self, Seat};
 use crate::remap::GameCtx;
 
 /// Title PE `TimeDateStamp` in build 1.0.2.1.
@@ -239,22 +239,18 @@ pub(crate) fn refresh_context(driver: &mut DriverAim, prioritize_aim: bool) -> (
     // whole context in one store.
     let wheel = weapon_wheel_open_in(base);
     let blocked = blocked_in(base, wheel);
-    let seat = || {
-        in_driving_seat_in(base).unwrap_or(false)
-            || (NATIVE_VEHICLE.load(Ordering::Acquire) && !vehicle_found_in(base))
-    };
     #[cfg(all(not(pengvin), feature = "vise"))]
-    let seat = crate::vise::driver_seat().unwrap_or_else(seat);
+    let seat = if crate::vise::driver_seat() == Some(true) { Seat::Driver } else { vehicle_seat_in(base) };
     #[cfg(any(pengvin, not(feature = "vise")))]
-    let seat = seat();
-    let driving = seat && !blocked;
+    let seat = vehicle_seat_in(base);
+    let driving = seat == Seat::Driver && !blocked;
     let radio = !blocked && radio_open_in(base);
     gyro::set_world_paused(blocked);
-    gyro::set_driving_seat(driving);
+    gyro::set_seat(if blocked { Seat::OnFoot } else { seat });
     let weapon = if blocked { None } else { held_weapon_in(base) };
     crate::steering::set_aim_priority(driver.update(prioritize_aim && driving, weapon, Instant::now()));
     gyro::set_weapon(weapon.is_some(), weapon.is_some_and(is_sniper), weapon == Some(BINOCULARS));
-    gyro::set_game_ctx(GameCtx::from_state(seat, driving, blocked, radio, wheel));
+    gyro::set_game_ctx(GameCtx::from_state(seat == Seat::Driver, driving, blocked, radio, wheel));
     (driving, blocked)
 }
 
@@ -511,26 +507,22 @@ fn is_wheelchair_veh(base: usize, veh: u64) -> Option<bool> {
     Some((word >> (bit & 31)) & 1 != 0)
 }
 
-fn in_driving_seat_in(base: usize) -> Option<bool> {
-    let player = peek_ptr((base + LOCAL_PLAYER) as u64)?;
-    let handle = peek::<u32>(player + 0x9c)?;
-    let Some(veh) = vehicle_ped_is_in(base, player, handle) else {
-        return Some(false);
-    };
-    // Wheelchairs count as passenger seats; if that can't be read, assume not.
-    Some(is_driver_of(base, veh, player)? && !is_wheelchair_veh(base, veh).unwrap_or(false))
-}
-
-/// Whether the vehicle the player is in could be found in memory. When the game
-/// says there is one but its seats can't be read, the player counts as the
-/// driver, so that braking with L2 is never mistaken for aiming.
-fn vehicle_found_in(base: usize) -> bool {
-    let find = || {
+fn vehicle_seat_in(base: usize) -> Seat {
+    // When PengVIn confirms a vehicle but the seat is unreadable, treat L2 as
+    // a brake. Reuse the same vehicle lookup to distinguish passengers on Windows.
+    let native_vehicle = NATIVE_VEHICLE.load(Ordering::Acquire);
+    let lookup = || {
         let player = peek_ptr((base + LOCAL_PLAYER) as u64)?;
         let veh = vehicle_ped_is_in(base, player, peek::<u32>(player + 0x9c)?)?;
-        is_driver_of(base, veh, player)
+        let driver = is_driver_of(base, veh, player).unwrap_or(native_vehicle);
+        // Wheelchairs follow the passenger rules.
+        Some(if driver && !is_wheelchair_veh(base, veh).unwrap_or(false) {
+            Seat::Driver
+        } else {
+            Seat::Passenger
+        })
     };
-    find().is_some()
+    lookup().unwrap_or(if native_vehicle { Seat::Driver } else { Seat::OnFoot })
 }
 
 fn is_sniper(weapon: u32) -> bool {

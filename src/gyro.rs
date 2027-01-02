@@ -4,7 +4,7 @@
 //! dongle / virtual DS4), and SDL3 motion controllers with gravity-space
 //! projection, automatic rest calibration, configurable smoothing/tightening/
 //! deadzone/acceleration, trigger and weapon activation modes on foot
-//! & in passenger seats, and R3 toggle / L2 hold / off while driving.
+//! and in passenger seats, and a separate camera shortcut while driving.
 //!
 //! Calibration and report layouts reference libsdl-org/SDL release-3.4.20
 //! (`SDL_hidapi_ps5.c` and `SDL_hidapi_ps4.c`).
@@ -79,7 +79,17 @@ const TS_HEALTHY_MAX: f32 = 1.18;
 const TS_SCALE_MAX: f32 = 4.0;
 const AUTO_CAL_MAX_BIAS_DPS: f32 = 15.0;
 
-static DRIVING_SEAT: AtomicBool = AtomicBool::new(false);
+// Publish the seat in one store so a seat change never looks like a frame on foot.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[repr(u8)]
+pub enum Seat {
+    #[default]
+    OnFoot,
+    Passenger,
+    Driver,
+}
+
+static SEAT: AtomicU8 = AtomicU8::new(Seat::OnFoot as u8);
 // Publish a single snapshot so switching to binoculars can never freeze R2.
 const HELD: u8 = 1;
 const RIFLE: u8 = 2;
@@ -109,8 +119,12 @@ fn scope_view() -> bool {
 /// Stays "unknown" until `game.rs` has read the game for the first time.
 static GAME_CTX: AtomicU8 = AtomicU8::new(GameCtx::UNKNOWN.to_bits());
 
+pub(crate) fn set_seat(seat: Seat) {
+    SEAT.store(seat as u8, Ordering::Release);
+}
+
 pub fn set_driving_seat(driving: bool) {
-    DRIVING_SEAT.store(driving, Ordering::Release);
+    set_seat(if driving { Seat::Driver } else { Seat::OnFoot });
 }
 
 pub fn set_weapon(held: bool, sniper: bool, binoculars: bool) {
@@ -152,7 +166,7 @@ pub fn game_ctx() -> GameCtx {
 
 /// Whether the local player is in a driver / pilot seat (as last refreshed).
 pub fn driving_seat() -> bool {
-    DRIVING_SEAT.load(Ordering::Acquire)
+    SEAT.load(Ordering::Acquire) == Seat::Driver as u8
 }
 
 /// Whether a pause / frontend / modal / radial-wheel overlay is up.
@@ -162,7 +176,7 @@ pub fn world_paused() -> bool {
 
 #[derive(Clone, Copy, Debug, Default)]
 pub struct SampleContext {
-    pub in_driving_seat: bool,
+    pub seat: Seat,
     pub weapon_held: bool,
     pub sniper_held: bool,
     pub scope_view: bool,
@@ -184,8 +198,13 @@ pub struct SampleContext {
 impl SampleContext {
     pub(crate) fn from_globals(touched: bool) -> Self {
         let weapon = WEAPON.load(Ordering::Acquire);
+        let seat = match SEAT.load(Ordering::Acquire) {
+            v if v == Seat::Driver as u8 => Seat::Driver,
+            v if v == Seat::Passenger as u8 => Seat::Passenger,
+            _ => Seat::OnFoot,
+        };
         Self {
-            in_driving_seat: DRIVING_SEAT.load(Ordering::Acquire),
+            seat,
             weapon_held: weapon & HELD != 0,
             sniper_held: weapon & RIFLE != 0,
             scope_view: scope_view(),
@@ -724,6 +743,8 @@ pub struct Tracker {
     stillness: StillnessBias,
     driving_toggle_on: bool,
     prev_r3_down: bool,
+    seat: Seat,
+    custom_l2_active: bool,
     trigger_stop: TriggerStop,
     trigger_frozen: bool,
     trigger_precision: bool,
@@ -746,6 +767,8 @@ impl Tracker {
             stillness: StillnessBias::default(),
             driving_toggle_on: false,
             prev_r3_down: false,
+            seat: Seat::OnFoot,
+            custom_l2_active: false,
             trigger_stop: TriggerStop::default(),
             trigger_frozen: false,
             trigger_precision: false,
@@ -753,6 +776,15 @@ impl Tracker {
     }
 
     pub fn set_settings(&mut self, settings: Settings) {
+        if self.settings.activation != settings.activation
+            || self.settings.passenger_activation != settings.passenger_activation
+            || self.settings.custom_l2_threshold != settings.custom_l2_threshold
+            || self.settings.l2_threshold != settings.l2_threshold
+            || self.settings.passenger_custom_l2_threshold != settings.passenger_custom_l2_threshold
+            || self.settings.passenger_l2_threshold != settings.passenger_l2_threshold
+        {
+            self.custom_l2_active = false;
+        }
         self.settings = settings;
     }
 
@@ -988,6 +1020,7 @@ impl Tracker {
         self.trigger_frozen = false;
         self.trigger_precision = false;
         self.last_active = None;
+        self.custom_l2_active = false;
         self.filtered = (0.0, 0.0);
     }
 
@@ -1038,11 +1071,12 @@ impl Tracker {
         dt
     }
 
+    fn recently_active(&self, now: Instant) -> bool {
+        self.last_active.is_some_and(|t| now.saturating_duration_since(t) < MAX_AGE)
+    }
+
     fn l2_held(&self, l2: f32, now: Instant) -> bool {
-        let was_active = self
-            .last_active
-            .is_some_and(|t| now.saturating_duration_since(t) < MAX_AGE);
-        let threshold = if was_active { STOP_L2 } else { START_L2 };
+        let threshold = if self.recently_active(now) { STOP_L2 } else { START_L2 };
         l2 >= threshold
     }
 
@@ -1050,68 +1084,62 @@ impl Tracker {
         let r3_rising = r3_down && !self.prev_r3_down;
         self.prev_r3_down = r3_down;
 
-        if !ctx.in_driving_seat {
+        if self.seat != ctx.seat {
+            self.reset_active();
             self.driving_toggle_on = false;
+            self.seat = ctx.seat;
         }
         if ctx.paused || !self.settings.enabled || !self.settings.touch_gate.allows(ctx.touched)
             || (self.settings.shoulder_clutch && crate::input::shoulder_clutch_held())
         {
             return false;
         }
-        if ctx.in_driving_seat && ctx.driver_aim_priority {
-            self.driving_toggle_on = false;
-            return ctx.weapon_held;
-        }
-        if ctx.in_driving_seat && ctx.steering_live {
-            self.driving_toggle_on = false;
-            return false;
-        }
-        if ctx.vehicle_aim && ctx.in_driving_seat && self.settings.driving != DrivingMode::Off {
-            return true;
-        }
-
-        if matches!(self.settings.activation, ActivationMode::WeaponHeld | ActivationMode::L2OrWeapon)
-            && ctx.weapon_detection_ready
-            && ctx.weapon_held
-        {
-            return true;
-        }
-
-        if !ctx.in_driving_seat {
-            return match self.settings.activation {
-                // A passenger's vehicle aim signal alone cannot satisfy both conditions.
-                ActivationMode::L2AndWeapon => ctx.weapon_detection_ready && ctx.weapon_held && self.l2_held(l2, now),
-                _ if ctx.vehicle_aim => true,
-                ActivationMode::L2Hold => self.l2_held(l2, now),
-                ActivationMode::WeaponHeld => {
-                    if ctx.weapon_detection_ready {
-                        ctx.weapon_held
-                    } else {
-                        self.l2_held(l2, now)
-                    }
-                }
-                ActivationMode::L2OrWeapon => {
-                    (ctx.weapon_detection_ready && ctx.weapon_held) || self.l2_held(l2, now)
-                }
-                ActivationMode::AlwaysOn => true,
-            };
-        }
-
-        match self.settings.driving {
-            DrivingMode::Off => {
+        if ctx.seat == Seat::Driver {
+            // L2 is the brake. Neither trigger travel nor a weapon mode from
+            // another seat should ever enable the driver's camera.
+            if ctx.driver_aim_priority {
                 self.driving_toggle_on = false;
-                false
+                return ctx.weapon_held;
             }
-            DrivingMode::L2Hold => {
+            if ctx.steering_live || self.settings.driving == DrivingMode::Off {
                 self.driving_toggle_on = false;
-                self.l2_held(l2, now)
+                return false;
             }
-            DrivingMode::R3Toggle => {
-                if r3_rising {
-                    self.driving_toggle_on = !self.driving_toggle_on;
-                }
-                self.driving_toggle_on
+            if ctx.vehicle_aim {
+                return true;
             }
+            if r3_rising {
+                self.driving_toggle_on = !self.driving_toggle_on;
+            }
+            return self.driving_toggle_on;
+        }
+
+        let (mode, custom, threshold) = if ctx.seat == Seat::Passenger {
+            (self.settings.passenger_activation, self.settings.passenger_custom_l2_threshold, self.settings.passenger_l2_threshold)
+        } else {
+            (self.settings.activation, self.settings.custom_l2_threshold, self.settings.l2_threshold)
+        };
+        // A drawn weapon can keep the gyro active without a pull. Only a
+        // real L2 crossing may unlock the lower release threshold.
+        let l2_activates = if custom {
+            let held = self.custom_l2_active && self.recently_active(now);
+            self.custom_l2_active = trigger_pressed(l2, threshold, held);
+            self.custom_l2_active
+        } else {
+            self.l2_held(l2, now)
+        };
+        let weapon = ctx.weapon_detection_ready && ctx.weapon_held;
+        // A game-reported drive-by can start before a full pull. Never let it
+        // bypass an explicit passenger threshold or the two-condition mode.
+        let trigger_or_aim = l2_activates || (!custom && ctx.vehicle_aim);
+        match mode {
+            ActivationMode::L2Hold => trigger_or_aim,
+            ActivationMode::L2AndWeapon => weapon && l2_activates,
+            ActivationMode::L2OrWeapon => weapon || trigger_or_aim,
+            ActivationMode::WeaponHeld if ctx.weapon_detection_ready => ctx.vehicle_aim || weapon,
+            ActivationMode::WeaponHeld => trigger_or_aim,
+            ActivationMode::AlwaysOn => true,
+            ActivationMode::Off => false,
         }
     }
 
@@ -1149,7 +1177,7 @@ impl Tracker {
 
         // Only while aiming: with `weapon` or `always` activation, walking around
         // with a sniper rifle keeps the normal sensitivity.
-        let l2_down = self.l2_held(l2, now);
+        let l2_down = ctx.seat != Seat::Driver && self.l2_held(l2, now);
         let aiming = ctx.vehicle_aim || l2_down;
         let sniper = (ctx.sniper_held || ctx.binoculars) && aiming;
         // The first threshold controls entry into assistance. Releasing
@@ -1239,9 +1267,9 @@ impl Tracker {
 
 // Leave up to two percentage points between press and release. Even a
 // zero threshold must release at rest, and 100% must accept a full press.
-fn trigger_pressed(travel: f32, threshold_pct: f32, frozen: bool) -> bool {
+fn trigger_pressed(travel: f32, threshold_pct: f32, held: bool) -> bool {
     let release = Settings::trigger_release_pct(threshold_pct);
-    let threshold = if frozen { release } else { threshold_pct };
+    let threshold = if held { release } else { threshold_pct };
     travel > 0.0 && travel >= threshold / 100.0
 }
 
@@ -1361,7 +1389,7 @@ mod tests {
         let mut pad = Tracker::new(ImuCalibration::default(), Settings {
             driving: DrivingMode::Off, ..raw_settings()
         });
-        let mut ctx = SampleContext { in_driving_seat: true, steering_live: true, ..Default::default() };
+        let mut ctx = SampleContext { seat: Seat::Driver, steering_live: true, ..Default::default() };
         let now = Instant::now();
         assert!(!pad.update_activation(0.0, false, ctx, now));
         ctx.driver_aim_priority = true;
@@ -1508,7 +1536,7 @@ mod tests {
                     check(1.0, 0.7, ctx, matches);
                     check(0.0, 0.7, SampleContext { vehicle_aim: true, ..ctx }, matches && !require_l2);
                     check(0.0, 0.7, SampleContext { binoculars: true, ..ctx }, false);
-                    check(0.0, 0.7, SampleContext { steering_live: true, in_driving_seat: true, ..ctx }, false);
+                    check(0.0, 0.7, SampleContext { steering_live: true, seat: Seat::Driver, ..ctx }, false);
                     check(0.0, 0.7, SampleContext { paused: true, ..ctx }, false);
                     check(0.0, 0.7, SampleContext::default(), false);
                     let mut l2_only = Tracker::new(ImuCalibration::default(), Settings {
@@ -1781,7 +1809,7 @@ mod tests {
         let mut pad = Tracker::new(ImuCalibration::default(), raw_settings());
         let t0 = Instant::now();
         let r = dualsense_usb(0, -160);
-        let drive = SampleContext { in_driving_seat: true, ..Default::default() };
+        let drive = SampleContext { seat: Seat::Driver, ..Default::default() };
         assert!(pad.sample_sony_with_context(Sony::DualSense, &r, false, 1.0, false, drive, t0).is_none());
         assert!(pad.sample_sony_with_context(Sony::DualSense, &r, false, 0.0, true, drive, t0 + Duration::from_millis(4)).is_some());
         assert!(pad.sample_sony_with_context(Sony::DualSense, &r, false, 0.0, false, drive, t0 + Duration::from_millis(8)).is_some());
@@ -1818,20 +1846,21 @@ mod tests {
     #[test]
     fn l2_and_weapon_requires_both_even_when_the_game_reports_vehicle_aim() {
         let mut pad = Tracker::new(ImuCalibration::default(), Settings {
-            activation: ActivationMode::L2AndWeapon, ..raw_settings()
+            activation: ActivationMode::L2AndWeapon, passenger_activation: ActivationMode::L2AndWeapon, ..raw_settings()
         });
         let now = Instant::now();
         for vehicle_aim in [false, true] {
             for weapon_detection_ready in [false, true] {
                 for weapon_held in [false, true] {
-                    let ctx = SampleContext { vehicle_aim, weapon_detection_ready, weapon_held, ..Default::default() };
+                    let seat = if vehicle_aim { Seat::Passenger } else { Seat::OnFoot };
+                    let ctx = SampleContext { seat, vehicle_aim, weapon_detection_ready, weapon_held, ..Default::default() };
                     assert!(!pad.update_activation(0.0, false, ctx, now), "{ctx:?}");
                     assert_eq!(pad.update_activation(1.0, false, ctx, now), weapon_detection_ready && weapon_held, "{ctx:?}");
                 }
             }
         }
 
-        let driver = SampleContext { in_driving_seat: true, ..Default::default() };
+        let driver = SampleContext { seat: Seat::Driver, ..Default::default() };
         assert!(pad.update_activation(0.0, true, driver, now));
         assert!(pad.update_activation(0.0, false, driver, now));
     }
@@ -1872,6 +1901,131 @@ mod tests {
     }
 
     #[test]
+    fn custom_l2_needs_a_full_pull_before_allowing_release_hysteresis() {
+        let settings = Settings {
+            passenger_activation: ActivationMode::L2AndWeapon, passenger_custom_l2_threshold: true, ..raw_settings()
+        };
+        let mut pad = Tracker::new(ImuCalibration::default(), settings);
+        let report = dualsense_usb(0, -160);
+        let mut now = Instant::now();
+        let mut active = |raw: u8, armed, elapsed| {
+            now += Duration::from_millis(elapsed);
+            let ctx = SampleContext {
+                seat: Seat::Passenger, weapon_detection_ready: true, weapon_held: armed, vehicle_aim: true, ..Default::default()
+            };
+            pad.sample_sony_with_context(Sony::DualSense, &report, false, f32::from(raw) / 255.0, false, ctx, now).is_some()
+        };
+        for raw in 0..255 {
+            assert!(!active(raw, true, 4), "early activation at {raw}/255");
+        }
+        assert!(active(255, true, 4));
+        assert!(active(250, true, 4));
+        assert!(!active(249, true, 4));
+        assert!(!active(254, true, 4));
+        assert!(active(255, true, 4));
+        assert!(!active(255, false, 4));
+        assert!(!active(254, true, 4));
+        assert!(active(255, true, 4));
+        assert!(!active(254, true, 100));
+    }
+
+    #[test]
+    fn driver_never_uses_l2_or_the_other_roles_weapon_settings() {
+        let now = Instant::now();
+        let driver = SampleContext {
+            seat: Seat::Driver, weapon_held: true, weapon_detection_ready: true, ..Default::default()
+        };
+        for driving in [DrivingMode::R3Toggle, DrivingMode::Off] {
+            let mut pad = Tracker::new(ImuCalibration::default(), Settings {
+                activation: ActivationMode::L2OrWeapon, passenger_activation: ActivationMode::AlwaysOn,
+                driving, custom_l2_threshold: true, l2_threshold: 0.0, ..raw_settings()
+            });
+            for l2 in [0.0, 0.01, 0.5, 1.0] {
+                assert!(!pad.update_activation(l2, false, driver, now));
+            }
+            assert_eq!(pad.update_activation(0.0, true, driver, now), driving == DrivingMode::R3Toggle);
+            assert!(!pad.update_activation(1.0, false, SampleContext { steering_live: true, ..driver }, now));
+            assert!(pad.update_activation(0.0, false, SampleContext { driver_aim_priority: true, ..driver }, now));
+        }
+    }
+
+    #[test]
+    fn braking_does_not_count_as_holding_l2_for_trigger_assist() {
+        let mut pad = Tracker::new(ImuCalibration::default(), Settings {
+            r2_precision: true, r2_require_l2: true, ..raw_settings()
+        });
+        let ctx = SampleContext {
+            seat: Seat::Driver, driver_aim_priority: true, weapon_held: true,
+            sniper_held: true, r2: 0.1, ..Default::default()
+        };
+        let now = Instant::now();
+        assert!(pad.sample_sdl_with_context([0.0; 3], None, 0, 1.0, false, ctx, now).is_some());
+        assert!(!pad.trigger_precision);
+        pad.settings.r2_require_l2 = false;
+        pad.sample_sdl_with_context([0.0; 3], None, 0, 0.0, false, ctx, now + Duration::from_millis(4));
+        assert!(pad.trigger_precision);
+    }
+
+    #[test]
+    fn passenger_and_on_foot_have_independent_activation_and_release_state() {
+        let mut pad = Tracker::new(ImuCalibration::default(), Settings {
+            activation: ActivationMode::L2AndWeapon, custom_l2_threshold: true, l2_threshold: 50.0,
+            passenger_activation: ActivationMode::L2Hold, passenger_custom_l2_threshold: true,
+            passenger_l2_threshold: 75.0, ..raw_settings()
+        });
+        let mut now = Instant::now();
+        let mut sample = |pad: &mut Tracker, seat, armed, l2| {
+            now += Duration::from_millis(4);
+            let ctx = SampleContext {
+                seat, vehicle_aim: seat == Seat::Passenger, weapon_detection_ready: true,
+                weapon_held: armed, ..Default::default()
+            };
+            pad.sample_sdl_with_context([0.0; 3], None, 0, l2, false, ctx, now).is_some()
+        };
+        assert!(!sample(&mut pad, Seat::OnFoot, false, 1.0));
+        assert!(sample(&mut pad, Seat::OnFoot, true, 0.50));
+        assert!(!sample(&mut pad, Seat::Passenger, true, 0.74));
+        assert!(sample(&mut pad, Seat::Passenger, false, 0.75));
+        assert!(sample(&mut pad, Seat::Passenger, false, 0.73));
+        assert!(!sample(&mut pad, Seat::OnFoot, true, 0.49));
+        pad.settings.passenger_activation = ActivationMode::Off;
+        assert!(!sample(&mut pad, Seat::Passenger, true, 1.0));
+        pad.settings.passenger_activation = ActivationMode::L2AndWeapon;
+        assert!(!sample(&mut pad, Seat::Passenger, false, 1.0));
+        assert!(sample(&mut pad, Seat::Passenger, true, 0.75));
+    }
+
+    #[test]
+    fn custom_l2_does_not_inherit_weapon_activation_or_change_r2_assist() {
+        let settings = Settings {
+            activation: ActivationMode::L2OrWeapon, custom_l2_threshold: true, l2_threshold: 75.0,
+            r2_precision: true, r2_require_l2: true, ..raw_settings()
+        };
+        let mut pad = Tracker::new(ImuCalibration::default(), settings);
+        let mut now = Instant::now();
+        let mut sample = |pad: &mut Tracker, l2, armed| {
+            now += Duration::from_millis(4);
+            let ctx = SampleContext {
+                weapon_detection_ready: true, weapon_held: armed, sniper_held: armed, r2: 0.1, ..Default::default()
+            };
+            pad.sample_sdl_with_context([0.0; 3], None, 0, l2, false, ctx, now).is_some()
+        };
+        assert!(sample(&mut pad, 0.5, true));
+        assert!(pad.trigger_precision);
+        assert!(!sample(&mut pad, 0.74, false));
+        assert!(sample(&mut pad, 0.75, false));
+        assert!(sample(&mut pad, 0.73, false));
+        assert!(!sample(&mut pad, 0.729, false));
+        assert!(sample(&mut pad, 0.99, false));
+        pad.set_settings(Settings { l2_threshold: 100.0, ..settings });
+        assert!(!sample(&mut pad, 0.99, false));
+        pad.set_settings(Settings { l2_threshold: 0.0, ..settings });
+        assert!(!sample(&mut pad, 0.0, false));
+        assert!(sample(&mut pad, 1.0 / 32767.0, false));
+        assert!(!sample(&mut pad, 0.0, false));
+    }
+
+    #[test]
     fn touch_gate_and_steering_suspend_gyro_aiming() {
         let mut pad = Tracker::new(
             ImuCalibration::default(),
@@ -1884,7 +2038,7 @@ mod tests {
         // With touch: active.
         assert!(pad.sample_sony_with_context(Sony::DualSense, &r, false, 1.0, false, SampleContext { touched: true, ..Default::default() }, t0 + Duration::from_millis(4)).is_some());
         // While driving with gyro steering live: gyro aiming pauses cleanly.
-        assert!(pad.sample_sony_with_context(Sony::DualSense, &r, false, 1.0, true, SampleContext { in_driving_seat: true, touched: true, steering_live: true, ..Default::default() }, t0 + Duration::from_millis(8)).is_none());
+        assert!(pad.sample_sony_with_context(Sony::DualSense, &r, false, 1.0, true, SampleContext { seat: Seat::Driver, touched: true, steering_live: true, ..Default::default() }, t0 + Duration::from_millis(8)).is_none());
     }
 
     #[test]

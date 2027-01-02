@@ -318,21 +318,42 @@ mod tests {
         use config::ActivationMode;
         let &(_, entry) = settings_ui::tab_rows(0).find(|&&(name, _)| name == c"Activation").unwrap();
         let Value::List(get, set, options) = entry else { panic!("expected activation choices") };
-        assert_eq!(options, &[c"Hold L2", c"Weapon Held", c"L2 or Weapon", c"L2 and Weapon", c"Always On"]);
+        assert_eq!(options, &[c"Hold L2", c"Weapon Held", c"L2 or Weapon", c"L2 and Weapon", c"Always On", c"Off"]);
         let mut s = Settings::default();
         for (index, label) in options.iter().enumerate() {
             set(&mut s, index as i32);
             assert_eq!(get(s), index as i32);
             assert_eq!(s.activation.label(), text(label));
-            assert_eq!(setting_row(0, c"Activation", c"Activation", entry, s).value, text(label));
+            assert_eq!(setting_row(0, c"On Foot", c"Activation", entry, s).value, text(label));
             let ini = s.render_ini("[gyro]\n", |_| None);
             assert_eq!(Settings::parse_with_env(&ini, |_| None).activation, s.activation);
         }
         assert_eq!(ActivationMode::L2OrWeapon.cycle(1), ActivationMode::L2AndWeapon);
         assert_eq!(ActivationMode::L2AndWeapon.as_str(), "l2_and_weapon");
-        assert_eq!(ActivationMode::AlwaysOn.cycle(1), ActivationMode::L2Hold);
-        assert_eq!(ActivationMode::L2Hold.cycle(-1), ActivationMode::AlwaysOn);
+        assert_eq!(ActivationMode::Off.cycle(1), ActivationMode::L2Hold);
+        assert_eq!(ActivationMode::L2Hold.cycle(-1), ActivationMode::Off);
         assert_eq!(ActivationMode::parse("l2_weapon"), ActivationMode::L2OrWeapon);
+    }
+
+    #[test]
+    fn l2_start_is_editable_in_whole_percent_and_survives_toggling() {
+        let mut rows = settings_ui::tab_rows(0).skip_while(|(name, _)| *name != c"Custom L2 Threshold");
+        let Some(&(_, Value::Bool(enabled, toggle))) = rows.next() else { panic!() };
+        let &(label, slider) = rows.next().unwrap();
+        assert_eq!(label, c"L2 Start (%)");
+        assert!(matches!(slider, Value::Float(_, _, 0.0, 100.0, 1.0)));
+        let mut s = Settings::default();
+        let help = |s: &Settings| settings_ui::help_text(c"On Foot", label, slider, s);
+        assert!(!enabled(s) && help(&s).contains("15%"));
+        toggle(&mut s, true);
+        assert!(help(&s).contains("100%") && help(&s).contains("98%"));
+        assert_eq!(slider.edit_float(&mut s, 0.0), Some(0.0));
+        assert!(help(&s).contains("nonzero"));
+        assert_eq!(slider.edit_float(&mut s, 74.9), Some(75.0));
+        toggle(&mut s, false);
+        assert_eq!(setting_row(0, c"On Foot", label, slider, s).value, "75");
+        toggle(&mut s, true);
+        assert!(help(&s).contains("73%"));
     }
 
     #[test]

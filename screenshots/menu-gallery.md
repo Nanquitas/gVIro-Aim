@@ -12,30 +12,47 @@ The native captures use a local build with the [VISE #819 help refresh fix](http
 
 ## Aiming
 
-Choose **L2 and Weapon** to require both conditions. **Hold L2** remains the default. The native capture shows the combined mode and the overlay shows Hold L2.
+These screenshots show one possible setup. On foot, **L2 and Weapon** requires a drawn weapon and a full pull. The driver uses **Aim When Armed**. The passenger uses **Hold L2** at 75%. Both custom thresholds and **Aim When Armed** are off by default. [How to set the thresholds](../README.md#choose-how-far-to-pull-l2).
 
 | VISE pause menu | Windows overlay |
 | --- | --- |
-| ![Aiming in VISE showing L2 and Weapon](gallery/vise-aiming.jpg) | ![Aiming in the Windows overlay showing Activation and general aim](gallery/overlay-aiming.png) |
+| ![VISE pause menu — Full pull on foot](gallery/vise-aiming-l2-start.jpg) | ![Windows overlay — Full pull on foot](gallery/overlay-aiming.png) |
 
 <details>
-<summary>Aim When Armed, general aim and sniper profiles</summary>
+<summary>Activation on foot, as a driver and as a passenger</summary>
+
+| L2 and Weapon on foot | Enabling a custom trigger threshold |
+| --- | --- |
+| ![VISE pause menu — L2 and Weapon on foot](gallery/vise-aiming.jpg) | ![VISE pause menu — Enabling a custom trigger threshold](gallery/vise-aiming-custom-l2.jpg) |
 
 | VISE pause menu | Windows overlay |
 | --- | --- |
-| ![Aiming in VISE showing Precision profile](gallery/vise-aiming-sniper.jpg) | ![Aiming in the Windows overlay showing Sniper rifles and shared settings](gallery/overlay-aiming-sniper.png) |
+| ![VISE pause menu — Aim When Armed in the driver seat](gallery/vise-aiming-armed.jpg) | ![Windows overlay — Aim When Armed](gallery/overlay-aiming-armed.png) |
 
-| Aim When Armed | Balanced profile |
+| VISE pause menu | Windows overlay |
 | --- | --- |
-| ![Aiming in VISE showing Aim When Armed](gallery/vise-aiming-armed.jpg) | ![Aiming in VISE showing Balanced profile](gallery/vise-aiming-balanced.jpg) |
+| ![VISE pause menu — 75% pull as a passenger](gallery/vise-aiming-passenger.jpg) | ![Windows overlay — 75% pull as a passenger](gallery/overlay-aiming-roles.png) |
 
-| General movement gains | Sniper acceleration |
-| --- | --- |
-| ![Aiming in VISE showing General movement gains](gallery/vise-aiming-fast-gain.jpg) | ![Aiming in VISE showing Sniper acceleration](gallery/vise-aiming-sniper-acceleration.jpg) |
+</details>
 
-| Gyro space | Deadzone and shared settings |
+<details>
+<summary>General aim, sniper profiles and shared settings</summary>
+
+| VISE pause menu | Windows overlay |
 | --- | --- |
-| ![Aiming in VISE showing Gyro space](gallery/vise-aiming-gyro-space.jpg) | ![Aiming in VISE showing Deadzone and shared settings](gallery/vise-aiming-deadzone.jpg) |
+| ![VISE pause menu — Balanced profile](gallery/vise-aiming-balanced.jpg) | ![Windows overlay — General and sniper profiles](gallery/overlay-aiming-sniper.png) |
+
+| General movement gains | Precision profile |
+| --- | --- |
+| ![VISE pause menu — General movement gains](gallery/vise-aiming-fast-gain.jpg) | ![VISE pause menu — Precision profile](gallery/vise-aiming-sniper.jpg) |
+
+| Sniper acceleration | Gyro space |
+| --- | --- |
+| ![VISE pause menu — Sniper acceleration](gallery/vise-aiming-sniper-acceleration.jpg) | ![VISE pause menu — Gyro space](gallery/vise-aiming-gyro-space.jpg) |
+
+| VISE pause menu | Windows overlay |
+| --- | --- |
+| ![VISE pause menu — Deadzone and shared settings](gallery/vise-aiming-deadzone.jpg) | ![Windows overlay — Shared aim settings and filters](gallery/overlay-aiming-shared.png) |
 
 </details>
 
@@ -44,11 +61,11 @@ Choose **L2 and Weapon** to require both conditions. **Hold L2** remains the def
 
 | VISE pause menu | Windows overlay |
 | --- | --- |
-| ![Aiming in VISE showing Precision + Freeze](gallery/vise-aiming-r2.jpg) | ![Aiming in the Windows overlay showing R2 trigger assist](gallery/overlay-aiming-r2.png) |
+| ![VISE pause menu — Precision Start](gallery/vise-aiming-precision-start.jpg) | ![Windows overlay — Precision Start](gallery/overlay-aiming-r2.png) |
 
-| Precision Start | Adaptive Stop |
+| Precision + Freeze | Adaptive Stop |
 | --- | --- |
-| ![Aiming in VISE showing Precision Start](gallery/vise-aiming-precision-start.jpg) | ![Aiming in VISE showing Adaptive Stop](gallery/vise-aiming-adaptive-stop.jpg) |
+| ![VISE pause menu — Precision + Freeze](gallery/vise-aiming-r2.jpg) | ![VISE pause menu — Adaptive Stop](gallery/vise-aiming-adaptive-stop.jpg) |
 
 </details>
 
@@ -57,19 +74,19 @@ Choose **L2 and Weapon** to require both conditions. **Hold L2** remains the def
 
 | VISE pause menu | Windows overlay |
 | --- | --- |
-| ![Aiming in VISE showing Automatic Zoom Compensation](gallery/vise-aiming-zoom-compensation.jpg) | ![Aiming in the Windows overlay showing View multipliers and 3–9×](gallery/overlay-aiming-3-9x.png) |
+| ![VISE pause menu — Automatic Zoom Compensation](gallery/vise-aiming-zoom-compensation.jpg) | ![Windows overlay — View multipliers and 3–9×](gallery/overlay-aiming-3-9x.png) |
 
 | 3–9× minimum | 3–9× maximum |
 | --- | --- |
-| ![Aiming in VISE showing 3–9× minimum](gallery/vise-aiming-3x.jpg) | ![Aiming in VISE showing 3–9× maximum](gallery/vise-aiming-9x.jpg) |
+| ![VISE pause menu — 3–9× minimum](gallery/vise-aiming-3x.jpg) | ![VISE pause menu — 3–9× maximum](gallery/vise-aiming-9x.jpg) |
 
 | VISE pause menu | Windows overlay |
 | --- | --- |
-| ![Aiming in VISE showing 6× on the 4–12× scope](gallery/vise-aiming-6x.jpg) | ![Aiming in the Windows overlay showing 4–12× variable zoom](gallery/overlay-aiming-4-12x.png) |
+| ![VISE pause menu — 6× on the 4–12× scope](gallery/vise-aiming-6x.jpg) | ![Windows overlay — 4–12× variable zoom](gallery/overlay-aiming-4-12x.png) |
 
 **4–12× maximum**
 
-![Aiming in VISE showing 4–12× maximum](gallery/vise-aiming-12x.jpg)
+![VISE pause menu — 4–12× maximum](gallery/vise-aiming-12x.jpg)
 
 </details>
 

@@ -35,6 +35,7 @@ pub enum ActivationMode {
     L2OrWeapon,
     AlwaysOn,
     L2AndWeapon,
+    Off,
 }
 
 impl ActivationMode {
@@ -44,6 +45,7 @@ impl ActivationMode {
             "l2_or_weapon" | "l2_weapon" | "weapon_or_l2" | "aim_or_weapon" => Self::L2OrWeapon,
             "l2_and_weapon" => Self::L2AndWeapon,
             "always" | "always_on" | "on" => Self::AlwaysOn,
+            "off" | "disabled" => Self::Off,
             _ => Self::L2Hold,
         }
     }
@@ -55,6 +57,7 @@ impl ActivationMode {
             Self::L2OrWeapon => "l2_or_weapon",
             Self::AlwaysOn => "always",
             Self::L2AndWeapon => "l2_and_weapon",
+            Self::Off => "off",
         }
     }
 
@@ -65,6 +68,7 @@ impl ActivationMode {
             Self::L2OrWeapon => "L2 or Weapon",
             Self::AlwaysOn => "Always On",
             Self::L2AndWeapon => "L2 and Weapon",
+            Self::Off => "Off",
         }
     }
 
@@ -75,16 +79,18 @@ impl ActivationMode {
             Self::L2OrWeapon => 2,
             Self::L2AndWeapon => 3,
             Self::AlwaysOn => 4,
+            Self::Off => 5,
         }
     }
 
     pub const fn cycle(self, dir: i32) -> Self {
-        const ALL: [ActivationMode; 5] = [
+        const ALL: [ActivationMode; 6] = [
             ActivationMode::L2Hold,
             ActivationMode::WeaponHeld,
             ActivationMode::L2OrWeapon,
             ActivationMode::L2AndWeapon,
             ActivationMode::AlwaysOn,
+            ActivationMode::Off,
         ];
         ALL[(self.menu_index() as usize + dir.rem_euclid(ALL.len() as i32) as usize) % ALL.len()]
     }
@@ -172,15 +178,14 @@ impl GyroSpace {
 pub enum DrivingMode {
     #[default]
     R3Toggle,
-    L2Hold,
     Off,
 }
 
 impl DrivingMode {
     pub fn parse(raw: &str) -> Self {
         match raw.trim().to_ascii_lowercase().as_str() {
-            "l2_hold" | "same" | "hold" => Self::L2Hold,
-            "off" | "disabled" => Self::Off,
+            // Retired L2 bindings must never turn braking into camera motion.
+            "l2_hold" | "same" | "hold" | "off" | "disabled" => Self::Off,
             _ => Self::R3Toggle,
         }
     }
@@ -188,7 +193,6 @@ impl DrivingMode {
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::R3Toggle => "r3_toggle",
-            Self::L2Hold => "l2_hold",
             Self::Off => "off",
         }
     }
@@ -196,19 +200,12 @@ impl DrivingMode {
     pub const fn label(self) -> &'static str {
         match self {
             Self::R3Toggle => "R3 Toggle",
-            Self::L2Hold => "L2 Hold",
             Self::Off => "Off",
         }
     }
 
     pub const fn cycle(self, dir: i32) -> Self {
-        const ALL: [DrivingMode; 3] = [DrivingMode::R3Toggle, DrivingMode::L2Hold, DrivingMode::Off];
-        let idx = match self {
-            Self::R3Toggle => 0,
-            Self::L2Hold => 1,
-            Self::Off => 2,
-        };
-        ALL[(idx + dir.rem_euclid(3) as usize) % 3]
+        [Self::R3Toggle, Self::Off][(self as usize + dir.rem_euclid(2) as usize) % 2]
     }
 }
 
@@ -730,6 +727,11 @@ pub struct Settings {
     pub accel_min_dps: f32,
     pub accel_max_dps: f32,
     pub activation: ActivationMode,
+    pub custom_l2_threshold: bool,
+    pub l2_threshold: f32,
+    pub passenger_activation: ActivationMode,
+    pub passenger_custom_l2_threshold: bool,
+    pub passenger_l2_threshold: f32,
     pub space: GyroSpace,
     pub driving: DrivingMode,
     pub driver_aim_priority: bool,
@@ -911,6 +913,11 @@ impl IniEdits {
                     }
                 }
             }
+        }
+        // Older files used the on-foot mode in passenger seats. Keep that
+        // original choice when the on-foot mode is edited first.
+        if edits.contains_key("activation") && !keys.contains_key("passenger_activation") {
+            edits.entry("passenger_activation").or_insert_with(|| Some(file.passenger_activation.as_str().into()));
         }
         // Give older files their own sniper values before editing shared axes.
         for (aim, sniper, value) in [
@@ -1360,6 +1367,11 @@ impl Default for Settings {
             accel_min_dps: DEFAULT_ACCEL_MIN_DPS,
             accel_max_dps: DEFAULT_ACCEL_MAX_DPS,
             activation: ActivationMode::L2Hold,
+            custom_l2_threshold: false,
+            l2_threshold: 100.0,
+            passenger_activation: ActivationMode::L2Hold,
+            passenger_custom_l2_threshold: false,
+            passenger_l2_threshold: 100.0,
             space: GyroSpace::Player,
             driving: DrivingMode::R3Toggle,
             driver_aim_priority: false,
@@ -1488,7 +1500,9 @@ impl Settings {
             aim_profile,
             sniper_profile,
             deadzone_dps, accel_max,
-            accel_min_dps, accel_max_dps, activation, space, driving, auto_calibrate, touch_gate, shoulder_clutch,
+            accel_min_dps, accel_max_dps, activation, custom_l2_threshold, l2_threshold,
+            passenger_activation, passenger_custom_l2_threshold, passenger_l2_threshold,
+            space, driving, auto_calibrate, touch_gate, shoulder_clutch,
             steering, steering_invert, steering_touch_gate, steering_profile,
             plane.enabled, plane.roll_sensitivity, plane.pitch_sensitivity, plane.deadzone_deg,
             plane.roll_lock_deg, plane.pitch_lock_deg, plane.invert_roll, plane.invert_pitch, plane.touch_gate, menu_vk,
@@ -1537,6 +1551,11 @@ impl Settings {
             ("invert_x", (self.gain_x < 0.0).to_string()),
             ("invert_y", (self.gain_y < 0.0).to_string()),
             ("activation", self.activation.as_str().to_string()),
+            ("custom_l2_threshold", self.custom_l2_threshold.to_string()),
+            ("l2_threshold", self.l2_threshold.to_string()),
+            ("passenger_activation", self.passenger_activation.as_str().to_string()),
+            ("passenger_custom_l2_threshold", self.passenger_custom_l2_threshold.to_string()),
+            ("passenger_l2_threshold", self.passenger_l2_threshold.to_string()),
             ("driving", self.driving.as_str().to_string()),
             ("space", self.space.as_str().to_string()),
             ("smoothing_ms", format!("{:?}", self.smoothing_ms)),
@@ -1657,6 +1676,17 @@ impl Settings {
         let activation = get("activation", "LARP_DS_GYRO_ACTIVATION")
             .map(|v| ActivationMode::parse(&v))
             .unwrap_or_default();
+        let custom_l2_threshold = get_bool("custom_l2_threshold", "LARP_DS_GYRO_CUSTOM_L2_THRESHOLD", false);
+        let l2_threshold = get_f32("l2_threshold", "LARP_DS_GYRO_L2_THRESHOLD", 100.0, 0.0, 100.0).round();
+        let passenger_activation = get("passenger_activation", "LARP_DS_GYRO_PASSENGER_ACTIVATION")
+            .map(|v| ActivationMode::parse(&v))
+            .unwrap_or(activation);
+        let passenger_custom_l2_threshold = get_bool(
+            "passenger_custom_l2_threshold", "LARP_DS_GYRO_PASSENGER_CUSTOM_L2_THRESHOLD", false,
+        );
+        let passenger_l2_threshold = get_f32(
+            "passenger_l2_threshold", "LARP_DS_GYRO_PASSENGER_L2_THRESHOLD", 100.0, 0.0, 100.0,
+        ).round();
         let space = get("space", "LARP_DS_GYRO_SPACE")
             .map(|v| GyroSpace::parse(&v))
             .unwrap_or_default();
@@ -1766,6 +1796,11 @@ impl Settings {
             accel_min_dps,
             accel_max_dps,
             activation,
+            custom_l2_threshold,
+            l2_threshold,
+            passenger_activation,
+            passenger_custom_l2_threshold,
+            passenger_l2_threshold,
             space,
             driving,
             driver_aim_priority,
@@ -1900,21 +1935,21 @@ mod host_config {
     use super::{ActivationMode, AimProfile, DrivingMode, FreezeMode, GyroSpace, Settings, TouchGate, update_and_save};
 
     // PengVIn persists these indices. Keep Always On at 3 regardless of the overlay order.
-    const ACTIVATION_OPTIONS: [Utf8; 5] = [
+    const ACTIVATION_OPTIONS: [Utf8; 6] = [
         Utf8::new("Hold L2"),
         Utf8::new("Weapon Held"),
         Utf8::new("L2 or Weapon"),
         Utf8::new("Always On"),
         Utf8::new("L2 and Weapon"),
+        Utf8::new("Off"),
     ];
     const FREEZE_OPTIONS: [Utf8; 3] = [
         Utf8::new("Sniper Rifles"),
         Utf8::new("Scoped Weapons"),
         Utf8::new("All Weapons"),
     ];
-    const DRIVING_OPTIONS: [Utf8; 3] = [
+    const DRIVING_OPTIONS: [Utf8; 2] = [
         Utf8::new("R3 Toggle"),
-        Utf8::new("L2 Hold"),
         Utf8::new("Off"),
     ];
     const SPACE_OPTIONS: [Utf8; 3] = [
@@ -1938,6 +1973,11 @@ mod host_config {
         pub invert_x: Option<ConfigId>,
         pub invert_y: Option<ConfigId>,
         pub activation: Option<ConfigId>,
+        pub custom_l2_threshold: Option<ConfigId>,
+        pub l2_threshold: Option<ConfigId>,
+        pub passenger_activation: Option<ConfigId>,
+        pub passenger_custom_l2_threshold: Option<ConfigId>,
+        pub passenger_l2_threshold: Option<ConfigId>,
         pub driving: Option<ConfigId>,
         pub space: Option<ConfigId>,
         pub smoothing_ms: Option<ConfigId>,
@@ -1983,6 +2023,7 @@ mod host_config {
                 2 => Self::L2OrWeapon,
                 3 => Self::AlwaysOn,
                 4 => Self::L2AndWeapon,
+                5 => Self::Off,
                 _ => Self::L2Hold,
             }
         }
@@ -1993,6 +2034,7 @@ mod host_config {
                 Self::L2OrWeapon => 2,
                 Self::AlwaysOn => 3,
                 Self::L2AndWeapon => 4,
+                Self::Off => 5,
             }
         }
     }
@@ -2000,16 +2042,14 @@ mod host_config {
     impl DrivingMode {
         pub const fn from_index(idx: u32) -> Self {
             match idx {
-                1 => Self::L2Hold,
-                2 => Self::Off,
+                1 | 2 => Self::Off,
                 _ => Self::R3Toggle,
             }
         }
         pub const fn index(self) -> u32 {
             match self {
                 Self::R3Toggle => 0,
-                Self::L2Hold => 1,
-                Self::Off => 2,
+                Self::Off => 1,
             }
         }
     }
@@ -2101,6 +2141,21 @@ mod host_config {
     }
     unsafe extern "C" fn on_activation(_: usize, _: ConfigId, v: u32) {
         guard(|| mutate_and_persist(|s| s.activation = ActivationMode::from_index(v)));
+    }
+    unsafe extern "C" fn on_custom_l2_threshold(_: usize, _: ConfigId, v: bool) {
+        guard(|| mutate_and_persist(|s| s.custom_l2_threshold = v));
+    }
+    unsafe extern "C" fn on_l2_threshold(_: usize, _: ConfigId, v: i64) {
+        guard(|| mutate_and_persist(|s| s.l2_threshold = v.clamp(0, 100) as f32));
+    }
+    unsafe extern "C" fn on_passenger_activation(_: usize, _: ConfigId, v: u32) {
+        guard(|| mutate_and_persist(|s| s.passenger_activation = ActivationMode::from_index(v)));
+    }
+    unsafe extern "C" fn on_passenger_custom_l2_threshold(_: usize, _: ConfigId, v: bool) {
+        guard(|| mutate_and_persist(|s| s.passenger_custom_l2_threshold = v));
+    }
+    unsafe extern "C" fn on_passenger_l2_threshold(_: usize, _: ConfigId, v: i64) {
+        guard(|| mutate_and_persist(|s| s.passenger_l2_threshold = v.clamp(0, 100) as f32));
     }
     unsafe extern "C" fn on_driving(_: usize, _: ConfigId, v: u32) {
         guard(|| mutate_and_persist(|s| s.driving = DrivingMode::from_index(v)));
@@ -2302,16 +2357,45 @@ mod host_config {
             activation: cfg.register_choice(
                 "activation",
                 "On-Foot Activation",
-                "Choose when gyro aiming starts on foot or as a passenger. L2 and Weapon requires holding the left trigger with a weapon drawn.",
+                "Choose when gyro aiming starts on foot. L2 and Weapon requires holding the left trigger with a weapon drawn.",
                 &ACTIVATION_OPTIONS,
                 d.activation.index(),
                 Some(on_activation),
                 0,
             ),
+            custom_l2_threshold: cfg.register_bool(
+                "custom_l2_threshold", "On-Foot Custom L2 Threshold",
+                "Use L2 Start for trigger-based gyro activation. Off restores the 15% press and 10% release thresholds.",
+                d.custom_l2_threshold, Some(on_custom_l2_threshold), 0,
+            ),
+            l2_threshold: cfg.register_int(
+                "l2_threshold", "On-Foot L2 Start (%)",
+                "With Custom L2 Threshold on, pull L2 / LT this far to start gyro aim. 100% requires a full pull.",
+                d.l2_threshold as i64, 0, 100, 1, Some(on_l2_threshold), 0,
+            ),
+            passenger_activation: cfg.register_choice(
+                "passenger_activation",
+                "Passenger Activation",
+                "Choose when gyro aiming starts as a passenger. L2 and Weapon requires holding the left trigger with a weapon drawn.",
+                &ACTIVATION_OPTIONS,
+                d.passenger_activation.index(),
+                Some(on_passenger_activation),
+                0,
+            ),
+            passenger_custom_l2_threshold: cfg.register_bool(
+                "passenger_custom_l2_threshold", "Passenger Custom L2 Threshold",
+                "Use L2 Start for trigger-based gyro activation. Off restores the 15% press and 10% release thresholds.",
+                d.passenger_custom_l2_threshold, Some(on_passenger_custom_l2_threshold), 0,
+            ),
+            passenger_l2_threshold: cfg.register_int(
+                "passenger_l2_threshold", "Passenger L2 Start (%)",
+                "With Custom L2 Threshold on, pull L2 / LT this far to start gyro aim. 100% requires a full pull.",
+                d.passenger_l2_threshold as i64, 0, 100, 1, Some(on_passenger_l2_threshold), 0,
+            ),
             driving: cfg.register_choice(
                 "driving",
                 "Driving Mode",
-                "When gyro aiming activates in a driver or pilot seat.",
+                "Use R3 or disable the camera shortcut as a driver or pilot. Braking never activates gyro aim.",
                 &DRIVING_OPTIONS,
                 d.driving.index(),
                 Some(on_driving),
@@ -2595,6 +2679,11 @@ mod host_config {
             || ids.invert_x.is_some_and(|id| cfg.get_bool(id) != d.invert_x())
             || ids.invert_y.is_some_and(|id| cfg.get_bool(id) != d.invert_y())
             || ids.activation.is_some_and(|id| cfg.get_choice(id) != d.activation.index())
+            || ids.custom_l2_threshold.is_some_and(|id| cfg.get_bool(id) != d.custom_l2_threshold)
+            || ids.l2_threshold.is_some_and(|id| cfg.get_int(id) != d.l2_threshold as i64)
+            || ids.passenger_activation.is_some_and(|id| cfg.get_choice(id) != d.passenger_activation.index())
+            || ids.passenger_custom_l2_threshold.is_some_and(|id| cfg.get_bool(id) != d.passenger_custom_l2_threshold)
+            || ids.passenger_l2_threshold.is_some_and(|id| cfg.get_int(id) != d.passenger_l2_threshold as i64)
             || ids.driving.is_some_and(|id| cfg.get_choice(id) != d.driving.index())
             || ids.space.is_some_and(|id| cfg.get_choice(id) != d.space.index())
             || ids.smoothing_ms.is_some_and(|id| cfg.get_float(id) != f64::from(d.smoothing_ms))
@@ -2658,6 +2747,21 @@ mod host_config {
         }
         if let Some(id) = ids.activation {
             s.activation = ActivationMode::from_index(cfg.get_choice(id));
+        }
+        if let Some(id) = ids.custom_l2_threshold {
+            s.custom_l2_threshold = cfg.get_bool(id);
+        }
+        if let Some(id) = ids.l2_threshold {
+            s.l2_threshold = cfg.get_int(id).clamp(0, 100) as f32;
+        }
+        if let Some(id) = ids.passenger_activation {
+            s.passenger_activation = ActivationMode::from_index(cfg.get_choice(id));
+        }
+        if let Some(id) = ids.passenger_custom_l2_threshold {
+            s.passenger_custom_l2_threshold = cfg.get_bool(id);
+        }
+        if let Some(id) = ids.passenger_l2_threshold {
+            s.passenger_l2_threshold = cfg.get_int(id).clamp(0, 100) as f32;
         }
         if let Some(id) = ids.driving {
             s.driving = DrivingMode::from_index(cfg.get_choice(id));
@@ -2760,6 +2864,21 @@ mod host_config {
         }
         if let Some(id) = ids.activation {
             cfg.set_choice(id, s.activation.index());
+        }
+        if let Some(id) = ids.custom_l2_threshold {
+            cfg.set_bool(id, s.custom_l2_threshold);
+        }
+        if let Some(id) = ids.l2_threshold {
+            cfg.set_int(id, s.l2_threshold as i64);
+        }
+        if let Some(id) = ids.passenger_activation {
+            cfg.set_choice(id, s.passenger_activation.index());
+        }
+        if let Some(id) = ids.passenger_custom_l2_threshold {
+            cfg.set_bool(id, s.passenger_custom_l2_threshold);
+        }
+        if let Some(id) = ids.passenger_l2_threshold {
+            cfg.set_int(id, s.passenger_l2_threshold as i64);
         }
         if let Some(id) = ids.driving {
             cfg.set_choice(id, s.driving.index());
@@ -2871,6 +2990,11 @@ mod host_config {
             invert_x => (new.invert_x() != old.invert_x(), set_bool, new.invert_x()),
             invert_y => (new.invert_y() != old.invert_y(), set_bool, new.invert_y()),
             activation => (new.activation != old.activation, set_choice, new.activation.index()),
+            custom_l2_threshold => (new.custom_l2_threshold != old.custom_l2_threshold, set_bool, new.custom_l2_threshold),
+            l2_threshold => (new.l2_threshold != old.l2_threshold, set_int, new.l2_threshold as i64),
+            passenger_activation => (new.passenger_activation != old.passenger_activation, set_choice, new.passenger_activation.index()),
+            passenger_custom_l2_threshold => (new.passenger_custom_l2_threshold != old.passenger_custom_l2_threshold, set_bool, new.passenger_custom_l2_threshold),
+            passenger_l2_threshold => (new.passenger_l2_threshold != old.passenger_l2_threshold, set_int, new.passenger_l2_threshold as i64),
             driving => (new.driving != old.driving, set_choice, new.driving.index()),
             space => (new.space != old.space, set_choice, new.space.index()),
             smoothing_ms => (new.smoothing_ms != old.smoothing_ms, set_float, f64::from(new.smoothing_ms)),
@@ -3385,7 +3509,7 @@ mod tests {
         assert_eq!(s.gain_x, 2.0);
         assert!((s.gain_y + 1.2).abs() < 1e-6);
         assert_eq!(s.activation, ActivationMode::WeaponHeld);
-        assert_eq!(s.driving, DrivingMode::L2Hold);
+        assert_eq!(s.driving, DrivingMode::Off);
         assert_eq!(s.space, GyroSpace::Local);
         assert_eq!(s.smoothing_ms, 32.0);
         assert_eq!(s.tightening_dps, 4.5);
@@ -3532,6 +3656,56 @@ mod tests {
         let saved = s.render_ini(ini, |_| None);
         assert_eq!(Settings::parse_with_env(&saved, |_| None), s);
         assert_eq!((s.gain_x, s.sniper_gain_x, s.accel_max), (1.44, 0.53, 2.2));
+    }
+
+    #[test]
+    fn l2_threshold_is_opt_in_and_saves_independently_of_activation() {
+        let old = "[gyro]\nactivation = l2_and_weapon\nunknown = 7\n";
+        let initial = Settings::parse_with_env(old, |_| None);
+        for settings in [initial, Settings::default(), Settings::parse_with_env(DEFAULT_INI, |_| None)] {
+            assert!(!settings.custom_l2_threshold);
+            assert_eq!(settings.l2_threshold, 100.0);
+        }
+        let edited = Settings { custom_l2_threshold: true, l2_threshold: 72.0, ..initial };
+        let mut delta = IniEdits::default();
+        delta.record(initial, edited);
+        let saved = delta.apply(old);
+        assert!(saved.contains("unknown = 7") && saved.contains("activation = l2_and_weapon"));
+        assert_eq!(Settings::parse_with_env(&saved, |_| None), edited);
+        let env = |name: &str| match name {
+            "LARP_DS_GYRO_CUSTOM_L2_THRESHOLD" => Some("false".into()),
+            "LARP_DS_GYRO_L2_THRESHOLD" => Some("150".into()),
+            _ => None,
+        };
+        let temporary = Settings::parse_with_env(&saved, env);
+        assert!(!temporary.custom_l2_threshold);
+        assert_eq!(temporary.l2_threshold, 100.0);
+        assert_eq!(Settings::parse_with_env(&temporary.render_ini(&saved, env), |_| None), edited);
+        for (input, expected) in [("-1", 0.0), ("43.8", 44.0), ("NaN", 100.0)] {
+            assert_eq!(Settings::parse_with_env(&format!("l2_threshold={input}"), |_| None).l2_threshold, expected);
+        }
+    }
+
+    #[test]
+    fn upgrading_preserves_the_passenger_mode_across_the_first_on_foot_edit() {
+        let ini = "activation = weapon\ndriving = l2_hold\n";
+        let initial = Settings::parse_with_env(ini, |_| None);
+        assert_eq!(initial.passenger_activation, ActivationMode::WeaponHeld);
+        assert_eq!(initial.driving, DrivingMode::Off);
+        let mut edited = initial;
+        edited.activation = ActivationMode::L2AndWeapon;
+        edited.custom_l2_threshold = true;
+        let mut edits = IniEdits::default();
+        edits.record(initial, edited);
+        let saved = edits.apply(ini);
+        assert_eq!(Settings::parse_with_env(&saved, |_| None), edited);
+        let passenger = Settings {
+            passenger_activation: ActivationMode::L2Hold, passenger_custom_l2_threshold: true,
+            passenger_l2_threshold: 75.0, ..edited
+        };
+        let mut edits = IniEdits::default();
+        edits.record(edited, passenger);
+        assert_eq!(Settings::parse_with_env(&edits.apply(&saved), |_| None), passenger);
     }
 
     #[test]

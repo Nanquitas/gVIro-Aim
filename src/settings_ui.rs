@@ -186,15 +186,33 @@ macro_rules! flight_rows {
     ]};
 }
 
+macro_rules! activation_rows {
+    ($mode:ident, $custom:ident, $threshold:ident) => {
+        &[
+            (c"Activation", Value::List(
+                |s| s.$mode.menu_index(), |s, v| s.$mode = ActivationMode::L2Hold.cycle(v),
+                &[c"Hold L2", c"Weapon Held", c"L2 or Weapon", c"L2 and Weapon", c"Always On", c"Off"],
+            )),
+            (c"Custom L2 Threshold", switch!($custom)),
+            (c"L2 Start (%)", Value::Float(|s| s.$threshold, |s, v| s.$threshold = v.round(), 0.0, 100.0, 1.0)),
+        ]
+    };
+}
+
 pub(crate) static TABS: &[Tab] = &[
     (c"Aiming", &[
-        (c"Activation", &[
+        (c"Camera Gyro", &[
             (c"Gyro Aiming", switch!(enabled)),
-            (c"Activation", Value::List(|s| s.activation.menu_index(), |s, v| s.activation = ActivationMode::L2Hold.cycle(v), &[c"Hold L2", c"Weapon Held", c"L2 or Weapon", c"L2 and Weapon", c"Always On"])),
-            (c"Camera Gyro in Vehicles", Value::List(|s| s.driving as i32, |s, v| s.driving = DrivingMode::R3Toggle.cycle(v), &[c"R3 Toggle", c"L2 Hold", c"Off"])),
-            (c"Aim When Armed", switch!(driver_aim_priority)),
             (c"Aiming Touchpad Gate", touch_gate!(touch_gate)),
         ]),
+        (c"On Foot", activation_rows!(activation, custom_l2_threshold, l2_threshold)),
+        (c"Driver", &[
+            (c"Camera Shortcut", Value::List(
+                |s| s.driving as i32, |s, v| s.driving = DrivingMode::R3Toggle.cycle(v), &[c"R3 Toggle", c"Off"],
+            )),
+            (c"Aim When Armed", switch!(driver_aim_priority)),
+        ]),
+        (c"Passenger", activation_rows!(passenger_activation, passenger_custom_l2_threshold, passenger_l2_threshold)),
         (c"General Aim", aim_rows!(false, aim_profile, c"Aim Profile", c"Horizontal Sensitivity", c"Vertical Sensitivity")),
         (c"Sniper Rifles", aim_rows!(true, sniper_profile, c"Sniper Profile", c"Sniper Horizontal", c"Sniper Vertical")),
         (c"Shared Aim Settings", &[
@@ -414,9 +432,11 @@ pub(crate) fn row_help(section: &CStr, label: &CStr) -> &'static CStr {
         b"Sniper Vertical" => c"Up and down sensitivity for sniper aim and binoculars. Both use the general vertical inversion.",
         b"Invert Horizontal" => c"Reverse left and right for general aim, sniper rifles and binoculars. Steering keeps its own inversion.",
         b"Invert Vertical" => c"Reverse up and down for general aim, sniper rifles and binoculars. Flight keeps its own pitch inversion.",
-        b"Activation" => c"Choose when gyro aiming starts on foot or as a passenger. L2 and Weapon requires holding L2 / LT with a weapon drawn. L2 or Weapon accepts either.",
-        b"Camera Gyro in Vehicles" => c"Choose how to move the camera in the driver or pilot seat. Gyro steering takes priority unless Aim When Armed takes over.",
-        b"Aim When Armed" => c"Draw a weapon as the driver to aim with gyro without holding L2, even if Camera Gyro in Vehicles is Off. Steer with the stick. Holster to recenter and resume gyro steering.",
+        b"Activation" => c"Choose when gyro aiming starts for this role. L2 and Weapon requires holding L2 / LT with a weapon drawn. L2 or Weapon accepts either.",
+        b"Custom L2 Threshold" => c"Use L2 Start for trigger-based gyro activation. Off restores the 15% press and 10% release thresholds.",
+        b"L2 Start (%)" => c"With Custom L2 Threshold on, pull L2 / LT this far to start gyro aim. 100% requires a full pull. 0% accepts any movement.",
+        b"Camera Shortcut" => c"Toggle camera gyro with R3 in the driver or pilot seat. L2 / LT stays available for braking. Steering takes priority unless Aim When Armed takes over.",
+        b"Aim When Armed" => c"Draw a weapon as the driver to aim with gyro without holding L2, even if Camera Shortcut is Off. Steer with the stick. Holster to recenter and resume gyro steering.",
         b"Gyro Space" => c"Choose the reference for aiming motion. Player Space follows your grip, World Space follows gravity, and Local Pad uses fixed controller axes.",
         b"Smoothing (ms)" => c"Smooth general and sniper aim. Increase this for steadier movement or lower it for a faster response.",
         b"Stabilization (deg/s)" => c"Soften small movements above the deadzone for both aim profiles. Raise this for steadier aim.",

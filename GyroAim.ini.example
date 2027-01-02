@@ -72,11 +72,19 @@ zoom_3_9_levels = 1, 1, 1, 1, 1, 1, 1
 # Convert at 4x, 5x, 6x, 7x, 8x, 9x, 10x, 11x and 12x.
 zoom_4_12_levels = 1, 1, 1, 1, 1, 1, 1, 1, 1
 
-# On-foot & passenger activation: l2_hold | weapon | l2_or_weapon | l2_and_weapon | always
-# l2_and_weapon requires a detected weapon and L2 / LT held at the same time.
+# On foot and passenger seats each support l2_hold, weapon, l2_or_weapon,
+# l2_and_weapon, always or off. L2 and Weapon requires both inputs.
+# Custom thresholds are opt-in. 100 requires a full pull, 0 any nonzero input.
+# With the switch off, gyro starts at 15% and stops below 10%.
 activation = l2_hold
+custom_l2_threshold = false
+l2_threshold = 100
 
-# Driver / pilot activation (passengers follow 'activation'): r3_toggle | l2_hold | off
+passenger_activation = l2_hold
+passenger_custom_l2_threshold = false
+passenger_l2_threshold = 100
+
+# Driver / pilot camera shortcut: r3_toggle | off. L2 / LT is the brake.
 driving = r3_toggle
 # Override driving mode while a weapon is drawn. Holster to resume steering.
 driver_aim_priority = false

@@ -10,15 +10,19 @@ use crate::config::{ActivationMode, AimProfile, Settings};
 fn choice_help(label: &CStr) -> &'static [&'static str] {
     match label.to_bytes() {
         b"Activation" => &[
-            "Hold L2 / LT to aim with gyro on foot. Release to stop. Passengers can also use vehicle aim.",
-            "Drawing a weapon activates gyro on foot. If weapon detection is unavailable, hold L2 / LT instead.",
-            "Either holding L2 / LT or drawing a weapon enables gyro. Release the trigger and holster to stop on foot.",
-            "Hold L2 / LT with a weapon drawn. Both are required, even as a passenger. Weapon detection must be available.",
-            "Camera gyro stays active on foot and as a passenger. The touchpad gate and gyro pause still apply.",
+            "Hold L2 / LT to aim with gyro. Release to stop. Use Custom L2 Threshold to adjust the required pull.",
+            "Drawing a weapon activates gyro. If weapon detection is unavailable, hold L2 / LT instead.",
+            "Either holding L2 / LT or drawing a weapon enables gyro. Release the trigger and holster to stop.",
+            "Hold L2 / LT with a weapon drawn. Both are required. Weapon detection must be available.",
+            "Camera gyro stays active for this role. The touchpad gate and gyro pause still apply.",
+            "Disable gyro aim for this role. The other roles keep their own activation settings.",
         ],
-        b"Camera Gyro in Vehicles" => &[
-            "Press R3 to toggle the camera gyro in the driver or pilot seat. Active motion steering takes priority.",
-            "Hold L2 / LT to move the camera with gyro as a driver or pilot. Active motion steering takes priority.",
+        b"Custom L2 Threshold" => &[
+            "L2 / LT starts gyro aim at 15% travel and stops below 10%. Turn this on to use L2 Start instead.",
+            "L2 Start sets how far to pull L2 / LT for this role. Choose Hold L2 or L2 and Weapon to require a pull.",
+        ],
+        b"Camera Shortcut" => &[
+            "Press R3 to toggle camera gyro as a driver or pilot. Steering takes priority. L2 / LT never starts driver aim.",
             "Disables the driver camera shortcut. Aim When Armed can still switch from steering to aiming.",
         ],
         b"Aim When Armed" => &[
@@ -52,7 +56,7 @@ fn choice_help(label: &CStr) -> &'static [&'static str] {
         ],
         b"Require L2" => &[
             "R2 Assist can work without L2 / LT while camera gyro is active and the filter matches. Activation and touchpad settings still apply.",
-            "Hold L2 / LT and match the weapon filter to use R2 Assist. Releasing L2 ends precision or freeze, including in vehicles.",
+            "Hold L2 / LT and match the weapon filter to use R2 Assist. In the driver seat L2 is the brake, so turn this off to use assist there.",
         ],
         b"Steering Mode" => &[
             "Wheel (A) uses rotation in the controller face. Hold it upright and turn it like a steering wheel.",
@@ -150,6 +154,32 @@ fn multiplier_help(kind: &str, gain: f32) -> String {
 
 pub(crate) fn help_text(section: &CStr, label: &CStr, entry: Value, s: &Settings) -> String {
     let key = label.to_bytes();
+    if key == b"L2 Start (%)" || key == b"Custom L2 Threshold" {
+        let (mode, custom, press) = if section == c"Passenger" {
+            (s.passenger_activation, s.passenger_custom_l2_threshold, s.passenger_l2_threshold)
+        } else {
+            (s.activation, s.custom_l2_threshold, s.l2_threshold)
+        };
+        if matches!(mode, ActivationMode::AlwaysOn | ActivationMode::Off) {
+            return format!("{} ignores L2 / LT. Choose Hold L2 or L2 and Weapon to require a pull.", mode.label());
+        }
+        if key == b"L2 Start (%)" {
+            if !custom {
+                return "Turn on Custom L2 Threshold to use this slider. The current thresholds are 15% to start and below 10% to stop.".into();
+            }
+            if press == 0.0 {
+                return "Any nonzero L2 / LT input counts as a pull. Release fully to reset. Raise this if resting a finger activates the gyro.".into();
+            }
+            let release = Settings::trigger_release_pct(press);
+            let tip = match mode {
+                ActivationMode::L2OrWeapon => " A drawn weapon also activates gyro.",
+                ActivationMode::WeaponHeld => " Only used when weapon detection is unavailable.",
+                _ if press == 100.0 => " Lower this if a full pull falls short.",
+                _ => "",
+            };
+            return format!("L2 / LT counts as pressed at {press}% and releases below {release}% for gyro activation.{tip}");
+        }
+    }
     if ZOOM_SECTIONS.contains(&section) && let Value::Float(get, ..) = entry {
         let base = s.aim_multipliers.scope;
         let point = get(*s);
@@ -173,7 +203,7 @@ pub(crate) fn help_text(section: &CStr, label: &CStr, entry: Value, s: &Settings
         {
             return "R2 Assist follows the weapon filter. Activation still requires L2 on foot. Choose Weapon Held to use it without L2.".into();
         }
-        if key == b"Camera Gyro in Vehicles" && s.driver_aim_priority {
+        if key == b"Camera Shortcut" && s.driver_aim_priority {
             return "Aim When Armed takes priority with a weapon drawn. Holster to resume steering.".into();
         }
         return (*text).to_owned();
