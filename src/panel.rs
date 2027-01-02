@@ -313,6 +313,28 @@ mod tests {
     use super::*;
 
     #[test]
+    fn aiming_activation_choices_follow_menu_order_and_round_trip_through_ini() {
+        use config::ActivationMode;
+        let &(_, entry) = settings_ui::tab_rows(0).find(|&&(name, _)| name == c"Activation").unwrap();
+        let Value::List(get, set, options) = entry else { panic!("expected activation choices") };
+        assert_eq!(options, &[c"Hold L2", c"Weapon Held", c"L2 or Weapon", c"L2 and Weapon", c"Always On"]);
+        let mut s = Settings::default();
+        for (index, label) in options.iter().enumerate() {
+            set(&mut s, index as i32);
+            assert_eq!(get(s), index as i32);
+            assert_eq!(s.activation.label(), text(label));
+            assert_eq!(setting_row(0, c"Activation", c"Activation", entry, s).value, text(label));
+            let ini = s.render_ini("[gyro]\n", |_| None);
+            assert_eq!(Settings::parse_with_env(&ini, |_| None).activation, s.activation);
+        }
+        assert_eq!(ActivationMode::L2OrWeapon.cycle(1), ActivationMode::L2AndWeapon);
+        assert_eq!(ActivationMode::L2AndWeapon.as_str(), "l2_and_weapon");
+        assert_eq!(ActivationMode::AlwaysOn.cycle(1), ActivationMode::L2Hold);
+        assert_eq!(ActivationMode::L2Hold.cycle(-1), ActivationMode::AlwaysOn);
+        assert_eq!(ActivationMode::parse("l2_weapon"), ActivationMode::L2OrWeapon);
+    }
+
+    #[test]
     fn both_overlays_can_expose_steering_mode_and_touch_gate() {
         let expected = [c"Aiming", c"4 Wheels", c"2 Wheels", c"Marine", c"Aircraft", c"Other", c"Remapping"];
         assert!(TABS.iter().map(|(tab, _)| *tab).eq(expected));

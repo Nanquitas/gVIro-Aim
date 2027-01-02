@@ -81,7 +81,8 @@ Settings and remap rules below describe the Windows builds. See the PengVIn READ
   - Separate sensitivity while aiming a sniper rifle or binoculars, and horizontal / vertical inversion
   - Configurable smoothing window, small-movement tightening, speed deadzone, and fast-turn acceleration
 - **Context-aware activation (read-only ECS checks, build `1.0.2.1`):**
-  - On foot & passenger seats (including wheelchairs): `l2_hold` (default), `weapon`, `l2_or_weapon`, or `always`
+  - On foot & passenger seats (including wheelchairs): `l2_hold` (default), `weapon`, `l2_or_weapon`, `l2_and_weapon`, or `always`
+  - Choose **Aiming → Activation → L2 and Weapon** in the VISE pause menu or Windows overlay to use gyro only while holding L2 / LT with a weapon drawn. Release the trigger or holster to stop. Binoculars count as a weapon. If weapon detection is unavailable, this mode stays off.
   - Driver / pilot seats: `r3_toggle` (default), `l2_hold`, or `off`
   - Automatically pauses during frontend, pause/shop menus, modals, and the radial weapon wheel
 - **In-game live settings overlay (`F4` / **RB + D-pad down** / `Shift+F4`):**
@@ -231,7 +232,7 @@ Environment variables `LARP_DS_GYRO_*` override values from `GyroAim.ini` when s
 | `sniper_sensitivity_y` | `LARP_DS_GYRO_SNIPER_Y` | `100` | The same for vertical. If the line is missing, `sensitivity_y` is used |
 | `invert_x` | `LARP_DS_GYRO_INVERT_X` | `false` | Invert horizontal gyro axis (also for sniper rifles) |
 | `invert_y` | `LARP_DS_GYRO_INVERT_Y` | `false` | Invert vertical gyro axis (also for sniper rifles) |
-| `activation` | `LARP_DS_GYRO_ACTIVATION` | `l2_hold` | On-foot/passenger activation: `l2_hold`, `weapon`, `l2_or_weapon`, `always` |
+| `activation` | `LARP_DS_GYRO_ACTIVATION` | `l2_hold` | On-foot/passenger activation: `l2_hold`, `weapon`, `l2_or_weapon`, `l2_and_weapon`, `always` |
 | `driving` | `LARP_DS_GYRO_DRIVING` | `r3_toggle` | Driver/pilot activation: `r3_toggle`, `l2_hold`, `off` |
 | `space` | `LARP_DS_GYRO_SPACE` | `player` | Projection space: `player`, `world`, `local` |
 | `smoothing_ms` | `LARP_DS_GYRO_SMOOTHING` | `10` | Smoothing window in ms (`0`–`50`, or `off`/`low`/`medium`/`high`) |

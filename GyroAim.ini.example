@@ -35,7 +35,8 @@ invert_y = false
 sniper_sensitivity_x = 100
 sniper_sensitivity_y = 100
 
-# On-foot & passenger activation: l2_hold | weapon | l2_or_weapon | always
+# On-foot & passenger activation: l2_hold | weapon | l2_or_weapon | l2_and_weapon | always
+# l2_and_weapon requires a detected weapon and L2 / LT held at the same time.
 activation = l2_hold
 
 # Driver / pilot activation (passengers follow 'activation'): r3_toggle | l2_hold | off

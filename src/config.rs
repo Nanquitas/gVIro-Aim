@@ -34,6 +34,7 @@ pub enum ActivationMode {
     WeaponHeld,
     L2OrWeapon,
     AlwaysOn,
+    L2AndWeapon,
 }
 
 impl ActivationMode {
@@ -41,6 +42,7 @@ impl ActivationMode {
         match raw.trim().to_ascii_lowercase().as_str() {
             "weapon" | "weapon_held" | "armed" => Self::WeaponHeld,
             "l2_or_weapon" | "l2_weapon" | "weapon_or_l2" | "aim_or_weapon" => Self::L2OrWeapon,
+            "l2_and_weapon" => Self::L2AndWeapon,
             "always" | "always_on" | "on" => Self::AlwaysOn,
             _ => Self::L2Hold,
         }
@@ -52,6 +54,7 @@ impl ActivationMode {
             Self::WeaponHeld => "weapon",
             Self::L2OrWeapon => "l2_or_weapon",
             Self::AlwaysOn => "always",
+            Self::L2AndWeapon => "l2_and_weapon",
         }
     }
 
@@ -61,23 +64,29 @@ impl ActivationMode {
             Self::WeaponHeld => "Weapon Held",
             Self::L2OrWeapon => "L2 or Weapon",
             Self::AlwaysOn => "Always On",
+            Self::L2AndWeapon => "L2 and Weapon",
+        }
+    }
+
+    pub const fn menu_index(self) -> i32 {
+        match self {
+            Self::L2Hold => 0,
+            Self::WeaponHeld => 1,
+            Self::L2OrWeapon => 2,
+            Self::L2AndWeapon => 3,
+            Self::AlwaysOn => 4,
         }
     }
 
     pub const fn cycle(self, dir: i32) -> Self {
-        const ALL: [ActivationMode; 4] = [
+        const ALL: [ActivationMode; 5] = [
             ActivationMode::L2Hold,
             ActivationMode::WeaponHeld,
             ActivationMode::L2OrWeapon,
+            ActivationMode::L2AndWeapon,
             ActivationMode::AlwaysOn,
         ];
-        let idx = match self {
-            Self::L2Hold => 0,
-            Self::WeaponHeld => 1,
-            Self::L2OrWeapon => 2,
-            Self::AlwaysOn => 3,
-        };
-        ALL[(idx + dir.rem_euclid(4) as usize) % 4]
+        ALL[(self.menu_index() as usize + dir.rem_euclid(ALL.len() as i32) as usize) % ALL.len()]
     }
 }
 
@@ -1486,11 +1495,13 @@ mod host_config {
 
     use super::{ActivationMode, DrivingMode, GyroSpace, Settings, TouchGate, update_and_save};
 
-    const ACTIVATION_OPTIONS: [Utf8; 4] = [
+    // PengVIn persists these indices. Keep Always On at 3 regardless of the overlay order.
+    const ACTIVATION_OPTIONS: [Utf8; 5] = [
         Utf8::new("Hold L2"),
         Utf8::new("Weapon Held"),
         Utf8::new("L2 or Weapon"),
         Utf8::new("Always On"),
+        Utf8::new("L2 and Weapon"),
     ];
     const DRIVING_OPTIONS: [Utf8; 3] = [
         Utf8::new("R3 Toggle"),
@@ -1550,6 +1561,7 @@ mod host_config {
                 1 => Self::WeaponHeld,
                 2 => Self::L2OrWeapon,
                 3 => Self::AlwaysOn,
+                4 => Self::L2AndWeapon,
                 _ => Self::L2Hold,
             }
         }
@@ -1559,6 +1571,7 @@ mod host_config {
                 Self::WeaponHeld => 1,
                 Self::L2OrWeapon => 2,
                 Self::AlwaysOn => 3,
+                Self::L2AndWeapon => 4,
             }
         }
     }
@@ -1831,7 +1844,7 @@ mod host_config {
             activation: cfg.register_choice(
                 "activation",
                 "On-Foot Activation",
-                "When gyro aiming activates on foot and in passenger seats.",
+                "Choose when gyro aiming starts on foot or as a passenger. L2 and Weapon requires holding the left trigger with a weapon drawn.",
                 &ACTIVATION_OPTIONS,
                 d.activation.index(),
                 Some(on_activation),

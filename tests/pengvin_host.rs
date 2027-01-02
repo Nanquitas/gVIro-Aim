@@ -649,6 +649,14 @@ fn the_mod_works_from_loading_to_shutdown() {
     assert!((config::current().sniper_gain_x - 0.45).abs() < 1e-5);
     set_user_config("activation", ConfigVal::Choice(1));
     assert_eq!(config::current().activation, ActivationMode::WeaponHeld);
+    set_user_config("activation", ConfigVal::Choice(3));
+    assert_eq!(config::current().activation, ActivationMode::AlwaysOn);
+    assert_eq!(config::current().activation.menu_index(), 4);
+    set_user_config("activation", ConfigVal::Choice(4));
+    assert_eq!(config::current().activation, ActivationMode::L2AndWeapon);
+    assert_eq!(config::current().activation.menu_index(), 3);
+    let ini = std::fs::read_to_string(dir.join("GyroAim.ini")).unwrap();
+    assert_eq!(Settings::parse_with_env(&ini, |_| None).activation, ActivationMode::L2AndWeapon);
     set_user_config("enabled", ConfigVal::Bool(false));
     assert!(!config::current().enabled);
     fire_action("toggle_enabled");

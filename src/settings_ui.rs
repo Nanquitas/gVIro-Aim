@@ -149,7 +149,7 @@ pub(crate) static TABS: &[Tab] = &[
     (c"Aiming", &[
         (c"Activation", &[
             (c"Gyro Aiming", switch!(enabled)),
-            (c"Activation", Value::List(|s| s.activation as i32, |s, v| s.activation = ActivationMode::L2Hold.cycle(v), &[c"Hold L2", c"Weapon Held", c"L2 or Weapon", c"Always On"])),
+            (c"Activation", Value::List(|s| s.activation.menu_index(), |s, v| s.activation = ActivationMode::L2Hold.cycle(v), &[c"Hold L2", c"Weapon Held", c"L2 or Weapon", c"L2 and Weapon", c"Always On"])),
             (c"Camera Gyro in Vehicles", Value::List(|s| s.driving as i32, |s, v| s.driving = DrivingMode::R3Toggle.cycle(v), &[c"R3 Toggle", c"L2 Hold", c"Off"])),
             (c"Aiming Touchpad Gate", touch_gate!(touch_gate)),
         ]),
@@ -322,7 +322,7 @@ pub(crate) fn row_help(section: &CStr, label: &CStr) -> &'static CStr {
         b"Sniper Vertical" => c"Vertical gyro sensitivity while using a sniper rifle.",
         b"Invert Horizontal" => c"Reverse horizontal gyro aiming.",
         b"Invert Vertical" => c"Reverse vertical gyro aiming.",
-        b"Activation" => c"Choose when gyro aiming is active, such as while holding L2 or whenever a weapon is held.",
+        b"Activation" => c"Choose when gyro aiming starts on foot or as a passenger. L2 and Weapon requires holding L2 / LT with a weapon drawn. L2 or Weapon accepts either.",
         b"Camera Gyro in Vehicles" => c"Choose how to activate the camera gyro in the driver or pilot seat. Active gyro steering or flight takes priority.",
         b"Gyro Space" => c"Choose the reference for aiming motion. Player Space follows your grip, World Space follows gravity, and Local Pad uses fixed controller axes.",
         b"Smoothing (ms)" => c"Filter camera movements over this time. Increase it for steadier aim or lower it for a faster response.",

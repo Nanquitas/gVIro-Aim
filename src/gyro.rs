@@ -3,7 +3,7 @@
 //! gamepad polls. Supports DualSense, DualSense Edge, DualShock 4 (USB, BT,
 //! dongle / virtual DS4), and SDL3 motion controllers with gravity-space
 //! projection, automatic rest calibration, configurable smoothing/tightening/
-//! deadzone/acceleration, L2 hold / weapon-held / always-on activation on foot
+//! deadzone/acceleration, trigger and weapon activation modes on foot
 //! & in passenger seats, and R3 toggle / L2 hold / off while driving.
 //!
 //! Calibration and report layouts reference libsdl-org/SDL release-3.4.20
@@ -976,7 +976,7 @@ impl Tracker {
             self.driving_toggle_on = false;
             return false;
         }
-        if ctx.vehicle_aim && !(ctx.in_driving_seat && self.settings.driving == DrivingMode::Off) {
+        if ctx.vehicle_aim && ctx.in_driving_seat && self.settings.driving != DrivingMode::Off {
             return true;
         }
 
@@ -989,6 +989,9 @@ impl Tracker {
 
         if !ctx.in_driving_seat {
             return match self.settings.activation {
+                // A passenger's vehicle aim signal alone cannot satisfy both conditions.
+                ActivationMode::L2AndWeapon => ctx.weapon_detection_ready && ctx.weapon_held && self.l2_held(l2, now),
+                _ if ctx.vehicle_aim => true,
                 ActivationMode::L2Hold => self.l2_held(l2, now),
                 ActivationMode::WeaponHeld => {
                     if ctx.weapon_detection_ready {
@@ -1275,6 +1278,62 @@ mod tests {
             assert!(pad.sample_sdl_ts([0.0, 2.0_f32.to_radians(), 0.0], Some([0.0, STANDARD_GRAVITY, 0.0]), (step + 1) * 4_000_000, 0.0, false, now).is_none());
         }
         assert!(pad.stillness.bias[1] > 0.8);
+    }
+
+    #[test]
+    fn l2_and_weapon_requires_both_even_when_the_game_reports_vehicle_aim() {
+        let mut pad = Tracker::new(ImuCalibration::default(), Settings {
+            activation: ActivationMode::L2AndWeapon, ..raw_settings()
+        });
+        let now = Instant::now();
+        for vehicle_aim in [false, true] {
+            for weapon_detection_ready in [false, true] {
+                for weapon_held in [false, true] {
+                    let ctx = SampleContext { vehicle_aim, weapon_detection_ready, weapon_held, ..Default::default() };
+                    assert!(!pad.update_activation(0.0, false, ctx, now), "{ctx:?}");
+                    assert_eq!(pad.update_activation(1.0, false, ctx, now), weapon_detection_ready && weapon_held, "{ctx:?}");
+                }
+            }
+        }
+
+        let driver = SampleContext { in_driving_seat: true, ..Default::default() };
+        assert!(pad.update_activation(0.0, true, driver, now));
+        assert!(pad.update_activation(0.0, false, driver, now));
+    }
+
+    #[test]
+    fn l2_or_weapon_still_accepts_either_input_and_passenger_aim() {
+        let mut pad = Tracker::new(ImuCalibration::default(), Settings {
+            activation: ActivationMode::L2OrWeapon, ..raw_settings()
+        });
+        let now = Instant::now();
+        let ctx = SampleContext { weapon_detection_ready: true, ..Default::default() };
+        assert!(!pad.update_activation(0.0, false, ctx, now));
+        assert!(pad.update_activation(1.0, false, ctx, now));
+        assert!(pad.update_activation(0.0, false, SampleContext { weapon_held: true, ..ctx }, now));
+        assert!(pad.update_activation(0.0, false, SampleContext { vehicle_aim: true, ..ctx }, now));
+    }
+
+    #[test]
+    fn l2_and_weapon_stops_on_release_or_holster_and_keeps_trigger_hysteresis() {
+        let mut pad = Tracker::new(ImuCalibration::default(), Settings {
+            activation: ActivationMode::L2AndWeapon, ..raw_settings()
+        });
+        let report = dualsense_usb(0, -160);
+        let mut now = Instant::now();
+        let mut active = |l2, weapon_held| {
+            now += Duration::from_millis(4);
+            let ctx = SampleContext { weapon_detection_ready: true, weapon_held, ..Default::default() };
+            pad.sample_sony_with_context(Sony::DualSense, &report, false, l2, false, ctx, now).is_some()
+        };
+        let partial = (START_L2 + STOP_L2) / 2.0;
+        assert!(!active(partial, true));
+        assert!(active(1.0, true));
+        assert!(active(partial, true));
+        assert!(!active(0.0, true));
+        assert!(active(1.0, true));
+        assert!(!active(1.0, false));
+        assert!(!active(partial, true));
     }
 
     #[test]
