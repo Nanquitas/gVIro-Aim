@@ -184,13 +184,22 @@ Close the game and replace `GyroAim.dll` or `GyroAim.asi`. Keep your `GyroAim.in
 
 To switch from the DLL to the VISE plugin, move `GyroAim.dll` out of `mods\`. If both are installed, only the first one to start runs.
 
+#### Enable new aiming options after an update
+
+Keep your existing `GyroAim.ini`. Open **Pause → VISE Plugins → gVIro Aim → Aiming** or the **Aiming** tab in the Windows overlay (`F4` by default). You can try each option separately. Saved values take precedence over the defaults below.
+
+| Under Aiming | If the setting is missing | How to try it |
+| --- | --- | --- |
+| Activation → Activation | Hold L2 | Select **L2 and Weapon** to require both L2 / LT and a drawn weapon on foot or as a passenger. |
+| Activation → Aim When Armed | Off | Turn it **On** to aim with gyro while driving. Draw a weapon, steer with the stick, then holster to resume gyro steering. |
+
 ### Settings scope
 
 The Pause page and Windows overlay open on **Aiming**, followed by **4 Wheels**, **2 Wheels**, **Marine**, **Aircraft**, **Other** and **Remapping**.
 
 | Tab | What its settings control |
 |---|---|
-| **Aiming** | Camera gyro on foot and in vehicles, including activation, touchpad gate, reference space, regular and sniper sensitivity, inversion and filtering. **Camera Gyro in Vehicles** sets the driver's camera activation. Vehicle steering or flight gyro takes priority when active. |
+| **Aiming** | Camera gyro on foot and in vehicles, including activation, touchpad gate, reference space, regular and sniper sensitivity, inversion and filtering. **Camera Gyro in Vehicles** sets the driver's camera activation. Steering and flight take priority by default. Enable **Aim When Armed** to aim with gyro as soon as you draw a weapon, even with camera activation set to Off. Steer with the stick until you holster. The current grip then becomes the new center. |
 | **4 Wheels**, **2 Wheels**, **Marine** | Cars and trucks, quads, motorcycles, bicycles, boats and jet skis each have a steering mode, touchpad gate, reset gesture, inversion, profiles and diagnostics. **Restore Selected Profile** resets the six tuning sliders in the current profile. |
 | **Aircraft** | Planes and helicopters each have an enable switch, touchpad gate, reset gesture and deadzone. Sensitivity, full-input angle and inversion are separate for roll and pitch. |
 | **Other** | **Calibration** holds the shared shoulder-button pause and **Auto Calibrate**. On DualSense and DualShock 4, sensor drift correction is shared by aiming, steering and flight. **Keyboard Menu Shortcut** and **Controller Menu Shortcut** open the overlay. **Vehicle Adaptation** sets automatic response for all VISE vehicles. **Response Toggle Key** and **Response Controller Shortcut** toggle that feature during play. The update setting applies to the plugin. |
@@ -233,6 +242,7 @@ Environment variables `LARP_DS_GYRO_*` override values from `GyroAim.ini` when s
 | `invert_x` | `LARP_DS_GYRO_INVERT_X` | `false` | Invert horizontal gyro axis (also for sniper rifles) |
 | `invert_y` | `LARP_DS_GYRO_INVERT_Y` | `false` | Invert vertical gyro axis (also for sniper rifles) |
 | `activation` | `LARP_DS_GYRO_ACTIVATION` | `l2_hold` | On-foot/passenger activation: `l2_hold`, `weapon`, `l2_or_weapon`, `l2_and_weapon`, `always` |
+| `driver_aim_priority` | `LARP_DS_GYRO_DRIVER_AIM_PRIORITY` | `false` | Reserve gyro for aiming while a driver has a weapon drawn. The aiming touchpad gate and shoulder clutch still apply. |
 | `driving` | `LARP_DS_GYRO_DRIVING` | `r3_toggle` | Driver/pilot activation: `r3_toggle`, `l2_hold`, `off` |
 | `space` | `LARP_DS_GYRO_SPACE` | `player` | Projection space: `player`, `world`, `local` |
 | `smoothing_ms` | `LARP_DS_GYRO_SMOOTHING` | `10` | Smoothing window in ms (`0`–`50`, or `off`/`low`/`medium`/`high`) |

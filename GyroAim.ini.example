@@ -41,6 +41,8 @@ activation = l2_hold
 
 # Driver / pilot activation (passengers follow 'activation'): r3_toggle | l2_hold | off
 driving = r3_toggle
+# Override driving mode while a weapon is drawn. Holster to resume steering.
+driver_aim_priority = false
 
 # Coordinate space: player | world | local
 space = player

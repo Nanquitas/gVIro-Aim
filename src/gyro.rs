@@ -148,6 +148,7 @@ pub struct SampleContext {
     pub paused: bool,
     pub touched: bool,
     pub steering_live: bool,
+    pub driver_aim_priority: bool,
     /// The player is aiming a weapon from a vehicle, in any seat.
     pub vehicle_aim: bool,
 }
@@ -162,6 +163,7 @@ impl SampleContext {
             paused: WORLD_PAUSED.load(Ordering::Acquire),
             touched,
             steering_live: crate::steering::has_control_sample(),
+            driver_aim_priority: crate::steering::aim_priority(),
             vehicle_aim: VEHICLE_AIM.load(Ordering::Acquire),
         }
     }
@@ -972,6 +974,10 @@ impl Tracker {
         {
             return false;
         }
+        if ctx.in_driving_seat && ctx.driver_aim_priority {
+            self.driving_toggle_on = false;
+            return ctx.weapon_held;
+        }
         if ctx.in_driving_seat && ctx.steering_live {
             self.driving_toggle_on = false;
             return false;
@@ -1199,6 +1205,24 @@ mod tests {
             }
             assert!((degrees - 8.0).abs() < 0.0001);
         }
+    }
+
+    #[test]
+    fn drawing_a_weapon_can_override_driving_but_never_the_pause_or_touch_gate() {
+        let mut pad = Tracker::new(ImuCalibration::default(), Settings {
+            driving: DrivingMode::Off, ..raw_settings()
+        });
+        let mut ctx = SampleContext { in_driving_seat: true, steering_live: true, ..Default::default() };
+        let now = Instant::now();
+        assert!(!pad.update_activation(0.0, false, ctx, now));
+        ctx.driver_aim_priority = true;
+        assert!(!pad.update_activation(0.0, false, ctx, now));
+        ctx.weapon_held = true;
+        assert!(pad.update_activation(0.0, false, ctx, now));
+        assert!(!pad.update_activation(0.0, false, SampleContext { paused: true, ..ctx }, now));
+        pad.settings.touch_gate = crate::config::TouchGate::Off.cycle(2);
+        ctx.touched = true;
+        assert!(!pad.update_activation(0.0, false, ctx, now));
     }
 
     #[test]

@@ -5,6 +5,7 @@
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicUsize, Ordering};
 use std::sync::{LazyLock, Mutex};
+use std::time::{Duration, Instant};
 
 use crate::gyro;
 use crate::remap::GameCtx;
@@ -209,8 +210,27 @@ fn blocked_in(base: usize, wheel: bool) -> bool {
     false
 }
 
+/// The equipment slot can briefly go empty as the game swaps weapons.
+/// Keep steering suspended until a holster is confirmed. Do not send camera
+/// motion during the gap, and never delay an explicit disable or seat exit.
+#[derive(Default)]
+pub(crate) struct DriverAim {
+    last_drawn: Option<Instant>,
+}
+
+impl DriverAim {
+    fn update(&mut self, eligible: bool, weapon: Option<u32>, now: Instant) -> bool {
+        if !eligible || weapon == Some(BINOCULARS) {
+            self.last_drawn = None;
+        } else if weapon.is_some() {
+            self.last_drawn = Some(now);
+        }
+        self.last_drawn.is_some_and(|last| now.saturating_duration_since(last) < Duration::from_millis(200))
+    }
+}
+
 /// Refreshes global gyro context and returns `(in_driving_seat, blocked)`.
-pub fn refresh_context() -> (bool, bool) {
+pub(crate) fn refresh_context(driver: &mut DriverAim, prioritize_aim: bool) -> (bool, bool) {
     let base = title_base();
     if base == 0 {
         return (false, false);
@@ -233,6 +253,7 @@ pub fn refresh_context() -> (bool, bool) {
     gyro::set_world_paused(blocked);
     gyro::set_driving_seat(driving);
     let weapon = if blocked { None } else { held_weapon_in(base) };
+    crate::steering::set_aim_priority(driver.update(prioritize_aim && driving, weapon, Instant::now()));
     gyro::set_weapon_held(weapon.is_some());
     gyro::set_sniper_held(weapon.is_some_and(is_sniper));
     gyro::set_game_ctx(GameCtx::from_state(seat, driving, blocked, radio, wheel));
@@ -547,6 +568,20 @@ fn held_weapon_in(base: usize) -> Option<u32> {
 mod tests {
     use super::*;
     use windows_sys::Win32::System::Memory::{MEM_COMMIT, MEM_RELEASE, MEM_RESERVE, PAGE_READWRITE, VirtualAlloc, VirtualFree};
+
+    #[test]
+    fn driving_resumes_after_holstering_but_not_mid_swap() {
+        let start = Instant::now();
+        let mut aim = DriverAim::default();
+        assert!(!aim.update(true, None, start));
+        assert!(aim.update(true, Some(SNIPER_RIFLES[2]), start));
+        assert!(aim.update(true, None, start + Duration::from_millis(175)));
+        assert!(aim.update(true, Some(SNIPER_RIFLES[1]), start + Duration::from_millis(180)));
+        assert!(!aim.update(true, None, start + Duration::from_millis(390)));
+        assert!(aim.update(true, Some(SNIPER_RIFLES[1]), start));
+        assert!(!aim.update(false, Some(SNIPER_RIFLES[1]), start));
+        assert!(!aim.update(true, Some(BINOCULARS), start));
+    }
 
     #[test]
     fn sniper_list_has_no_duplicates_and_matches_the_weapon_names() {

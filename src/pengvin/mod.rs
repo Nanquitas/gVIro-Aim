@@ -418,6 +418,7 @@ fn watch_game() {
     let remap_ini = REMAP_INI.lock().unwrap_or_else(PoisonError::into_inner).clone();
     let mut last_check = Instant::now();
     let mut last_probe = Instant::now();
+    let mut driver_aim = game::DriverAim::default();
     let mut last_seen = None;
     while !stopping() {
         let now = Instant::now();
@@ -431,7 +432,8 @@ fn watch_game() {
         }
         let aiming = vehicle_aim(now);
         gyro::set_vehicle_aim(aiming);
-        let (driving, blocked) = game::refresh_context();
+        let settings = config::current();
+        let (driving, blocked) = game::refresh_context(&mut driver_aim, settings.enabled && settings.driver_aim_priority);
         let ctx = gyro::game_ctx();
         let sniper = gyro::sniper_held();
         let seen = (driving, blocked, ctx.radio, ctx.wheel, aiming, sniper);
@@ -450,7 +452,7 @@ fn watch_game() {
             last_probe = now;
             game::probe_hud_changes();
         }
-        steering::update_context(config::current().steering, driving, blocked, now);
+        steering::update_context(settings.steering, driving, blocked, now);
         std::thread::sleep(Duration::from_millis(4));
     }
 }

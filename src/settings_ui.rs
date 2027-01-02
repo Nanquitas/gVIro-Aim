@@ -151,6 +151,7 @@ pub(crate) static TABS: &[Tab] = &[
             (c"Gyro Aiming", switch!(enabled)),
             (c"Activation", Value::List(|s| s.activation.menu_index(), |s, v| s.activation = ActivationMode::L2Hold.cycle(v), &[c"Hold L2", c"Weapon Held", c"L2 or Weapon", c"L2 and Weapon", c"Always On"])),
             (c"Camera Gyro in Vehicles", Value::List(|s| s.driving as i32, |s, v| s.driving = DrivingMode::R3Toggle.cycle(v), &[c"R3 Toggle", c"L2 Hold", c"Off"])),
+            (c"Aim When Armed", switch!(driver_aim_priority)),
             (c"Aiming Touchpad Gate", touch_gate!(touch_gate)),
         ]),
         (c"Sensitivity and Direction", &[
@@ -323,7 +324,8 @@ pub(crate) fn row_help(section: &CStr, label: &CStr) -> &'static CStr {
         b"Invert Horizontal" => c"Reverse horizontal gyro aiming.",
         b"Invert Vertical" => c"Reverse vertical gyro aiming.",
         b"Activation" => c"Choose when gyro aiming starts on foot or as a passenger. L2 and Weapon requires holding L2 / LT with a weapon drawn. L2 or Weapon accepts either.",
-        b"Camera Gyro in Vehicles" => c"Choose how to activate the camera gyro in the driver or pilot seat. Active gyro steering or flight takes priority.",
+        b"Camera Gyro in Vehicles" => c"Choose how to move the camera in the driver or pilot seat. Gyro steering takes priority unless Aim When Armed takes over.",
+        b"Aim When Armed" => c"Draw a weapon as the driver to aim with gyro without holding L2, even if Camera Gyro in Vehicles is Off. Steer with the stick. Holster to recenter and resume gyro steering.",
         b"Gyro Space" => c"Choose the reference for aiming motion. Player Space follows your grip, World Space follows gravity, and Local Pad uses fixed controller axes.",
         b"Smoothing (ms)" => c"Filter camera movements over this time. Increase it for steadier aim or lower it for a faster response.",
         b"Stabilization (deg/s)" => c"Reduces the effect of very slow camera movement to steady fine aim.",

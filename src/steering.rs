@@ -6,7 +6,7 @@
 //! as the trigger edge rises from flat to upright.
 //! The configured touchpad gesture recenters the current controls.
 
-use std::sync::atomic::{AtomicU8, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, Ordering};
 use std::sync::{LazyLock, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -62,6 +62,7 @@ impl VehicleMode {
     }
 }
 
+static AIM_PRIORITY: AtomicBool = AtomicBool::new(false);
 static ACTIVE_MODE: AtomicU8 = AtomicU8::new(0);
 static RECENTER_GEN: AtomicU32 = AtomicU32::new(0);
 static SEAT: Mutex<SeatContext> = Mutex::new(SeatContext { mode: None, left: None });
@@ -132,25 +133,45 @@ impl SteeringPads {
     }
 }
 
+// Keep the seat and the physical stick intact while aiming. Invalidate the
+// last tilt before restoring control so a short aim cannot replay an old turn.
+pub(crate) fn set_aim_priority(active: bool) {
+    if aim_priority() != active {
+        if !active {
+            request_recenter();
+        }
+        AIM_PRIORITY.store(active, Ordering::Release);
+        tracing::info!(active, "GyroAim driver weapon priority");
+    }
+}
+
+pub(crate) fn aim_priority() -> bool {
+    AIM_PRIORITY.load(Ordering::Acquire)
+}
+
+fn live_mode() -> u8 {
+    if aim_priority() { 0 } else { ACTIVE_MODE.load(Ordering::Acquire) }
+}
+
 /// Whether the current seat requests gyro input, even if its sensor is missing.
 pub fn is_live() -> bool {
-    ACTIVE_MODE.load(Ordering::Acquire) != 0
+    live_mode() != 0
 }
 
 /// Only a fresh steering source can take ownership of camera gyro. Windows
 /// SDL pads publish camera motion but do not feed the Sony tilt reader.
 pub(crate) fn has_control_sample() -> bool {
-    VehicleMode::from_raw(ACTIVE_MODE.load(Ordering::Acquire))
+    VehicleMode::from_raw(live_mode())
         .is_some_and(|mode| latest(mode, |_| true))
 }
 
 pub fn is_active(mode: VehicleMode) -> bool {
-    ACTIVE_MODE.load(Ordering::Acquire) == mode as u8
+    live_mode() == mode as u8
 }
 
 #[cfg(all(not(pengvin), feature = "vise"))]
 pub(crate) fn active_mode() -> Option<VehicleMode> {
-    VehicleMode::from_raw(ACTIVE_MODE.load(Ordering::Acquire))
+    VehicleMode::from_raw(live_mode())
 }
 
 /// Refreshes driver-seat lifecycle for automatic recentering and aim suppression.
@@ -708,7 +729,7 @@ impl Tilt {
             let seat = SEAT.lock().unwrap_or_else(PoisonError::into_inner);
             (
                 seat.controls(now),
-                ACTIVE_MODE.load(Ordering::Acquire) != 0,
+                live_mode() != 0,
                 RECENTER_GEN.load(Ordering::Acquire),
             )
         };
@@ -1130,6 +1151,16 @@ mod tests {
         assert!(!has_control_sample());
         report(&mut tilt, now);
         assert!(has_control_sample());
+        set_aim_priority(true);
+        assert!(!is_live());
+        report(&mut tilt, now);
+        assert!(!has_control_sample());
+        set_aim_priority(false);
+        assert!(is_live());
+        assert!(!has_control_sample());
+        report(&mut tilt, now);
+        assert!(has_control_sample());
+        assert_eq!(current_value(), 0.0);
         forget(7098);
         assert!(!has_control_sample());
         update_vehicle(None, false, now);

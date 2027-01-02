@@ -524,6 +524,7 @@ pub struct Settings {
     pub activation: ActivationMode,
     pub space: GyroSpace,
     pub driving: DrivingMode,
+    pub driver_aim_priority: bool,
     pub auto_calibrate: bool,
     pub touch_gate: TouchGate,
     pub shoulder_clutch: bool,
@@ -1104,6 +1105,7 @@ impl Default for Settings {
             activation: ActivationMode::L2Hold,
             space: GyroSpace::Player,
             driving: DrivingMode::R3Toggle,
+            driver_aim_priority: false,
             auto_calibrate: true,
             touch_gate: TouchGate::Off,
             shoulder_clutch: false,
@@ -1201,6 +1203,7 @@ impl Settings {
         }
         keep_file_value!(
             enabled, gain_x, gain_y, sniper_gain_x, sniper_gain_y, smoothing_ms, tightening_dps,
+            driver_aim_priority,
             deadzone_dps, accel_max,
             accel_min_dps, accel_max_dps, activation, space, driving, auto_calibrate, touch_gate, shoulder_clutch,
             steering, steering_invert, steering_touch_gate, steering_profile,
@@ -1257,6 +1260,7 @@ impl Settings {
             ("accel", format!("{:?}", self.accel_max)),
             ("accel_min_dps", format!("{:?}", self.accel_min_dps)),
             ("accel_max_dps", format!("{:?}", self.accel_max_dps)),
+            ("driver_aim_priority", self.driver_aim_priority.to_string()),
             ("auto_calibrate", self.auto_calibrate.to_string()),
             ("touch_gate", self.touch_gate.as_str().into()),
             ("shoulder_clutch", self.shoulder_clutch.to_string()),
@@ -1353,6 +1357,7 @@ impl Settings {
         let driving = get("driving", "LARP_DS_GYRO_DRIVING")
             .map(|v| DrivingMode::parse(&v))
             .unwrap_or_default();
+        let driver_aim_priority = get_bool("driver_aim_priority", "LARP_DS_GYRO_DRIVER_AIM_PRIORITY", false);
         let auto_calibrate = get_bool("auto_calibrate", "LARP_DS_GYRO_AUTOCAL", true);
         let get_touch_gate = |key, env_key| get(key, env_key).map_or_else(TouchGate::default, |value| TouchGate::parse(&value));
         let touch_gate = get_touch_gate("touch_gate", "LARP_DS_GYRO_TOUCH");
@@ -1428,6 +1433,7 @@ impl Settings {
             activation,
             space,
             driving,
+            driver_aim_priority,
             auto_calibrate,
             touch_gate,
             shoulder_clutch,
@@ -1537,6 +1543,7 @@ mod host_config {
         pub accel: Option<ConfigId>,
         pub accel_min_dps: Option<ConfigId>,
         pub accel_max_dps: Option<ConfigId>,
+        pub driver_aim_priority: Option<ConfigId>,
         pub auto_calibrate: Option<ConfigId>,
         pub touch_gate: Option<ConfigId>,
         pub steering: Option<ConfigId>,
@@ -1704,6 +1711,9 @@ mod host_config {
     }
     unsafe extern "C" fn on_accel_max(_: usize, _: ConfigId, v: f64) {
         guard(|| mutate_and_persist(|s| s.accel_max_dps = (v as f32).clamp(0.0, 300.0)));
+    }
+    unsafe extern "C" fn on_driver_aim_priority(_: usize, _: ConfigId, v: bool) {
+        guard(|| mutate_and_persist(|s| s.driver_aim_priority = v));
     }
     unsafe extern "C" fn on_auto_calibrate(_: usize, _: ConfigId, v: bool) {
         guard(|| mutate_and_persist(|s| s.auto_calibrate = v));
@@ -1934,6 +1944,14 @@ mod host_config {
                 Some(on_accel_max),
                 0,
             ),
+            driver_aim_priority: cfg.register_bool(
+                "driver_aim_priority",
+                "Aim When Armed",
+                "While driving with a weapon drawn, use the gyro for aiming and the stick for steering.",
+                d.driver_aim_priority,
+                Some(on_driver_aim_priority),
+                0,
+            ),
             auto_calibrate: cfg.register_bool(
                 "auto_calibrate",
                 "Auto-Calibrate Rest Bias",
@@ -2059,6 +2077,7 @@ mod host_config {
             || ids.accel.is_some_and(|id| cfg.get_float(id) != f64::from(d.accel_max))
             || ids.accel_min_dps.is_some_and(|id| cfg.get_float(id) != f64::from(d.accel_min_dps))
             || ids.accel_max_dps.is_some_and(|id| cfg.get_float(id) != f64::from(d.accel_max_dps))
+            || ids.driver_aim_priority.is_some_and(|id| cfg.get_bool(id) != d.driver_aim_priority)
             || ids.auto_calibrate.is_some_and(|id| cfg.get_bool(id) != d.auto_calibrate)
             || ids.touch_gate.is_some_and(|id| cfg.get_choice(id) != d.touch_gate as u32)
     }
@@ -2121,6 +2140,9 @@ mod host_config {
         s.accel_max = f32_field(ids.accel, d.accel_max, 1.0, 4.0);
         s.accel_min_dps = f32_field(ids.accel_min_dps, d.accel_min_dps, 0.0, 100.0);
         s.accel_max_dps = f32_field(ids.accel_max_dps, d.accel_max_dps, 0.0, 300.0);
+        if let Some(id) = ids.driver_aim_priority {
+            s.driver_aim_priority = cfg.get_bool(id);
+        }
         if let Some(id) = ids.auto_calibrate {
             s.auto_calibrate = cfg.get_bool(id);
         }
@@ -2193,6 +2215,9 @@ mod host_config {
         if let Some(id) = ids.accel_max_dps {
             cfg.set_float(id, f64::from(s.accel_max_dps));
         }
+        if let Some(id) = ids.driver_aim_priority {
+            cfg.set_bool(id, s.driver_aim_priority);
+        }
         if let Some(id) = ids.auto_calibrate {
             cfg.set_bool(id, s.auto_calibrate);
         }
@@ -2248,6 +2273,7 @@ mod host_config {
             accel => (new.accel_max != old.accel_max, set_float, f64::from(new.accel_max)),
             accel_min_dps => (new.accel_min_dps != old.accel_min_dps, set_float, f64::from(new.accel_min_dps)),
             accel_max_dps => (new.accel_max_dps != old.accel_max_dps, set_float, f64::from(new.accel_max_dps)),
+            driver_aim_priority => (new.driver_aim_priority != old.driver_aim_priority, set_bool, new.driver_aim_priority),
             auto_calibrate => (new.auto_calibrate != old.auto_calibrate, set_bool, new.auto_calibrate),
             touch_gate => (new.touch_gate != old.touch_gate, set_choice, new.touch_gate as u32),
             steering => (new.steering != old.steering, set_bool, new.steering),

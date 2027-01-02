@@ -119,6 +119,7 @@ fn init(module_raw: usize) {
     let mut vicehook_registered = vise || register_vicehook(module_raw as HMODULE);
     let mut last_vicehook_try = std::time::Instant::now();
     let mut last_remap_check = std::time::Instant::now();
+    let mut driver_aim = game::DriverAim::default();
     let mut last_ctx: Option<(bool, bool, bool, bool, bool)> = None;
     let mut last_probe = std::time::Instant::now();
     let mut last_stats = std::time::Instant::now();
@@ -139,7 +140,7 @@ fn init(module_raw: usize) {
             game::configure_hud(radio, probe);
         }
         let cur = config::current();
-        let (driving, blocked) = game::refresh_context();
+        let (driving, blocked) = game::refresh_context(&mut driver_aim, cur.enabled && cur.driver_aim_priority);
         let (radio, wheel) = {
             let gc = gyro::game_ctx();
             (gc.radio, gc.wheel)
