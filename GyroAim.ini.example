@@ -94,6 +94,7 @@ steering_speed_softening = 0.0
 # With pause_while_touched, touch to pause and release in a neutral grip to recenter.
 steering_touch_gate = false
 # Choose double_tap (one finger), two_finger_tap (one tap) or off for each type.
+# Existing files without the key keep two_finger_tap for cars and planes.
 steering_recenter_gesture = double_tap
 # Automatic response for small vehicle gyro inputs in the VISE build.
 # Built-in measurements adjust gain and smoothing by model, axis and speed.

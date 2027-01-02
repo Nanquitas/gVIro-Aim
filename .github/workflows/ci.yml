@@ -27,7 +27,6 @@ jobs:
             GyroRemap.ini.example
             README.md
             VEHICLE_RESPONSE.md
-            screenshots/
             pengvin/README.md
             LICENSE
       - uses: actions/upload-artifact@v4
@@ -39,7 +38,6 @@ jobs:
             GyroRemap.ini.example
             README.md
             VEHICLE_RESPONSE.md
-            screenshots/
             pengvin/README.md
             LICENSE
 

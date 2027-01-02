@@ -1011,7 +1011,7 @@ fn default_steering_profile_and_tuning_can_override_saved_values() {
 fn vehicle_recenter_gestures_keep_separate_choices_when_saved() {
     let existing = "steering_touch_gate = pause_while_touched\n";
     let mut settings = Settings::parse_with_env(existing, |_| None);
-    assert_eq!(settings.steering_recenter_gesture, RecenterGesture::DoubleTap);
+    assert_eq!(settings.steering_recenter_gesture, RecenterGesture::TwoFingerTap);
     settings.motorcycle.recenter_gesture = RecenterGesture::Off;
     settings.boat.recenter_gesture = RecenterGesture::TwoFingerTap;
     settings.plane.recenter_gesture = RecenterGesture::TwoFingerTap;
@@ -1367,7 +1367,8 @@ impl Settings {
         });
         let steering_invert = get_bool("steering_invert", "LARP_DS_GYRO_STEERING_INVERT", false);
         let steering_touch_gate = get_touch_gate("steering_touch_gate", "LARP_DS_GYRO_STEERING_TOUCH");
-        let recenter_gesture = |key| map.get(key).map_or_else(RecenterGesture::default, |value| RecenterGesture::parse(value));
+        // Files from before these settings only supported a two-finger tap.
+        let recenter_gesture = |key, missing| map.get(key).map_or(missing, |value| RecenterGesture::parse(value));
         let plane = PlaneSettings {
             enabled: get_bool("plane", "LARP_DS_GYRO_PLANE", false),
             roll_sensitivity: get_f32("plane_roll_sensitivity", "LARP_DS_GYRO_PLANE_ROLL_SENS", 1.0, 0.2, 5.0),
@@ -1378,7 +1379,7 @@ impl Settings {
             invert_roll: get_bool("plane_invert_roll", "LARP_DS_GYRO_PLANE_INVERT_ROLL", false),
             invert_pitch: get_bool("plane_invert_pitch", "LARP_DS_GYRO_PLANE_INVERT_PITCH", false),
             touch_gate: get_touch_gate("plane_touch_gate", "LARP_DS_GYRO_PLANE_TOUCH"),
-            recenter_gesture: recenter_gesture("plane_recenter_gesture"),
+            recenter_gesture: recenter_gesture("plane_recenter_gesture", RecenterGesture::TwoFingerTap),
         }.with_valid_deadzone();
         let helicopter = PlaneSettings {
             enabled: get_bool("helicopter", "", false),
@@ -1390,7 +1391,7 @@ impl Settings {
             invert_roll: get_bool("helicopter_invert_roll", "", false),
             invert_pitch: get_bool("helicopter_invert_pitch", "", false),
             touch_gate: get_touch_gate("helicopter_touch_gate", ""),
-            recenter_gesture: recenter_gesture("helicopter_recenter_gesture"),
+            recenter_gesture: recenter_gesture("helicopter_recenter_gesture", RecenterGesture::default()),
         }.with_valid_deadzone();
         let menu_vk = get("menu_key", "LARP_DS_GYRO_MENU_KEY")
             .map(|v| parse_vk(&v))
@@ -1427,7 +1428,7 @@ impl Settings {
             steering_profiles,
             steering_invert,
             steering_touch_gate,
-            steering_recenter_gesture: recenter_gesture("steering_recenter_gesture"),
+            steering_recenter_gesture: recenter_gesture("steering_recenter_gesture", RecenterGesture::TwoFingerTap),
             adaptive_vehicle_response: get_bool("adaptive_vehicle_response", "",
                 get_bool("adaptive_car_response", "", true)),
             vehicle_response_strength: get_f32("vehicle_response_strength", "",
@@ -2817,6 +2818,48 @@ mod tests {
         // Changing the overridden setting itself in the menu does save it.
         live.smoothing_ms = 20.0;
         assert!(live.render_ini(ini, env).contains("smoothing_ms = 20.0\n"));
+    }
+
+    #[test]
+    fn old_ini_without_recenter_keys_keeps_two_finger_tap_for_cars_and_planes() {
+        let old = "adaptive_vehicle_response = true\nsteering_touch_gate = pause_while_touched\nplane = true\n";
+        let loaded = Settings::parse_with_env(old, |_| None);
+        assert_eq!(loaded.steering_recenter_gesture, RecenterGesture::TwoFingerTap);
+        assert_eq!(loaded.plane.recenter_gesture, RecenterGesture::TwoFingerTap);
+        assert_eq!(loaded.motorcycle.recenter_gesture, RecenterGesture::DoubleTap);
+        assert_eq!(loaded.boat.recenter_gesture, RecenterGesture::DoubleTap);
+        assert_eq!(loaded.helicopter.recenter_gesture, RecenterGesture::DoubleTap);
+
+        for (raw, expected) in [
+            ("off", RecenterGesture::Off),
+            ("double_tap", RecenterGesture::DoubleTap),
+            ("two_finger_tap", RecenterGesture::TwoFingerTap),
+            ("unknown_gesture", RecenterGesture::DoubleTap),
+        ] {
+            let explicit = format!("steering_recenter_gesture = {raw}\nplane_recenter_gesture = {raw}\n");
+            let s = Settings::parse_with_env(&explicit, |_| None);
+            assert_eq!(s.steering_recenter_gesture, expected, "steering {raw}");
+            assert_eq!(s.plane.recenter_gesture, expected, "plane {raw}");
+        }
+
+        let fresh = Settings::parse_with_env(DEFAULT_INI, |_| None);
+        assert_eq!(fresh.steering_recenter_gesture, RecenterGesture::DoubleTap);
+        assert_eq!(fresh.plane.recenter_gesture, RecenterGesture::DoubleTap);
+
+        let path = TempIni::new();
+        let mut file = IniFile::new(&path.0);
+        std::fs::write(&path.0, old).unwrap();
+        let before = Settings::parse_with_env(old, |_| None);
+        let after = Settings { adaptive_vehicle_response: false, ..before };
+        save_edit(&mut file, before, after);
+        let saved = std::fs::read_to_string(&path.0).unwrap();
+        assert_eq!(saved, old.replacen("adaptive_vehicle_response = true", "adaptive_vehicle_response = false", 1));
+        let reloaded = Settings::parse_with_env(&saved, |_| None);
+        assert_eq!(reloaded.steering_recenter_gesture, RecenterGesture::TwoFingerTap);
+        assert_eq!(reloaded.plane.recenter_gesture, RecenterGesture::TwoFingerTap);
+        assert_eq!(reloaded.motorcycle.recenter_gesture, RecenterGesture::DoubleTap);
+        assert_eq!(reloaded.boat.recenter_gesture, RecenterGesture::DoubleTap);
+        assert_eq!(reloaded.helicopter.recenter_gesture, RecenterGesture::DoubleTap);
     }
 
     #[test]

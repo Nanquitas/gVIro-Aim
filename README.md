@@ -186,7 +186,7 @@ The controller centers when you enter an aircraft, change vehicle type or leave 
 
 If several Sony controllers send motion data, steering follows one controller until it disconnects or stops sending fresh samples for 125 ms on land or water, or 250 ms in flight.
 
-In each vehicle tab, **Reset Center** defaults to **One-Finger Double Tap**. It accepts a capacitive touch, with no physical click. Choose **Two-Finger Tap** for the previous gesture or **Off** to disable manual touch gestures. The gesture works with any Touchpad Gate. The recenter on release in **Pause on Touch** also works when the gesture is off.
+In each vehicle tab, **Reset Center** defaults to **One-Finger Double Tap**; an existing file without the key keeps the two-finger tap for cars and planes. It accepts a capacitive touch, with no physical click. Choose **Two-Finger Tap** for the previous gesture or **Off** to disable manual touch gestures. The gesture works with any Touchpad Gate. The recenter on release in **Pause on Touch** also works when the gesture is off.
 
 The **Aiming** tab holds camera settings. Select **Remapping → Choose a Button or Combo** or **Other → Button Remapping** to open the picker over Pause. Use **Detect a two-button combo** or **Detect a single button**, or open **Browse buttons and combos** to choose manually. Pick when the binding applies. Use **Detect a keyboard key** and confirm the detected key to save, or open **Browse keyboard keys** to choose manually. **Unbound** removes the binding for the selected context directly. Press **Esc** or the controller's back button to go back. Use **Page Up / Page Down** to jump through the lists with a keyboard. Detection times out after ten seconds. Press **Esc** or click **Cancel capture** to stop it early.
 
@@ -248,7 +248,7 @@ Environment variables `LARP_DS_GYRO_*` override values from `GyroAim.ini` when s
 | `motorcycle` / `boat` | — | `false` | Enable the corresponding VISE steering controls. Use the same suffixes as `steering`, e.g. `boat_mode` and `motorcycle_profile`. |
 | `quad` / `bicycle` / `watercraft` | — | `false` | Enable gyro steering for quads, bicycles or jet skis. Each type has its own profile in a new INI. |
 | `helicopter` | — | `false` | Enable helicopter controls in VISE. Replace `plane_` with `helicopter_` for the axis settings and touchpad gate. |
-| `<type>_recenter_gesture` | — | `double_tap` | Choose `double_tap` (one finger), `two_finger_tap` (one tap) or `off` per vehicle type. |
+| `<type>_recenter_gesture` | — | `double_tap` | Choose `double_tap` (one finger), `two_finger_tap` (one tap) or `off` per vehicle type; an existing file without the key keeps `two_finger_tap` for cars and planes. |
 | `adaptive_vehicle_response` | — | `true` | Use built-in vehicle response curves in VISE. |
 | `vehicle_response_strength` | — | `0.50` | Scale automatic gain and smoothing from `0.0` to `1.0` (0–100% in the menu). Zero suspends adaptation. |
 | `response_toggle_key` | — | `none` | VISE keyboard toggle. Choose `Home`, `End`, `F1`–`F12` or `none`. |
