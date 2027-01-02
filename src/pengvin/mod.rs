@@ -94,7 +94,7 @@ fn register_actions(host: &Host, settings: &config::Settings) {
     } else {
         abi::PadChord::UNBOUND
     };
-    let mut ok = actions
+    let menu_registered = actions
         .register(&abi::ActionDesc {
             id: abi::Utf8::new("toggle_overlay"),
             label: abi::Utf8::new("Toggle GyroAim Menu"),
@@ -105,25 +105,23 @@ fn register_actions(host: &Host, settings: &config::Settings) {
             ..abi::ActionDesc::default()
         })
         .is_some();
-    ok &= actions
+    let _ = actions
         .register(&abi::ActionDesc {
             id: abi::Utf8::new("toggle_enabled"),
             label: abi::Utf8::new("Toggle GyroAim On/Off"),
             description: abi::Utf8::new("Quickly enable or disable gyro aiming."),
             callback: Some(on_toggle_enabled),
             ..abi::ActionDesc::default()
-        })
-        .is_some();
-    ok &= actions
+        });
+    let _ = actions
         .register(&abi::ActionDesc {
             id: abi::Utf8::new("recenter_steering"),
             label: abi::Utf8::new("Recenter Tilt Steering"),
             description: abi::Utf8::new("Set the current controller angle as straight ahead for tilt steering."),
             callback: Some(on_recenter_steering),
             ..abi::ActionDesc::default()
-        })
-        .is_some();
-    HOST_ACTIONS.store(ok, Ordering::Release);
+        });
+    HOST_ACTIONS.store(menu_registered, Ordering::Release);
 }
 
 fn handle_actions() {
@@ -139,9 +137,8 @@ fn handle_actions() {
             }
             Action::ToggleOverlay => menu::toggle(),
             Action::ToggleEnabled => {
-                let mut s = config::current();
-                s.enabled = !s.enabled;
-                config::update_and_save(s);
+                let before = config::current();
+                let s = config::update_and_save(before, config::Settings { enabled: !before.enabled, ..before });
                 let text = if s.enabled { "GyroAim: enabled" } else { "GyroAim: disabled" };
                 with_host(|h| h.toast.map(|toast| unsafe { toast(h.ctx, abi::Utf8::new(text), 1800) }));
             }
@@ -621,8 +618,7 @@ unsafe fn enter(raw: *const c_void, callbacks: *mut Callbacks) -> bool {
         return refuse(why);
     }
     let settings_ini = ini_path(&host, "GyroAim.ini");
-    let first_start = !settings_ini.exists();
-    let _ = config::Settings::load(&settings_ini);
+    let (_, first_start) = config::Settings::load_ini(&settings_ini);
     let settings = config::register_pengvin(&host, first_start);
     register_actions(&host, &settings);
     let remap_ini = ini_path(&host, "GyroRemap.ini");

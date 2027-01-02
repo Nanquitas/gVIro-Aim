@@ -58,7 +58,8 @@ accel = 1.0
 accel_min_dps = 5.0
 accel_max_dps = 75.0
 
-# Automatically learn tiny rest gyro bias while inactive (true / false)
+# Learn sensor drift while the controller is still and camera gyro is idle (true / false).
+# On DualSense and DualShock 4, this correction applies to aiming, steering and flight.
 auto_calibrate = true
 
 # Touchpad-touch gating / ratcheting for DualSense & DualShock 4 (true / false)
@@ -68,18 +69,21 @@ touch_gate = false
 shoulder_clutch = false
 
 # Gyro steering wheel with automatic compensation for grip pitch (true / false)
-# Tilting the controller left/right steers; auto-recenters on entering a vehicle
-# and on a quick two-finger tap on the touchpad. Suspends gyro aiming while driving.
+# The grip centers on a change of type or after at least 500 ms out of the seat.
+# On Windows, steering and flight need a supported Sony HID motion source.
+# Camera gyro pauses while fresh steering input is available.
 # GyroAim.dll uses XInput (Xbox, DS4Windows, or Steam Input).
 # GyroAim.asi uses VISE for steering in cars without an XInput controller.
 steering = false
 # wheel = rotate the face (A), side_tilt = lower one grip (B),
 # auto = B when flat or triggers-down, blending to A when upright.
 steering_mode = auto
-# The existing steering sliders belong to Custom. Choose responsive,
-# balanced, or comfort to use a separately stored tuning profile.
-steering_profile = custom
+# New files select Balanced for cars and trucks. The six tuning values
+# below belong to Custom. For Balanced, use steering_balanced_*.
+steering_profile = balanced
 steering_sensitivity = 1.0
+# Keep at least 5 degrees of travel between the deadzone and full input.
+# The same minimum applies to both roll and pitch in flight.
 steering_deadzone_deg = 1.5
 steering_lock_deg = 45.0
 steering_invert = false
@@ -87,8 +91,23 @@ steering_expo = 0.0
 steering_smoothing_ms = 20.0
 steering_speed_softening = 0.0
 # Touchpad gates accept false, true (enable on touch), or pause_while_touched.
-# Touch to let the stick take over, then release in your neutral grip to recenter.
+# With pause_while_touched, touch to pause and release in a neutral grip to recenter.
 steering_touch_gate = false
+# Choose double_tap (one finger), two_finger_tap (one tap) or off for each type.
+steering_recenter_gesture = double_tap
+# Automatic response for small vehicle gyro inputs in the VISE build.
+# Built-in measurements adjust gain and smoothing by model, axis and speed.
+# Cars can also use wheelbase and mass. Your profile remains active.
+# Strength ranges from 0.0 to 1.0. Zero disables the automatic adjustment.
+adaptive_vehicle_response = true
+vehicle_response_strength = 0.50
+# Choose Home, End, F1-F12 or none. An enabled menu key takes priority.
+# Either shortcut shows the new state on the right for 1.4 seconds.
+response_toggle_key = none
+# With Sony HID vehicle gyro active, choose r3_left, hold_touchpad_edge or none.
+# Hold R3 first. Left is reserved on that pad until Left is released.
+# For the touch option, hold the rightmost quarter for 350-1000 ms, then lift.
+response_toggle_pad = none
 
 # Airplane roll and pitch from the gyro, available through VISE on Windows.
 # The pilot-seat grip sets the neutral position. Throttle and rudder stay on their usual controls.
@@ -101,3 +120,29 @@ plane_pitch_lock_deg = 25.0
 plane_invert_roll = false
 plane_invert_pitch = false
 plane_touch_gate = false
+plane_recenter_gesture = double_tap
+
+# Independent motorcycle steering in the VISE build. Configure its profiles and
+# gesture under 2 Wheels → Motorcycles. Its settings use the motorcycle_* prefix.
+motorcycle = false
+motorcycle_profile = balanced
+motorcycle_recenter_gesture = double_tap
+
+# Independent boat steering in the VISE build. Its settings use the boat_* prefix.
+boat = false
+boat_profile = comfort
+boat_recenter_gesture = double_tap
+
+# New files give these types their own profiles. Existing files without
+# any keys for a type keep following motorcycle (quad, bicycle) or boat (watercraft).
+quad = false
+quad_profile = responsive
+bicycle = false
+bicycle_profile = responsive
+watercraft = false
+watercraft_profile = balanced
+
+# Independent roll and pitch controls in the VISE build. Its settings use
+# the helicopter_* prefix, with the same options as Aircraft → Planes.
+helicopter = false
+helicopter_recenter_gesture = double_tap

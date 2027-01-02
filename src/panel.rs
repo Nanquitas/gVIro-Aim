@@ -112,19 +112,23 @@ pub fn move_selection(delta: i32) {
 
 pub fn select(index: usize) {
     if with_pages(|p| p.select(index)).is_none() {
-        SELECTED.store(index.min(row_count(active_tab()) - 1), Ordering::Release);
+        let tab = active_tab();
+        let setting = settings_ui::tab_lines(tab).take(index).filter(|(_, _, entry)| entry.is_some()).count();
+        SELECTED.store(setting.min(row_count(tab) - 1), Ordering::Release);
     }
 }
 
 pub fn tab_count() -> usize { TABS.len() }
 
-pub fn tab_label(index: usize) -> &'static str { text(TABS[index].0) }
+pub fn tab_label(index: usize) -> &'static str {
+    text(TABS[index].0)
+}
 
 fn active_tab() -> usize { TAB.load(Ordering::Acquire) }
 
 fn is_remap_tab(tab: usize) -> bool { TABS[tab].0 == c"Remapping" }
 
-fn row_count(tab: usize) -> usize { TABS[tab].2.len() + usize::from(is_remap_tab(tab)) }
+fn row_count(tab: usize) -> usize { settings_ui::tab_rows(tab).count() + usize::from(is_remap_tab(tab)) }
 
 pub fn choose_tab(index: usize) {
     if index < tab_count() && !in_pages() {
@@ -147,7 +151,11 @@ fn text(value: &'static std::ffi::CStr) -> &'static str {
     value.to_str().expect("settings labels are UTF-8")
 }
 
-fn unavailable(tab: usize, label: &'static str, entry: Value) -> Option<&'static str> {
+fn unavailable(tab: usize, section: &std::ffi::CStr, label: &'static str, entry: Value) -> Option<&'static str> {
+    #[cfg(pengvin)]
+    if matches!(label, "Keyboard Menu Shortcut" | "Controller Menu Shortcut") && crate::pengvin::actions_registered() {
+        return Some("Via PengVIn Hotkeys");
+    }
     if matches!(entry, Value::OpenRemapping) && cfg!(pengvin) {
         return Some("Windows only");
     }
@@ -155,8 +163,8 @@ fn unavailable(tab: usize, label: &'static str, entry: Value) -> Option<&'static
         return Some("Via launcher");
     }
     if !cfg!(all(not(pengvin), feature = "vise"))
-        && (settings_ui::requires_vise(TABS[tab].0, label)
-            || matches!(entry, Value::RecordSteering | Value::SaveSteeringCapture))
+        && (settings_ui::requires_vise(TABS[tab].0, section, label)
+            || matches!(entry, Value::RecordInputs(_) | Value::SaveCapture(_)))
     {
         return Some("Requires VISE");
     }
@@ -170,35 +178,37 @@ pub fn act(act: Act) {
     }
     let tab = active_tab();
     let sel = SELECTED.load(Ordering::Acquire);
-    let Some(&(label, entry)) = TABS[tab].2.get(sel) else {
+    let Some((section, &(label, entry))) = settings_ui::tab_sections_rows(tab).nth(sel) else {
         if is_remap_tab(tab) && act == Act::Go { open_remap(); }
         return;
     };
-    if unavailable(tab, text(label), entry).is_some() { return; }
+    if unavailable(tab, section, text(label), entry).is_some() { return; }
     let before = config::current();
     let mut next = before;
     let direction = if act == Act::Left { -1 } else { 1 };
     match entry {
         Value::Bool(get, set) => set(&mut next, !get(before)),
-        Value::Float(get, set, min, max, step) => set(&mut next, (get(before) + direction as f32 * step).clamp(min, max)),
+        Value::Float(get, _, _, _, step) => {
+            let _ = entry.edit_float(&mut next, get(before) + direction as f32 * step);
+        }
         Value::List(get, set, options) => set(&mut next, (get(before) + direction).rem_euclid(options.len() as i32)),
-        Value::RestoreSteeringProfile if act == Act::Go => next.reset_steering_profile(),
+        Value::RestoreSteeringProfile(restore) if act == Act::Go => restore(&mut next),
         #[cfg(not(pengvin))]
         Value::OpenRemapping if act == Act::Go => { crate::menu::open_binding_picker(); }
         #[cfg(all(not(pengvin), feature = "vise"))]
-        Value::RecordSteering => {
-            let enabled = crate::steering_capture::recording();
-            if !crate::steering_capture::set_recording(!enabled) {
+        Value::RecordInputs(mode) => {
+            let enabled = crate::steering_capture::recording(mode);
+            if !crate::steering_capture::set_recording(mode, !enabled) {
                 crate::menu::hint("Wait for the current capture to finish saving");
             }
         }
         #[cfg(all(not(pengvin), feature = "vise"))]
-        Value::SaveSteeringCapture if act == Act::Go => {
-            if let Err(message) = crate::steering_capture::save() { crate::menu::hint(message); }
+        Value::SaveCapture(mode) if act == Act::Go => {
+            if let Err(message) = crate::steering_capture::save(mode) { crate::menu::hint(message); }
         }
         _ => {}
     }
-    if next != before { config::update_and_save(next); }
+    if next != before { config::update_and_save(before, next); }
 }
 
 /// Goes back one page. `false` when the overlay should close.
@@ -249,11 +259,21 @@ pub fn view(status: impl FnOnce() -> String) -> View {
     let tab = active_tab();
     let settings = config::current();
     let sel = SELECTED.load(Ordering::Acquire).min(row_count(tab) - 1);
-    let mut rows: Vec<_> = TABS[tab].2.iter().map(|&(label, entry)| setting_row(tab, label, entry, settings)).collect();
+    let mut rows: Vec<_> = settings_ui::tab_lines(tab).map(|(section, label, entry)| {
+        match entry {
+            Some(entry) => setting_row(tab, section, label, entry, settings),
+            None => Row { label: text(label).into(), value: String::new(), kind: Kind::Heading },
+        }
+    }).collect();
     if is_remap_tab(tab) {
         rows.push(Row { label: "Legacy Remapping Rules".into(), value: format!("{} rules", remap::rule_count()), kind: Kind::Link });
     }
-    let help = TABS[tab].2.get(sel).map_or("Edit controller, mouse and trackpad rules.", |&(label, _)| text(settings_ui::row_help(label)));
+    let help = settings_ui::tab_sections_rows(tab).nth(sel).map_or(
+        "Edit controller, mouse and trackpad rules.", |(section, &(label, _))| text(settings_ui::row_help(section, label)),
+    );
+    let display_sel = rows.iter().enumerate().filter(|(_, row)| row.kind != Kind::Heading)
+        .nth(sel).map_or(0, |(index, _)| index);
+    let top = scroll(0, display_sel, rows.len());
     View {
         remap: false,
         tab: Some(tab),
@@ -262,15 +282,15 @@ pub fn view(status: impl FnOnce() -> String) -> View {
         status: status(),
         warn: false,
         rows,
-        sel,
-        top: scroll(0, sel, row_count(tab)),
+        sel: display_sel,
+        top,
     }
 }
 
-fn setting_row(tab: usize, label: &'static std::ffi::CStr, entry: Value, settings: Settings) -> Row {
+fn setting_row(tab: usize, section: &std::ffi::CStr, label: &'static std::ffi::CStr, entry: Value, settings: Settings) -> Row {
     let label = text(label);
-    let on_off = |enabled| if enabled { "On" } else { "Off" }.to_owned();
-    let (value, kind) = if let Some(reason) = unavailable(tab, label, entry) {
+    let on_off = |enabled: bool| text(settings_ui::OFF_ON[usize::from(enabled)]).to_owned();
+    let (value, kind) = if let Some(reason) = unavailable(tab, section, label, entry) {
         (reason.into(), Kind::Disabled)
     } else {
         match entry {
@@ -281,7 +301,7 @@ fn setting_row(tab: usize, label: &'static std::ffi::CStr, entry: Value, setting
             }
             Value::List(get, _, choices) => (choices.get(get(settings) as usize).map_or("", |value| text(value)).into(), Kind::Value),
             #[cfg(all(not(pengvin), feature = "vise"))]
-            Value::RecordSteering => (on_off(crate::steering_capture::recording()), Kind::Value),
+            Value::RecordInputs(mode) => (on_off(crate::steering_capture::recording(mode)), Kind::Value),
             _ => (String::new(), Kind::Link),
         }
     };
@@ -294,18 +314,123 @@ mod tests {
 
     #[test]
     fn both_overlays_can_expose_steering_mode_and_touch_gate() {
-        let (_, _, steering) = TABS.iter().find(|&&(tab, _, _)| tab == c"Steering").unwrap();
+        let expected = [c"Aiming", c"4 Wheels", c"2 Wheels", c"Marine", c"Aircraft", c"Other", c"Remapping"];
+        assert!(TABS.iter().map(|(tab, _)| *tab).eq(expected));
         for label in [c"Steering Mode", c"Steering Touchpad Gate"] {
-            let &(_, entry) = steering.iter().find(|&&(name, _)| name == label).unwrap();
+            let &(_, entry) = settings_ui::tab_rows(1).find(|&&(name, _)| name == label).unwrap();
             let Value::List(get, set, options) = entry else { panic!("expected a list"); };
             let mut s = Settings::default();
             for index in 0..options.len() as i32 {
                 set(&mut s, index);
                 assert_eq!(get(s), index);
-                assert_eq!(setting_row(0, label, entry, s).value, text(options[index as usize]));
+                assert_eq!(setting_row(1, c"Cars & Trucks", label, entry, s).value, text(options[index as usize]));
             }
         }
-        assert!(TABS.iter().all(|(_, _, rows)| !rows.is_empty()));
+        assert!(TABS.iter().all(|(_, sections)| !sections.is_empty() && sections.iter().all(|(_, rows)| !rows.is_empty())));
+    }
+
+    #[test]
+    fn calibration_is_grouped_with_the_shared_gyro_pause() {
+        let aiming = TABS.iter().position(|(tab, _)| *tab == c"Aiming").unwrap();
+        let other = TABS.iter().position(|(tab, _)| *tab == c"Other").unwrap();
+        assert!(!settings_ui::tab_rows(aiming).any(|(label, _)| *label == c"Auto Calibrate"));
+        let (heading, calibration) = TABS[other].1[0];
+        assert_eq!(heading, c"Calibration");
+        assert!(calibration.iter().map(|(label, _)| *label).eq([
+            c"Auto Calibrate",
+            c"Hold L1 + R1 / LB + RB to Pause Gyro",
+        ]));
+        let (_, Value::Bool(get, set)) = *settings_ui::tab_rows(other).next().unwrap() else {
+            panic!("expected an Auto Calibrate switch");
+        };
+        let mut settings = Settings::default();
+        set(&mut settings, false);
+        assert!(!settings.auto_calibrate);
+        assert!(!get(settings));
+    }
+
+    #[test]
+    fn vehicle_diagnostics_follow_the_settings_sections_in_the_same_order() {
+        use crate::steering::VehicleMode;
+        for (tab, vehicles) in [
+            (c"4 Wheels", [
+                (c"Cars & Trucks", c"Car & Truck Diagnostics", VehicleMode::Car),
+                (c"Quads", c"Quad Diagnostics", VehicleMode::Quad),
+            ]),
+            (c"2 Wheels", [
+                (c"Motorcycles", c"Motorcycle Diagnostics", VehicleMode::Motorcycle),
+                (c"Bicycles", c"Bicycle Diagnostics", VehicleMode::Bicycle),
+            ]),
+            (c"Marine", [
+                (c"Boats", c"Boat Diagnostics", VehicleMode::Boat),
+                (c"Jet Skis", c"Jet Ski Diagnostics", VehicleMode::Watercraft),
+            ]),
+            (c"Aircraft", [
+                (c"Planes", c"Plane Diagnostics", VehicleMode::Plane),
+                (c"Helicopters", c"Helicopter Diagnostics", VehicleMode::Helicopter),
+            ]),
+        ] {
+            let index = TABS.iter().position(|(name, _)| *name == tab).unwrap();
+            let (_, sections) = TABS[index];
+            let [(first, first_diagnostics, _), (second, second_diagnostics, _)] = vehicles;
+            let expected = [first, second, first_diagnostics, second_diagnostics];
+            assert!(sections.iter().map(|(heading, _)| *heading).eq(expected));
+            let overlay_headings = settings_ui::tab_lines(index)
+                .filter_map(|(heading, _, row)| row.is_none().then_some(heading));
+            assert!(overlay_headings.eq(expected));
+            for ((_, rows), (_, _, mode)) in sections[2..].iter().zip(vehicles) {
+                assert!(matches!(rows, [(_, Value::RecordInputs(start)), (_, Value::SaveCapture(save))]
+                    if *start == mode && *save == mode));
+            }
+        }
+    }
+
+    #[test]
+    fn help_fits_the_native_text_limit() {
+        for (_, sections) in TABS {
+            for (section, rows) in *sections {
+                for (label, _) in *rows {
+                    assert!(settings_ui::row_help(section, label).to_bytes().len() <= 255, "{label:?}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn shared_vehicle_rows_enforce_the_angle_gap_in_both_edit_directions() {
+        let find = |rows: &[settings_ui::Row], target| {
+            let (_, Value::Float(get, set, _, _, _)) = *rows.iter().find(|(label, _)| *label == target).unwrap()
+                else { panic!("expected an angle row") };
+            (get, set)
+        };
+        for (_, sections) in &TABS[1..5] {
+            for (_, rows) in sections.iter().take(2) {
+                let mut settings = Settings::default();
+                if rows.iter().any(|(label, _)| *label == c"Steering Deadzone (degrees)") {
+                    let (deadzone, set_deadzone) = find(rows, c"Steering Deadzone (degrees)");
+                    let (lock, set_lock) = find(rows, c"Steering Lock (degrees)");
+                    set_deadzone(&mut settings, 15.0);
+                    set_lock(&mut settings, 10.0);
+                    assert_eq!((deadzone(settings), lock(settings)), (15.0, 20.0));
+                    set_deadzone(&mut settings, 0.0);
+                    set_lock(&mut settings, 10.0);
+                    set_deadzone(&mut settings, 15.0);
+                    assert_eq!((deadzone(settings), lock(settings)), (5.0, 10.0));
+                } else {
+                    let (deadzone, set_deadzone) = find(rows, c"Flight Deadzone (degrees)");
+                    let (roll, set_roll) = find(rows, c"Full Roll Input (degrees)");
+                    let (pitch, set_pitch) = find(rows, c"Full Pitch Input (degrees)");
+                    set_deadzone(&mut settings, 15.0);
+                    set_roll(&mut settings, 10.0);
+                    set_pitch(&mut settings, 10.0);
+                    assert_eq!((deadzone(settings), roll(settings), pitch(settings)), (15.0, 20.0, 20.0));
+                    set_deadzone(&mut settings, 0.0);
+                    set_pitch(&mut settings, 10.0);
+                    set_deadzone(&mut settings, 15.0);
+                    assert_eq!((deadzone(settings), roll(settings), pitch(settings)), (5.0, 20.0, 10.0));
+                }
+            }
+        }
     }
 
     #[test]

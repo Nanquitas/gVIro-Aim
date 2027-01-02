@@ -27,6 +27,12 @@ pub const LB: u32 = 1 << 10;
 /// Shortcut that toggles the menu from a controller (RB + D-pad down).
 pub const MENU_COMBO: u32 = RB | DOWN;
 
+/// HID-only state for the response shortcut. Never part of overlay navigation.
+#[cfg(all(not(pengvin), feature = "vise"))]
+const RESPONSE_LEFT_RESERVED: u32 = 1 << 11;
+#[cfg(all(not(pengvin), feature = "vise"))]
+const RESPONSE_LEFT_CONSUMED: u32 = 1 << 12;
+
 const STALE: Duration = Duration::from_millis(250);
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -86,7 +92,13 @@ pub(crate) fn with_remap_buttons<T>(f: impl FnOnce(&mut dyn Iterator<Item = u32>
     let pads = PADS.lock().unwrap_or_else(PoisonError::into_inner);
     f(&mut pads.iter()
         .filter(|pad| now.saturating_duration_since(pad.report) < STALE)
-        .map(|pad| pad.remap))
+        .map(|pad| {
+            #[cfg(feature = "vise")]
+            if pad.menu & RESPONSE_LEFT_CONSUMED != 0 {
+                return pad.remap & !crate::remap::bindings::LEFT_BUTTON;
+            }
+            pad.remap
+        }))
 }
 
 #[cfg(not(pengvin))]
@@ -125,13 +137,52 @@ pub fn forget(source: Source, id: u64) {
 /// Buttons currently held on any connected controller.
 pub fn poll() -> u32 {
     let now = Instant::now();
-    let reported = PADS
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .iter()
-        .filter(|p| now.saturating_duration_since(p.report) < STALE)
-        .fold(0, |acc, p| acc | p.menu);
-    reported | xinput_buttons()
+    let pads = PADS.lock().unwrap_or_else(PoisonError::into_inner);
+    let buttons = pads.iter().filter(|p| now.saturating_duration_since(p.report) < STALE)
+        .fold(0, |held, pad| held | pad.menu);
+    drop(pads);
+    #[cfg(not(pengvin))]
+    let buttons = (0..4).filter_map(crate::xinput::xinput_raw_buttons)
+        .fold(buttons, |held, raw| held | from_xinput(raw));
+    #[cfg(all(not(pengvin), feature = "vise"))]
+    let buttons = buttons & !(RESPONSE_LEFT_RESERVED | RESPONSE_LEFT_CONSUMED);
+    buttons
+}
+
+#[cfg(all(not(pengvin), feature = "vise"))]
+pub(crate) fn response_left_reserved() -> bool {
+    let now = Instant::now();
+    PADS.lock().unwrap_or_else(PoisonError::into_inner).iter().any(|pad| {
+        pad.menu & RESPONSE_LEFT_RESERVED != 0 && now.saturating_duration_since(pad.report) < STALE
+    })
+}
+
+#[cfg(all(not(pengvin), feature = "vise"))]
+#[derive(Default)]
+pub(crate) struct ResponseChord {
+    modifier: bool,
+    left: bool,
+    consumed_left: bool,
+}
+
+#[cfg(all(not(pengvin), feature = "vise"))]
+impl ResponseChord {
+    /// Returns a toggle on a new Left press with R3 already held, plus the
+    /// reservation and consumption flags associated with this pad only.
+    pub(crate) fn update(&mut self, active: bool, r3: bool, left: bool) -> (bool, u32) {
+        let toggled = active && self.modifier && r3 && left && !self.left;
+        self.modifier = active && r3;
+        self.left = left;
+        self.consumed_left = left && (toggled || self.consumed_left);
+        let flags = if self.consumed_left {
+            RESPONSE_LEFT_RESERVED | RESPONSE_LEFT_CONSUMED
+        } else if self.modifier {
+            RESPONSE_LEFT_RESERVED
+        } else {
+            0
+        };
+        (toggled, flags)
+    }
 }
 
 pub fn shoulder_clutch_held() -> bool {
@@ -139,19 +190,6 @@ pub fn shoulder_clutch_held() -> bool {
     PADS.lock().unwrap_or_else(PoisonError::into_inner).iter().any(|pad| {
         now.saturating_duration_since(pad.report) < STALE && pad.menu & (LB | RB) == LB | RB
     })
-}
-
-#[cfg(not(pengvin))]
-fn xinput_buttons() -> u32 {
-    (0..4)
-        .filter_map(crate::xinput::xinput_raw_buttons)
-        .fold(0, |acc, b| acc | from_xinput(b))
-}
-
-/// PengVIn hands the pad to `pengvin::pad`, which publishes it like any other source.
-#[cfg(pengvin)]
-fn xinput_buttons() -> u32 {
-    0
 }
 
 /// Maps `XINPUT_GAMEPAD` button bits.
@@ -269,6 +307,23 @@ mod tests {
         assert_eq!(from_sony(0x25, 0x00), A | DOWN | LEFT);
         // RB + D-pad down on an Xbox pad.
         assert_eq!(from_xinput(0x0200 | 0x0002), MENU_COMBO);
+    }
+
+    #[cfg(all(not(pengvin), feature = "vise"))]
+    #[test]
+    fn response_chord_requires_r3_first_on_the_same_pad() {
+        let mut pad = ResponseChord::default();
+        let mut other_pad = ResponseChord::default();
+        let consumed = RESPONSE_LEFT_RESERVED | RESPONSE_LEFT_CONSUMED;
+        assert_eq!(pad.update(true, false, true), (false, 0));
+        assert_eq!(pad.update(true, true, true), (false, RESPONSE_LEFT_RESERVED)); // Left was already down.
+        assert_eq!(pad.update(true, true, false), (false, RESPONSE_LEFT_RESERVED));
+        assert_eq!(other_pad.update(true, false, true), (false, 0));
+        assert_eq!(pad.update(true, true, true), (true, consumed));
+        assert_eq!(pad.update(true, true, true), (false, consumed));
+        assert_eq!(pad.update(false, false, true), (false, consumed)); // Release R3 first and leave the seat.
+        assert_eq!(pad.update(true, false, false), (false, 0));
+        assert_eq!(pad.update(false, true, true), (false, 0));
     }
 
     #[test]

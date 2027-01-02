@@ -161,7 +161,7 @@ impl SampleContext {
             weapon_detection_ready: WEAPON_DETECTION_READY.load(Ordering::Acquire),
             paused: WORLD_PAUSED.load(Ordering::Acquire),
             touched,
-            steering_live: crate::steering::is_live(),
+            steering_live: crate::steering::has_control_sample(),
             vehicle_aim: VEHICLE_AIM.load(Ordering::Acquire),
         }
     }

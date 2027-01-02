@@ -11,7 +11,7 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering::SeqCst};
 use std::time::{Duration, Instant};
 
-use GyroAim::config::{self, ActivationMode, Settings};
+use GyroAim::config::{self, ActivationMode, Settings, SteeringProfile, TouchGate};
 use GyroAim::gyro::{self, ImuCalibration, SampleContext, Tracker};
 use GyroAim::pengvin::abi::{self, Callbacks, HookFn, Pad, Surface, Utf8, at};
 #[cfg(feature = "pengvin-update-check")]
@@ -189,6 +189,7 @@ enum ConfigVal {
     Int(i64),
     Float(f64),
     Choice(u32),
+    Button,
 }
 
 struct ConfigEntry {
@@ -214,7 +215,7 @@ fn set_user_config(key: &str, val: ConfigVal) {
         list[i].val = val;
         (id, list[i].cb, old)
     };
-    if old == val {
+    if old == val && val != ConfigVal::Button {
         return;
     }
     unsafe {
@@ -234,6 +235,10 @@ fn set_user_config(key: &str, val: ConfigVal) {
             ConfigVal::Choice(v) => {
                 let f: unsafe extern "C" fn(usize, abi::ConfigId, u32) = std::mem::transmute(cb);
                 f(0, id, v);
+            }
+            ConfigVal::Button => {
+                let f: abi::ConfigButtonFn = std::mem::transmute(cb);
+                f(0, id);
             }
         }
     }
@@ -304,13 +309,13 @@ unsafe extern "C" fn register_choice(
 }
 unsafe extern "C" fn register_button(
     _: usize,
+    key: Utf8,
     _: Utf8,
     _: Utf8,
-    _: Utf8,
-    _: Option<abi::ConfigButtonFn>,
+    cb: Option<abi::ConfigButtonFn>,
     _: usize,
 ) -> abi::ConfigId {
-    1
+    register_config(key, ConfigVal::Button, cb.map_or(0, |f| f as usize))
 }
 unsafe extern "C" fn get_bool(_: usize, id: abi::ConfigId) -> bool {
     match CONFIG.lock().unwrap()[(id - 1) as usize].val {
@@ -608,6 +613,15 @@ fn the_mod_works_from_loading_to_shutdown() {
     assert_eq!(config_val("sensitivity_x"), Some(ConfigVal::Int(100)));
     assert_eq!(config_val("sniper_sensitivity_x"), Some(ConfigVal::Int(100)));
     assert_eq!(config_val("invert_x"), Some(ConfigVal::Bool(false)));
+    assert_eq!(config_val("touch_gate_mode"), Some(ConfigVal::Choice(0)));
+    set_user_config("touch_gate_mode", ConfigVal::Choice(2));
+    assert_eq!(config::current().touch_gate, TouchGate::PauseWhileTouched);
+    assert!(std::fs::read_to_string(dir.join("GyroAim.ini")).unwrap().contains("touch_gate = pause_while_touched"));
+    let before = config::current();
+    config::update_and_save(before, Settings { touch_gate: TouchGate::WhileTouched, ..before });
+    assert_eq!(config_val("touch_gate_mode"), Some(ConfigVal::Choice(1)));
+    set_user_config("touch_gate_mode", ConfigVal::Choice(0));
+    assert_eq!(config::current().touch_gate, TouchGate::Off);
     let actions = ACTIONS.lock().unwrap();
     assert_eq!(
         actions[actions.len() - 3..].iter().map(|(id, key, pad, _)| (id.clone(), *key, *pad)).collect::<Vec<_>>(),
@@ -642,7 +656,15 @@ fn the_mod_works_from_loading_to_shutdown() {
     assert!(config::current().enabled);
     fire_action("recenter_steering");
     step();
-    config::update_and_save(config::Settings::default());
+    let path = dir.join("GyroAim.ini");
+    let text = std::fs::read_to_string(&path).unwrap();
+    std::fs::write(&path, format!("{text}\nquad = true\nunknown_key = 42\n")).unwrap();
+    set_user_config("reset_defaults", ConfigVal::Button);
+    assert_eq!(config::current(), Settings::default());
+    assert_eq!(config_val("sensitivity_x"), Some(ConfigVal::Int(100)));
+    let text = std::fs::read_to_string(&path).unwrap();
+    assert!(text.contains("unknown_key = 42\n"));
+    assert_eq!(Settings::parse_with_env(&text, |_| None), Settings::default());
     SCRIPT_THREAD.with(|s| s.set(true));
     let tick = |ready: bool| unsafe { callbacks.tick.unwrap()(0, 1, 0.016, ready) };
 
@@ -751,9 +773,23 @@ fn the_mod_works_from_loading_to_shutdown() {
         });
     };
     let hold = |buttons: u32| *PAD.lock().unwrap() = Pad { buttons, ..Pad::default() };
-    for _tab in ["Steering", "Plane", "Other", "Remapping"] {
+    for (tab, first_type, second_type, diagnostics) in [
+        ("4 Wheels", "Cars & Trucks", "Quads", "Quad Diagnostics"),
+        ("2 Wheels", "Motorcycles", "Bicycles", "Bicycle Diagnostics"),
+        ("Marine", "Boats", "Jet Skis", "Jet Ski Diagnostics"),
+        ("Aircraft", "Planes", "Helicopters", "Helicopter Diagnostics"),
+    ] {
         assert!(press(&callbacks, 0x09));
+        shows(tab);
+        shows(first_type);
+        assert!(press(&callbacks, 0x26)); // Wrap to the final diagnostic row.
+        shows(second_type);
+        shows(diagnostics);
     }
+    assert!(press(&callbacks, 0x09));
+    shows("Calibration");
+    shows("Via PengVIn Hotkeys");
+    assert!(press(&callbacks, 0x09));
     shows("Legacy Remapping Rules");
     assert!(press(&callbacks, 0x28));
     assert!(press(&callbacks, 0x0D));
@@ -873,7 +909,9 @@ fn migrates_saved_pengvin_settings_into_gyroaim_ini() {
         ConfigEntry { key: "invert_x".into(), val: ConfigVal::Bool(true), cb: 0 },
         ConfigEntry { key: "sniper_sensitivity_x".into(), val: ConfigVal::Int(45), cb: 0 },
         ConfigEntry { key: "activation".into(), val: ConfigVal::Choice(2), cb: 0 },
+        ConfigEntry { key: "touch_gate".into(), val: ConfigVal::Bool(true), cb: 0 },
         ConfigEntry { key: "steering".into(), val: ConfigVal::Bool(true), cb: 0 },
+        ConfigEntry { key: "steering_sensitivity".into(), val: ConfigVal::Float(1.75), cb: 0 },
     ]);
     let mut callbacks = no_callbacks();
     let table = Table::new(&dir_text);
@@ -891,10 +929,19 @@ fn migrates_saved_pengvin_settings_into_gyroaim_ini() {
     assert!((migrated.sniper_gain_x - 0.45).abs() < 1e-5);
     assert_eq!(migrated.activation, ActivationMode::L2OrWeapon);
     assert!(migrated.steering);
+    assert_eq!(migrated.steering_profile, SteeringProfile::Custom);
+    assert_eq!(migrated.steering_tuning().sensitivity, 1.75);
+    assert_eq!(migrated.steering_tuning().expo, 0.0);
+    assert_eq!(s.steering_tuning(), migrated.steering_tuning());
+    assert_eq!(s.touch_gate, TouchGate::WhileTouched);
+    assert_eq!(migrated.touch_gate, TouchGate::WhileTouched);
+    assert_eq!(config_val("touch_gate_mode"), Some(ConfigVal::Choice(1)));
+    assert_eq!(CONFIG.lock().unwrap().iter().find(|entry| entry.key == "touch_gate").unwrap().cb, 0);
     unsafe { callbacks.shutdown.unwrap()(0) };
 
     // Edits made to GyroAim.ini between two starts win over what PengVIn saved.
-    let edited = ini.replace("sensitivity_x = 175", "sensitivity_x = 210").replace("menu_key = F4", "menu_key = none");
+    let edited = ini.replace("sensitivity_x = 175", "sensitivity_x = 210")
+        .replace("menu_key = F4", "menu_key = none").replace("touch_gate = true", "touch_gate = pause_while_touched");
     assert!(edited.contains("\nsensitivity_x = 210") && edited.contains("menu_key = none"), "{edited}");
     std::fs::write(dir.join("GyroAim.ini"), &edited).unwrap();
     assert!(table.load(&mut callbacks));
@@ -902,11 +949,29 @@ fn migrates_saved_pengvin_settings_into_gyroaim_ini() {
     assert!((s.gain_x + 2.1).abs() < 1e-5, "{}", s.gain_x);
     assert!((s.sniper_gain_x - 0.45).abs() < 1e-5);
     assert_eq!(config_val("sensitivity_x"), Some(ConfigVal::Int(210)));
+    assert_eq!(s.touch_gate, TouchGate::PauseWhileTouched);
+    assert_eq!(config_val("touch_gate_mode"), Some(ConfigVal::Choice(2)));
     assert_eq!(std::fs::read_to_string(dir.join("GyroAim.ini")).unwrap(), edited, "the file is left as it was");
 
     // `menu_key = none` registers the menu action without a key.
     let key = ACTIONS.lock().unwrap().iter().rev().find(|(id, ..)| id == "toggle_overlay").unwrap().1;
     assert_eq!(key, abi::KeyChord::UNBOUND);
     unsafe { callbacks.shutdown.unwrap()(0) };
+
+    // An explicit choice wins on first start too, including a saved Off.
+    for (choice, expected) in [(0, TouchGate::Off), (2, TouchGate::PauseWhileTouched)] {
+        std::fs::remove_file(dir.join("GyroAim.ini")).unwrap();
+        CONFIG.lock().unwrap().clear();
+        CONFIG.lock().unwrap().extend([
+            ConfigEntry { key: "touch_gate".into(), val: ConfigVal::Bool(true), cb: 0 },
+            ConfigEntry { key: "touch_gate_mode".into(), val: ConfigVal::Choice(choice), cb: 0 },
+        ]);
+        assert!(table.load(&mut callbacks));
+        assert_eq!(config::current().touch_gate, expected);
+        assert_eq!(config::current().steering_profile, SteeringProfile::Balanced);
+        let text = std::fs::read_to_string(dir.join("GyroAim.ini")).unwrap();
+        assert_eq!(Settings::parse_with_env(&text, |_| None).touch_gate, expected);
+        unsafe { callbacks.shutdown.unwrap()(0) };
+    }
     std::fs::remove_dir_all(&dir).unwrap();
 }

@@ -95,8 +95,9 @@ pub fn toggle() {
 
 /// Reloads `GyroAim.ini`, preserving any active `LARP_DS_GYRO_*` overrides.
 pub fn reload() {
-    let s = config::reload_from_disk();
-    tracing::info!(enabled = s.enabled, activation = ?s.activation, driving = ?s.driving, space = ?s.space, "GyroAim reloaded settings from GyroAim.ini");
+    if let Some(s) = config::reload_from_disk() {
+        tracing::info!(enabled = s.enabled, activation = ?s.activation, driving = ?s.driving, space = ?s.space, "GyroAim reloaded settings from GyroAim.ini");
+    }
 }
 
 /// A key press. `true` keeps it from the game.
@@ -391,6 +392,11 @@ fn draw_menu(p: &Painter, view: &View, width: f32, total: f32) {
     let value_w = if view.remap { REMAP_VALUE_W } else { VALUE_W };
     for (line, (i, item)) in view.rows.iter().enumerate().skip(view.top).take(ITEM_COUNT).enumerate() {
         let row = (list_top + line as f32 * ROW_H, ROW_H);
+        if item.kind == Kind::Heading {
+            p.fill(0.0, row.0, width, ROW_H, HEADER);
+            p.text(&item.label, PAD_X, row, small, inner, ACCENT, LEFT);
+            continue;
+        }
         let selected = i == view.sel;
         if selected {
             p.fill(0.0, row.0, width, ROW_H, SELECTION);
@@ -435,19 +441,18 @@ fn draw_menu(p: &Painter, view: &View, width: f32, total: f32) {
         }
     }
     p.fill(0.0, footer, width, FOOTER_H, HEADER);
-    let key = config::format_vk(config::current().menu_hotkey());
     let (keys, pad) = if view.remap {
         (
-            format!("Keys   Up/Down select   Left/Right change / clear   Enter open   Esc back   {key} close"),
-            "Pad    D-pad select / change   A open / change   B back   RB + Down close",
+            "Keys   Up/Down select   Left/Right change / clear   Enter open   Esc back",
+            "Pad    D-pad select / change   A open / change   B back",
         )
     } else {
         (
-            format!("Tab / Shift+Tab tabs   Up/Down select   Left/Right change   Esc / {key} close"),
-            "LB / RB tabs   D-pad select / change   A open   B close   RB + Down toggle",
+            "Tab / Shift+Tab tabs   Up/Down select   Left/Right change   Esc close",
+            "LB / RB tabs   D-pad select / change   A open   B close",
         )
     };
-    p.text(&keys, PAD_X, (footer, FOOTER_H / 2.0), small, inner, DIM, LEFT);
+    p.text(keys, PAD_X, (footer, FOOTER_H / 2.0), small, inner, DIM, LEFT);
     p.text(pad, PAD_X, (footer + FOOTER_H / 2.0, FOOTER_H / 2.0), small, inner, DIM, LEFT);
     p.outline(width, total, BORDER);
 }
@@ -457,11 +462,10 @@ fn draw_notice(p: &Painter, text: &str) {
     p.fill(0.0, 0.0, NOTICE_W, NOTICE_H, HEADER);
     p.fill(0.0, 0.0, 5.0, NOTICE_H, GOOD);
     p.text(text, PAD_X, (6.0, 26.0), p.text_scale(16.0), inner, GOOD, LEFT);
-    let key = config::format_vk(config::current().menu_hotkey());
     #[cfg(feature = "pengvin-update-check")]
-    let hint = format!("Open GyroAim with {key} or RB + D-pad down, then press U / Y for the download page");
+    let hint = "Open GyroAim, then press U / Y for the download page";
     #[cfg(not(feature = "pengvin-update-check"))]
-    let hint = format!("Update GyroAim through the launcher's Mod Browser ({key} opens the menu)");
-    p.text(&hint, PAD_X, (32.0, 26.0), p.text_scale(13.0), inner, DIM, LEFT);
+    let hint = "Update GyroAim through the launcher's Mod Browser";
+    p.text(hint, PAD_X, (32.0, 26.0), p.text_scale(13.0), inner, DIM, LEFT);
     p.outline(NOTICE_W, NOTICE_H, BORDER);
 }

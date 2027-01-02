@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! Capacitive touchpad packet decoding and two-finger tap detection for
+//! Capacitive touchpad packet decoding and gesture detection for
 //! DualSense / DualSense Edge and DualShock 4 (USB & Bluetooth).
 //!
 //! Report layouts follow Linux `drivers/hid/hid-playstation.c` and
@@ -11,12 +11,15 @@
 
 use std::time::{Duration, Instant};
 
+use crate::config::RecenterGesture;
 use crate::gyro::Sony;
 
 pub const DS_WIDTH: u16 = 1920;
 pub const DS4_WIDTH: u16 = 1920;
 
-const TAP_WINDOW: Duration = Duration::from_millis(350);
+const TWO_FINGER_WINDOW: Duration = Duration::from_millis(350);
+const ONE_FINGER_WINDOW: Duration = Duration::from_millis(220);
+const DOUBLE_TAP_GAP: Duration = Duration::from_millis(300);
 const TAP_SLIP_FRAC: f32 = 0.06;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -125,47 +128,138 @@ pub fn parse_report(pad: Sony, report: &[u8], bluetooth: bool) -> (TouchPackets,
     (TouchPackets { frames }, clicked)
 }
 
-/// Detects a quick two-finger tap on the touchpad (used to recenter gyro steering).
+#[cfg(all(not(pengvin), feature = "vise"))]
 #[derive(Default)]
-pub struct TwoFingerTap {
+pub(crate) struct ResponseTouch {
+    contact: ResponseContact,
+}
+
+#[cfg(all(not(pengvin), feature = "vise"))]
+#[derive(Default)]
+enum ResponseContact {
+    #[default]
+    PassThrough,
+    Ready,
+    Reserved(Option<(Instant, TouchPoint)>),
+}
+
+#[cfg(all(not(pengvin), feature = "vise"))]
+impl ResponseTouch {
+    const MIN_HOLD: Duration = Duration::from_millis(350);
+    const MAX_HOLD: Duration = Duration::from_millis(1000);
+
+    /// Reserves single-finger contacts that start at the right edge, so they
+    /// don't pause or recenter the vehicle gyro. A stationary hold fires on
+    /// release. A physical click or a second finger cancels the gesture.
+    pub(crate) fn update(&mut self, touch: &mut TouchPackets, clicked: bool, active: bool, now: Instant) -> bool {
+        if !active || clicked {
+            self.contact = ResponseContact::PassThrough;
+            return false;
+        }
+
+        let mut toggled = false;
+        for frame in &mut touch.frames {
+            let finger = match frame.points {
+                [None, None] => {
+                    if let ResponseContact::Reserved(Some((since, _))) = self.contact {
+                        toggled |= (Self::MIN_HOLD..=Self::MAX_HOLD).contains(&now.saturating_duration_since(since));
+                    }
+                    self.contact = ResponseContact::Ready;
+                    continue;
+                }
+                [Some(_), Some(_)] => {
+                    self.contact = ResponseContact::PassThrough;
+                    continue;
+                }
+                [Some(finger), None] | [None, Some(finger)] => finger,
+            };
+            if matches!(self.contact, ResponseContact::Ready) {
+                self.contact = if finger.x >= frame.width * 3 / 4 {
+                    ResponseContact::Reserved(Some((now, finger)))
+                } else {
+                    ResponseContact::PassThrough
+                };
+            }
+            if let ResponseContact::Reserved(hold) = &mut self.contact {
+                if hold.is_some_and(|(_, origin)| {
+                    let slip = f32::from(finger.x.abs_diff(origin.x)).hypot(f32::from(finger.y.abs_diff(origin.y)));
+                    finger.id != origin.id || slip > TAP_SLIP_FRAC * f32::from(frame.width)
+                }) {
+                    *hold = None;
+                }
+                frame.points = [None, None];
+            }
+        }
+        toggled
+    }
+}
+
+#[derive(Default)]
+pub struct RecenterTap {
+    contact: Contact,
+    first_release: Option<Instant>,
+}
+
+#[derive(Default)]
+struct Contact {
     since: Option<Instant>,
-    from: [Option<(u8, u16, u16)>; 2],
+    from: [Option<TouchPoint>; 2],
     both: bool,
     spoiled: bool,
 }
 
-impl TwoFingerTap {
-    /// Returns `true` on the report where both fingers lift after a valid tap.
-    pub fn update(&mut self, touch: &TouchPackets, clicked: bool, now: Instant) -> bool {
+impl RecenterTap {
+    /// Returns true on the last release of the selected capacitive gesture.
+    pub fn update(&mut self, gesture: RecenterGesture, touch: &TouchPackets, clicked: bool, now: Instant) -> bool {
+        if gesture == RecenterGesture::Off {
+            *self = Self::default();
+            return false;
+        }
+        if clicked {
+            self.first_release = None;
+            self.contact.spoiled = true;
+        }
+
         let mut tapped = false;
         for frame in touch.as_slice() {
             if frame.points.iter().all(Option::is_none) {
-                tapped |= self.both
-                    && !self.spoiled
-                    && self
-                        .since
-                        .is_some_and(|since| now.saturating_duration_since(since) <= TAP_WINDOW);
-                *self = Self::default();
+                let contact = std::mem::take(&mut self.contact);
+                let Some(since) = contact.since else { continue };
+                let duration = now.saturating_duration_since(since);
+                match gesture {
+                    RecenterGesture::DoubleTap => {
+                        let first_release = self.first_release.take();
+                        if !clicked && !contact.spoiled && contact.from[1].is_none() && duration <= ONE_FINGER_WINDOW {
+                            if first_release.is_some_and(|first| since.saturating_duration_since(first) <= DOUBLE_TAP_GAP) {
+                                tapped = true;
+                            } else {
+                                self.first_release = Some(now);
+                            }
+                        }
+                    }
+                    RecenterGesture::TwoFingerTap => {
+                        tapped |= !clicked && !contact.spoiled && contact.both && duration <= TWO_FINGER_WINDOW;
+                    }
+                    RecenterGesture::Off => {}
+                }
                 continue;
             }
-            self.since.get_or_insert(now);
-            self.both |= frame.points.iter().all(Option::is_some);
-            for finger in frame.points.iter().flatten() {
-                let known = self.from.iter().flatten().find(|k| k.0 == finger.id).copied();
-                match known {
-                    Some((_, x, y)) => {
-                        let far = (f32::from(finger.x) - f32::from(x))
-                            .hypot(f32::from(finger.y) - f32::from(y));
-                        self.spoiled |= far > TAP_SLIP_FRAC * f32::from(frame.width);
-                    }
-                    None => match self.from.iter_mut().find(|slot| slot.is_none()) {
-                        Some(slot) => *slot = Some((finger.id, finger.x, finger.y)),
-                        None => self.spoiled = true,
-                    },
+
+            self.contact.since.get_or_insert(now);
+            self.contact.both |= frame.points.iter().all(Option::is_some);
+            for &finger in frame.points.iter().flatten() {
+                let known = self.contact.from.iter().flatten().find(|point| point.id == finger.id);
+                if let Some(origin) = known {
+                    let slip = f32::from(finger.x.abs_diff(origin.x)).hypot(f32::from(finger.y.abs_diff(origin.y)));
+                    self.contact.spoiled |= slip > TAP_SLIP_FRAC * f32::from(frame.width);
+                } else if let Some(slot) = self.contact.from.iter_mut().find(|slot| slot.is_none()) {
+                    *slot = Some(finger);
+                } else {
+                    self.contact.spoiled = true;
                 }
             }
+            self.contact.spoiled |= clicked;
         }
-        self.spoiled |= clicked && self.since.is_some();
         tapped
     }
 }
@@ -207,6 +301,40 @@ mod tests {
         assert_eq!(pkts_bt.as_slice()[0].points[1], Some(TouchPoint { id: 2, x: 1200, y: 300 }));
     }
 
+    #[cfg(all(not(pengvin), feature = "vise"))]
+    #[test]
+    fn response_edge_hold_fires_only_on_release_and_keeps_other_touches_visible() {
+        let start = Instant::now();
+        let mut gesture = ResponseTouch::default();
+        let contact = |x| Some(TouchPoint { id: 1, x, y: 470 });
+        let mut sample = |ms, point, clicked, active| {
+            let mut touch = TouchPackets::one(TouchFrame { width: DS_WIDTH, points: [point, None] });
+            let fired = gesture.update(&mut touch, clicked, active, start + Duration::from_millis(ms));
+            (fired, touch.any_touch())
+        };
+        assert_eq!(sample(0, None, false, true), (false, false));
+        assert_eq!(sample(10, contact(1700), false, true), (false, false));
+        assert_eq!(sample(400, contact(1705), false, true), (false, false));
+        assert_eq!(sample(420, None, false, true), (true, false));
+        assert_eq!(sample(425, None, false, true), (false, false));
+
+        assert_eq!(sample(450, contact(1700), false, true), (false, false));
+        assert_eq!(sample(550, None, false, true), (false, false)); // Tap.
+        assert_eq!(sample(560, contact(1700), false, true), (false, false));
+        assert_eq!(sample(760, contact(1650), true, true), (false, true)); // Click.
+        assert_eq!(sample(970, None, false, true), (false, false));
+        assert_eq!(sample(980, contact(1700), false, true), (false, false));
+        assert_eq!(sample(1080, contact(1450), false, true), (false, false)); // Slide.
+        assert_eq!(sample(1380, None, false, true), (false, false));
+
+        assert_eq!(sample(1400, contact(960), false, true), (false, true)); // Normal clutch.
+        assert_eq!(sample(1450, contact(1700), false, true), (false, true));
+        assert_eq!(sample(1800, None, false, true), (false, false));
+        assert_eq!(sample(1850, contact(1700), false, false), (false, true)); // Outside the driver's seat.
+        assert_eq!(sample(1900, contact(1700), false, true), (false, true));
+        assert_eq!(sample(2300, None, false, true), (false, false));
+    }
+
     #[test]
     fn two_finger_tap_detects_clean_tap_and_rejects_slip_or_click() {
         let t0 = Instant::now();
@@ -214,25 +342,50 @@ mod tests {
         let p0 = Some(TouchPoint { id: 0, x: 400, y: 400 });
         let p1 = Some(TouchPoint { id: 1, x: 1400, y: 400 });
 
-        let mut tap = TwoFingerTap::default();
-        assert!(!tap.update(&frame([p0, p1]), false, t0));
-        assert!(tap.update(&frame([None, None]), false, t0 + Duration::from_millis(120)));
+        let mut tap = RecenterTap::default();
+        assert!(!tap.update(RecenterGesture::TwoFingerTap, &frame([p0, p1]), false, t0));
+        assert!(tap.update(RecenterGesture::TwoFingerTap, &frame([None, None]), false, t0 + Duration::from_millis(120)));
 
         // Slip spoils tap
-        let mut slip = TwoFingerTap::default();
-        assert!(!slip.update(&frame([p0, p1]), false, t0));
+        let mut slip = RecenterTap::default();
+        assert!(!slip.update(RecenterGesture::TwoFingerTap, &frame([p0, p1]), false, t0));
         let moved = Some(TouchPoint { id: 0, x: 700, y: 400 });
-        assert!(!slip.update(&frame([moved, p1]), false, t0 + Duration::from_millis(60)));
-        assert!(!slip.update(&frame([None, None]), false, t0 + Duration::from_millis(120)));
+        assert!(!slip.update(RecenterGesture::TwoFingerTap, &frame([moved, p1]), false, t0 + Duration::from_millis(60)));
+        assert!(!slip.update(RecenterGesture::TwoFingerTap, &frame([None, None]), false, t0 + Duration::from_millis(120)));
 
         // Click spoils tap
-        let mut click = TwoFingerTap::default();
-        assert!(!click.update(&frame([p0, p1]), true, t0));
-        assert!(!click.update(&frame([None, None]), false, t0 + Duration::from_millis(120)));
+        let mut click = RecenterTap::default();
+        assert!(!click.update(RecenterGesture::TwoFingerTap, &frame([p0, p1]), true, t0));
+        assert!(!click.update(RecenterGesture::TwoFingerTap, &frame([None, None]), false, t0 + Duration::from_millis(120)));
 
         // Timeout spoils tap
-        let mut slow = TwoFingerTap::default();
-        assert!(!slow.update(&frame([p0, p1]), false, t0));
-        assert!(!slow.update(&frame([None, None]), false, t0 + Duration::from_millis(500)));
+        let mut slow = RecenterTap::default();
+        assert!(!slow.update(RecenterGesture::TwoFingerTap, &frame([p0, p1]), false, t0));
+        assert!(!slow.update(RecenterGesture::TwoFingerTap, &frame([None, None]), false, t0 + Duration::from_millis(500)));
+    }
+
+    #[test]
+    fn double_tap_requires_two_short_single_contacts() {
+        let t0 = Instant::now();
+        let point = |id| Some(TouchPoint { id, x: 400, y: 400 });
+        let check = |sequence: &[(u64, [Option<TouchPoint>; 2], bool)]| {
+            let mut tap = RecenterTap::default();
+            sequence.iter().filter(|&&(ms, points, clicked)| {
+                let frame = TouchPackets::one(TouchFrame { width: 1920, points });
+                tap.update(RecenterGesture::DoubleTap, &frame, clicked, t0 + Duration::from_millis(ms))
+            }).count()
+        };
+        let first = (0, [point(1), None], false);
+        let release = (60, [None, None], false);
+        let second = (140, [None, point(2)], false);
+        let finish = (195, [None, None], false);
+        assert_eq!(check(&[first, release]), 0);
+        assert_eq!(check(&[first, release, second, finish]), 1);
+        assert_eq!(check(&[first, release, second, (420, finish.1, false)]), 0);
+        assert_eq!(check(&[first, release, (400, second.1, false), (460, finish.1, false)]), 0);
+        assert_eq!(check(&[first, release, second, (195, finish.1, true)]), 0);
+        assert_eq!(check(&[first, release, (140, [point(2), point(3)], false), finish]), 0);
+        let moved = TouchPoint { id: 2, x: 600, y: 400 };
+        assert_eq!(check(&[first, release, second, (160, [Some(moved), None], false), finish]), 0);
     }
 }

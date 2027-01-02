@@ -27,6 +27,7 @@ pub enum Act {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
+    Heading,
     /// Opens something with `Go`.
     Link,
     /// Changes with left / right too.

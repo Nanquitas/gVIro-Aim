@@ -33,11 +33,13 @@ The PengVIn log shows the exact path. `GyroRemap.ini` goes in the same folder: m
 
 All settings, their `LARP_DS_GYRO_*` environment overrides and the remap rules are described in the [main README](https://github.com/SixEyedVixen/gVIro-Aim#configuration-gyroaimini). `Shift+F4` reloads `GyroAim.ini`; edits to `GyroRemap.ini` are picked up within about two seconds.
 
+On first launch without `GyroAim.ini`, a saved `touch_gate_mode` takes priority, including an explicit **Off**. If only the older `touch_gate` switch exists, enabled maps to **Enable on Touch**. PengVIn may show an import entry during this first session. Use **Aiming Touchpad Gate** for subsequent changes.
+
 ## Controllers
 
 | Controller | Gyro aiming and tilt steering | Touchpad |
 |---|---|---|
-| DualSense, DualSense Edge, DualShock 4 | Yes | Touch gating, two-finger recentre, `touch0`, `btn20` click |
+| DualSense, DualSense Edge, DualShock 4 | Yes | Touch gating, configurable recenter gesture, `touch0`, `btn20` click |
 | Switch Pro, Steam Deck and others with a kernel motion sensor device | Yes | No |
 | Steam Controller (2026) | Experimental | Both trackpads (`touch0`, `touch1`), clicks (`btn20`, `btn21`), grips (`btn16`–`btn19`), haptics |
 
@@ -45,11 +47,13 @@ Motion comes straight from the controller and buttons come from PengVIn's pad 1.
 
 ## What differs from Windows
 
-- **Settings & Hotkeys:** every setting is also registered natively in PengVIn (**Pause → Settings → PengVIn → Mods → GyroAim**), and **Toggle GyroAim Menu**, **Toggle GyroAim On/Off**, and **Recenter Tilt Steering** are rebindable under **Hotkeys**. Changes stay in sync with `GyroAim.ini`; if you edit that file while the game is closed, your edits win.
+- **Settings** under **Pause → Settings → PengVIn → Mods → GyroAim** include aiming activation, driver mode, gyro space, regular and sniper sensitivity, inversion, filtering, acceleration, auto calibration and the aiming touchpad gate. You can also enable tilt steering and change sensitivity, deadzone and full-lock angle for the active steering profile. Select the profile and reset gesture in the overlay. Fresh installations start with **Balanced** for cars and trucks. When importing steering settings saved only in PengVIn, GyroAim keeps their linear response in **Custom**. Changes sync with `GyroAim.ini`. If you edit it while the game is closed, the file takes priority.
+- **Hotkeys** lets you rebind **Toggle GyroAim Menu**, **Toggle GyroAim On/Off** and **Recenter Tilt Steering**.
+- **Menu shortcuts:** when PengVIn manages hotkeys, use **Hotkeys → Toggle GyroAim Menu** to change or unbind the keyboard and controller shortcuts during play. The overlay marks both rows **Via PengVIn Hotkeys**. On older hosts the overlay controls the shortcuts directly.
 - **Updates:** default PengVIn builds leave updates to the PengVIn Launcher's Mod Browser so `mod.toml` does not need `network = true`. Pass `--features pengvin-update-check` (and add `network = true` to `mod.toml`) if building a standalone zip with the built-in GitHub update check enabled.
 - **Vehicles:** gyro also turns on, in any seat, whenever the game itself says you are aiming a weapon from the vehicle. `driving = off` keeps it off for the driver. The other `activation` and `driving` modes work as on Windows.
-- **Tilt steering** goes through PengVIn's own pad, so it needs no XInput, and it works with every controller in the table. On a Steam Controller, tap both trackpads together to recentre.
-- **Remapping** works with every controller, including Sony ones. **Button Remapping** at the bottom of the overlay adds and edits rules in the game. It names inputs after the Steam Controller: "Left pad" there is also the touchpad of a Sony controller.
+- **Tilt steering** goes through PengVIn's own pad, so it needs no XInput, and it works with every controller in the table. By default, double-tap with one finger without clicking to recenter. To tap both Steam Controller trackpads together instead, choose **4 Wheels → Cars & Trucks → Reset Center → Two-Finger Tap**. You can also use **Recenter Tilt Steering** under **Hotkeys**.
+- **Remapping → Legacy Remapping Rules** in the overlay lets you edit controller rules, including Sony bindings. The editor uses Steam Controller labels. “Left pad” refers to the touchpad on a Sony controller. The Windows-only **Button Remapping** picker is disabled here.
 - **Trackpad as a mouse** (`MOUSE`, `LMB`, `RMB`, `MMB`) needs write access to `/dev/uinput`, see below. Keyboard targets do not.
 - **The overlay** is drawn by PengVIn and takes keyboard and controller, not the mouse. It opens once your character is in the game, not in the main menu.
 - **The log** is part of PengVIn's log. There is no `GyroAim.log`.

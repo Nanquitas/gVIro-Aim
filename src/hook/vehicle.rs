@@ -3,6 +3,7 @@
 
 use std::cell::RefCell;
 use std::ffi::c_void;
+use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
@@ -10,6 +11,8 @@ use minhook::MinHook;
 
 use crate::{game, steering};
 use crate::steering_capture::{self, Event};
+use crate::steering::VehicleMode;
+use crate::vehicle_response::{Tuning, smoothstep};
 
 use super::readable;
 
@@ -21,16 +24,100 @@ const LEFT_STICK_X_OFFSET: usize = 0x38;
 const PAD_SLOT_OFFSET: usize = 0x2c;
 const STICK_OVERRIDE_THRESHOLD: f32 = 0.18;
 const CAR_STICK_TAKEOVER: f32 = 0.34;
-
 static ORIG_NORMALIZE_STICK: AtomicUsize = AtomicUsize::new(0);
 static VEHICLE_STICK_HOOK: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
 static PLANE_STICK_SEEN: AtomicBool = AtomicBool::new(false);
 static CAR_STICK_SEEN: AtomicBool = AtomicBool::new(false);
 static CAR_MANUAL_SEEN: AtomicBool = AtomicBool::new(false);
 static CAR_SPEED_TUNING: AtomicU64 = AtomicU64::new(0);
+static RESPONSE_ENABLED: AtomicBool = AtomicBool::new(false);
+static RESPONSE: Mutex<ResponseExchange> = Mutex::new(ResponseExchange {
+    mode: None, tuning: [Tuning { gain_delta: 0.0, smoothing_s: 0.0 }; 2], generation: 0, command: None,
+});
 
 thread_local! {
     static LOW_SPEED_GYRO: RefCell<LowSpeedGyro> = const { RefCell::new(LowSpeedGyro::new()) };
+    static RESPONSE_FILTER: RefCell<[ResponseFilter; 2]> = const { RefCell::new([ResponseFilter { previous: None }; 2]) };
+}
+
+struct ResponseExchange {
+    mode: Option<VehicleMode>,
+    tuning: [Tuning; 2],
+    generation: u64,
+    command: Option<(Instant, [f32; 2])>,
+}
+
+pub(crate) fn set_response(mode: Option<VehicleMode>, tuning: [Tuning; 2], reset: bool) {
+    let mut exchange = RESPONSE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    if reset || exchange.mode != mode {
+        exchange.generation = exchange.generation.wrapping_add(1);
+        exchange.command = None;
+    }
+    exchange.mode = mode;
+    exchange.tuning = tuning;
+    RESPONSE_ENABLED.store(mode.is_some(), Ordering::Release);
+}
+
+pub(crate) fn vehicle_command(mode: VehicleMode, now: Instant) -> Option<[f32; 2]> {
+    let exchange = RESPONSE.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    if exchange.mode != Some(mode) {
+        return None;
+    }
+    exchange.command.filter(|(at, _)| now.saturating_duration_since(*at) < Duration::from_millis(85))
+        .map(|(_, command)| command)
+}
+
+fn publish_vehicle_command(mode: VehicleMode, now: Instant, command: [f32; 2]) {
+    if !RESPONSE_ENABLED.load(Ordering::Acquire) {
+        return;
+    }
+    if let Ok(mut exchange) = RESPONSE.try_lock() && exchange.mode == Some(mode) {
+        exchange.command = Some((now, command));
+    }
+}
+
+type Grip = Option<(u64, u32)>;
+
+fn adapt_gyro(mode: VehicleMode, now: Instant, grip: Grip, gyro: [f32; 2]) -> ([f32; 2], Option<[Tuning; 2]>) {
+    if !RESPONSE_ENABLED.load(Ordering::Acquire) {
+        return (gyro, None);
+    }
+    let (generation, tuning) = {
+        let Ok(exchange) = RESPONSE.try_lock() else { return (gyro, None) };
+        if exchange.mode != Some(mode) {
+            return (gyro, None);
+        }
+        (exchange.generation, exchange.tuning)
+    };
+    let output = RESPONSE_FILTER.with_borrow_mut(|filters| {
+        std::array::from_fn(|axis| filters[axis].update(now, generation, grip, gyro[axis], tuning[axis]))
+    });
+    (output, Some(tuning))
+}
+
+#[derive(Clone, Copy)]
+struct ResponseFilter {
+    previous: Option<(Instant, u64, Grip, f32)>,
+}
+
+impl ResponseFilter {
+    fn update(&mut self, now: Instant, generation: u64, grip: Grip, gyro: f32, tuning: Tuning) -> f32 {
+        let target = (gyro * (1.0 + tuning.gain_delta * (1.0 - gyro * gyro))).clamp(-1.0, 1.0);
+        let smoothing = tuning.smoothing_s * (1.0 - smoothstep((target.abs() - 0.22) / 0.48));
+        let output = if smoothing > 0.0 && target != 0.0
+            && let Some((at, previous_generation, previous_grip, previous)) = self.previous
+            && generation == previous_generation && grip == previous_grip
+            && target * previous >= 0.0 && target.abs() > previous.abs()
+            && now.saturating_duration_since(at) < Duration::from_millis(100)
+        {
+            let dt = now.saturating_duration_since(at).as_secs_f32();
+            previous + (target - previous) * (1.0 - (-dt / smoothing).exp())
+        } else {
+            target
+        };
+        self.previous = (tuning.smoothing_s > 0.0).then_some((now, generation, grip, output));
+        output
+    }
 }
 
 /// Native's input reader updates this stick after script PAD overrides.
@@ -76,11 +163,6 @@ fn speed_softening(speed_mps: f32, amount: f32) -> f32 {
 
 pub(crate) fn low_speed_weight(speed_kmh: f32) -> f32 {
     1.0 - smoothstep((speed_kmh - 8.0) / 26.0)
-}
-
-fn smoothstep(value: f32) -> f32 {
-    let value = value.clamp(0.0, 1.0);
-    value * value * (3.0 - 2.0 * value)
 }
 
 pub(crate) struct LowSpeedGyro {
@@ -132,14 +214,25 @@ pub(crate) fn car_softening(low: f32, high: f32) -> f32 {
 pub(crate) fn car_axis(manual: f32, gyro: f32, softening: f32) -> f32 {
     let gyro = gyro * (1.0 - softening * (1.0 - gyro * gyro));
     // Let a small correction increase steering in the same direction. If
-    // the player countersteers, fade out gyro continuously. Strong stick
-    // input still takes over immediately and bypasses the gyro filter.
+    // the player countersteers, fade out gyro continuously until the stick
+    // takes over at the threshold.
     let remaining_gyro = if manual * gyro < 0.0 {
         1.0 - smoothstep((manual.abs() - 0.045) / (CAR_STICK_TAKEOVER - 0.045))
     } else {
         1.0 - manual.abs()
     };
     (manual + remaining_gyro * gyro).clamp(-1.0, 1.0)
+}
+
+fn countersteer_takes_over(manual: f32, gyro: f32) -> bool {
+    manual.abs() >= CAR_STICK_TAKEOVER && manual * gyro < 0.0
+}
+
+fn adapt_lateral(
+    manual: f32, gyro: f32, softening: f32, filter: impl FnOnce(f32) -> f32,
+) -> (f32, f32) {
+    let filtered = filter(if countersteer_takes_over(manual, gyro) { 0.0 } else { gyro });
+    (car_axis(manual, filtered, softening), filtered)
 }
 
 /// The gyro value for one flight axis, unless the gyro is neutral or the raw stick has taken over.
@@ -158,6 +251,22 @@ fn flight_input_leaves_neutral_or_manually_moved_axes_to_the_stick() {
 }
 
 #[test]
+fn adaptive_smoothing_yields_to_neutral_reverse_full_input_and_new_grips() {
+    let start = Instant::now();
+    let mut filter = ResponseFilter { previous: None };
+    let tuning = Tuning { gain_delta: -0.25, smoothing_s: 0.075 };
+    let grip = Some((1, 0));
+    let at = |ms| start + Duration::from_millis(ms);
+    assert_eq!(filter.update(at(0), 1, grip, 0.0, tuning), 0.0);
+    let eased = filter.update(at(20), 1, grip, 0.2, tuning);
+    assert!((0.025..0.08).contains(&eased));
+    assert!(filter.update(at(40), 1, grip, -0.2, tuning) < -0.14);
+    assert_eq!(filter.update(at(60), 1, grip, 0.0, tuning), 0.0);
+    assert_eq!(filter.update(at(80), 1, grip, 1.0, tuning), 1.0);
+    assert!(filter.update(at(100), 2, grip, 0.2, tuning) > 0.14);
+}
+
+#[test]
 fn car_input_allows_small_countersteer_and_gives_the_stick_full_authority() {
     assert_eq!(car_axis(0.0, 0.6, 0.0), 0.6);
     assert!((0.55..0.60).contains(&car_axis(-0.02, 0.6, 0.0)));
@@ -167,6 +276,39 @@ fn car_input_allows_small_countersteer_and_gives_the_stick_full_authority() {
     assert_eq!(car_axis(0.04, 0.0, 0.5), 0.04);
     assert!(car_axis(0.0, 0.2, 0.5) < 0.12);
     assert_eq!(car_axis(0.0, 1.0, 0.5), 1.0);
+}
+
+#[test]
+fn adaptive_lateral_mix_is_continuous_across_stick_takeover() {
+    let start = Instant::now();
+    for smoothing_s in [0.0, 0.030] {
+        for gain_delta in [-0.12, 0.13125] {
+            for sign in [-1.0, 1.0] {
+                for stick_direction in [-1.0, 1.0] {
+                    let tuning = Tuning { gain_delta, smoothing_s };
+                    let grip = Some((1, 0));
+                    let mut filter = ResponseFilter { previous: None };
+                    let mut previous: Option<f32> = None;
+                    for (i, stick) in [0.339, 0.340, 0.341, 0.340, 0.339].into_iter().enumerate() {
+                        let time = start + Duration::from_millis(i as u64 * 16);
+                        let manual = stick * sign * stick_direction;
+                        let (output, adapted) = adapt_lateral(manual, 0.4 * sign, 0.0, |gyro| {
+                            filter.update(time, 1, grip, gyro, tuning)
+                        });
+                        if let Some(last) = previous {
+                            assert!((output - last).abs() < 0.002, "{output} after {last}");
+                        }
+                        if stick_direction < 0.0 && stick >= CAR_STICK_TAKEOVER {
+                            assert_eq!((output, adapted), (manual, 0.0));
+                        } else if stick_direction > 0.0 {
+                            assert!(adapted.abs() > 0.3);
+                        }
+                        previous = Some(output);
+                    }
+                }
+            }
+        }
+    }
 }
 
 #[test]
@@ -249,13 +391,21 @@ unsafe extern "system" fn normalize_stick_detour(
         // SAFETY: the left-stick caller's output is a field in a live engine pad.
         && unsafe { output_x.cast::<u8>().sub(LEFT_STICK_X_OFFSET - PAD_SLOT_OFFSET).cast::<u32>().read_unaligned() } == 0
         && game::camera_active();
+    let mode = vehicle_stick.then(steering::active_mode).flatten();
     // SAFETY: forward the same output fields and calibration to the engine.
     unsafe { original(output_x, output_y, x, y, deadzone_x, deadzone_y) };
-    if vehicle_stick && !output_y.is_null() && steering::is_active(steering::VehicleMode::Plane) {
+    if let Some(mode) = mode.filter(|mode| mode.is_flight() && !output_y.is_null()) {
         // Written after the normalizer: its radial deadzone would swallow small
         // tilts. It only scales the stick, so the signs are the same on both sides:
         // X is positive to the right, and Y is positive toward the player.
-        let [roll, pitch] = steering::current_plane();
+        let sample = steering::current_flight_sample(mode);
+        let [roll, pitch] = sample.map_or([0.0; 2], |sample| sample.plane);
+        let now = Instant::now();
+        let grip = sample.map(|sample| (sample.id, sample.recenter_count));
+        let ([roll, pitch], tuning) = adapt_gyro(mode, now, grip, [
+            if x.abs() >= STICK_OVERRIDE_THRESHOLD { 0.0 } else { roll },
+            if y.abs() >= STICK_OVERRIDE_THRESHOLD { 0.0 } else { pitch },
+        ]);
         for (output, raw, gyro) in [(output_x, x, roll), (output_y, y, pitch)] {
             if let Some(value) = flight_axis(raw, gyro) {
                 // SAFETY: the original call above wrote both of these output fields.
@@ -265,15 +415,23 @@ unsafe extern "system" fn normalize_stick_detour(
                 }
             }
         }
+        // SAFETY: the verified left-stick caller initialized both outputs.
+        let output = unsafe { [output_x.read_unaligned(), output_y.read_unaligned()] };
+        if steering_capture::recording(mode) {
+            publish_vehicle_command(mode, now, output);
+            steering_capture::record(mode, now, Event::FlightAxes {
+                raw: [x, y], gyro: sample, output, adapted: [roll, pitch], tuning,
+            });
+        }
     }
-    if vehicle_stick && steering::is_active(steering::VehicleMode::Car) {
+    if let Some(mode) = mode.filter(|mode| !mode.is_flight()) {
         if !CAR_STICK_SEEN.swap(true, Ordering::Relaxed) {
             tracing::info!("GyroAim Native driving stick active in the driver seat");
         }
         // SAFETY: the verified left-stick caller passed this initialized X-channel
         // output to the original normalizer. Preserve its deadzone and Y axis.
         let manual = unsafe { output_x.read_unaligned() };
-        let sample = steering::current_car_sample();
+        let sample = steering::current_lateral_sample(mode);
         let gyro = sample.map_or(0.0, |sample| sample.car);
         let speed_tuning = CAR_SPEED_TUNING.load(Ordering::Relaxed);
         let low = f32::from_bits((speed_tuning >> 32) as u32);
@@ -282,26 +440,30 @@ unsafe extern "system" fn normalize_stick_detour(
         let now = Instant::now();
         let grip = sample.map(|sample| (sample.id, sample.recenter_count));
         let filtered = LOW_SPEED_GYRO.with_borrow_mut(|steering| steering.update(now, grip, gyro, low));
-        if manual.abs() >= CAR_STICK_TAKEOVER && manual * gyro <= 0.0
-            && !CAR_MANUAL_SEEN.swap(true, Ordering::Relaxed)
-        {
+        let mut tuning = None;
+        let (output, adapted) = adapt_lateral(manual, filtered, softening, |gyro| {
+            let ([adapted, _], applied) = adapt_gyro(mode, now, grip, [gyro, 0.0]);
+            tuning = applied;
+            adapted
+        });
+        if countersteer_takes_over(manual, filtered) && !CAR_MANUAL_SEEN.swap(true, Ordering::Relaxed) {
             tracing::info!(manual, "GyroAim Native car stick has manual priority");
         }
-        let output = if filtered != 0.0 {
-            let output = car_axis(manual, filtered, softening);
+        if adapted != 0.0 {
+            // SAFETY: the verified left-stick caller initialized this output.
             unsafe { output_x.write_unaligned(output) };
-            output
-        } else {
-            manual
-        };
-        if steering_capture::recording() {
-            steering_capture::record(now, Event::Axis {
+        }
+        if steering_capture::recording(mode) {
+            publish_vehicle_command(mode, now, [output, 0.0]);
+            steering_capture::record(mode, now, Event::Axis {
                 raw_stick_x: x,
                 manual,
                 gyro: sample,
                 softening: high,
                 output,
-                filtered_gyro: filtered,
+                filtered_gyro: adapted,
+                low_speed_gyro: filtered,
+                tuning,
                 low_speed_weight: low,
             });
         }

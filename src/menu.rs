@@ -26,7 +26,7 @@ use std::time::{Duration, Instant};
 use windows_sys::Win32::Foundation::{COLORREF, HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows_sys::Win32::Graphics::Gdi::{
     BeginPaint, BitBlt, ClientToScreen, CreateCompatibleBitmap, CreateCompatibleDC, CreateFontW,
-    CreateSolidBrush, DT_CENTER, DT_END_ELLIPSIS, DT_LEFT, DT_RIGHT, DT_SINGLELINE, DT_VCENTER, DT_WORDBREAK, DeleteDC,
+    CreateSolidBrush, DT_CENTER, DT_END_ELLIPSIS, DT_LEFT, DT_NOPREFIX, DT_RIGHT, DT_SINGLELINE, DT_VCENTER, DT_WORDBREAK, DeleteDC,
     DeleteObject, DrawTextW, EndPaint, FillRect, FrameRect, HDC, InvalidateRect, PAINTSTRUCT,
     SRCCOPY, SelectObject, SetBkMode, SetTextColor, TRANSPARENT,
 };
@@ -34,6 +34,8 @@ use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     GetAsyncKeyState, VK_DOWN, VK_ESCAPE, VK_LEFT, VK_NEXT, VK_PRIOR, VK_RETURN, VK_RIGHT, VK_SHIFT, VK_SPACE, VK_TAB, VK_UP,
 };
+#[cfg(feature = "vise")]
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::{VK_CONTROL, VK_LWIN, VK_MENU, VK_RWIN};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     CallNextHookEx, CreateWindowExW, DefWindowProcW, DispatchMessageW, GetClientRect,
     GetForegroundWindow, GetMessageW, GetWindowThreadProcessId, HC_ACTION, HHOOK, HWND_TOPMOST,
@@ -65,6 +67,7 @@ static NOTICE: Mutex<Option<Notice>> = Mutex::new(None);
 
 const TICK_MS: u32 = 16;
 const NOTICE_FOR: Duration = Duration::from_secs(9);
+const RESPONSE_NOTICE_FOR: Duration = Duration::from_millis(1400);
 const STATUS_REFRESH: Duration = Duration::from_millis(500);
 const ALPHA: u8 = 240;
 
@@ -75,6 +78,10 @@ const WM_APP_REFRESH: u32 = WM_APP + 2;
 const WM_APP_TOGGLE: u32 = WM_APP + 3;
 const WM_APP_CLOSE_PICKER: u32 = WM_APP + 4;
 const WM_APP_BINDING_KEY: u32 = WM_APP + 5;
+#[cfg(feature = "vise")]
+const WM_APP_RESPONSE_TOGGLE: u32 = WM_APP + 6;
+#[cfg(feature = "vise")]
+const WM_APP_RESPONSE_PAD: u32 = WM_APP + 7;
 
 // Layout at 1080p; scaled with the game's height.
 const WIN_W: i32 = 640;
@@ -84,7 +91,7 @@ const TABS_H: i32 = 30;
 const HELP_H: i32 = 56;
 const ROW_H: i32 = 27;
 const FOOTER_H: i32 = 50;
-const VALUE_W: i32 = 170;
+const VALUE_W: i32 = 240;
 /// The remapping pages have longer names and values.
 const REMAP_WIN_W: i32 = 640;
 const REMAP_VALUE_W: i32 = 270;
@@ -92,6 +99,9 @@ const PAD_X: i32 = 18;
 const NOTICE_W: i32 = 600;
 const NOTICE_H: i32 = 64;
 const NOTICE_TOP: i32 = 36;
+const RESPONSE_NOTICE_W: i32 = 224;
+const RESPONSE_NOTICE_H: i32 = 48;
+const RESPONSE_NOTICE_INSET: i32 = 24;
 
 const RGB_BG: COLORREF = 0x001E1916; // #16191E
 const RGB_ROW_ALT: COLORREF = 0x00241F1B; // #1B1F24
@@ -152,6 +162,11 @@ pub fn toggle() {
     post(WM_APP_TOGGLE, 0);
 }
 
+#[cfg(feature = "vise")]
+pub(crate) fn request_response_pad_toggle(shortcut: config::ResponseTogglePad) {
+    post(WM_APP_RESPONSE_PAD, shortcut as usize);
+}
+
 fn post(msg: u32, wparam: WPARAM) {
     let hwnd = MENU_HWND.load(Ordering::Acquire);
     if hwnd != 0 {
@@ -171,6 +186,7 @@ enum Mode {
     Remap,
     Picker(usize),
     Notice,
+    ResponseNotice,
 }
 
 impl Mode {
@@ -205,12 +221,15 @@ struct Ui {
     game: HWND,
     prev_hotkey: bool,
     prev_combo: bool,
-    /// After the controller shortcut fires, ignore the pad until it is released.
+    /// After the overlay shortcut fires, ignore navigation until it is released.
     pad_quiet: bool,
     repeater: input::Repeater,
     hook: HHOOK,
     notice: Option<(Notice, Option<Instant>)>,
+    notice_paused: Option<Instant>,
+    response_notice: Option<(&'static str, Instant)>,
     last_status: Instant,
+    settings_revision: u64,
 }
 
 thread_local! {
@@ -270,7 +289,10 @@ fn run_window() {
                 repeater: input::Repeater::default(),
                 hook: std::ptr::null_mut(),
                 notice: None,
+                notice_paused: None,
+                response_notice: None,
                 last_status: Instant::now(),
+                settings_revision: config::revision(),
             })
         });
         MENU_HWND.store(hwnd as isize, Ordering::Release);
@@ -332,16 +354,17 @@ fn tick() {
     let hotkey_rising = with_ui(|ui| std::mem::replace(&mut ui.prev_hotkey, hotkey)) == Some(false) && hotkey;
     if hotkey_rising && game.is_some() && !binding_picker_open() {
         if key_down(u32::from(VK_SHIFT)) {
-            let reloaded = config::reload_from_disk();
-            tracing::info!(
-                enabled = reloaded.enabled,
-                activation = ?reloaded.activation,
-                driving = ?reloaded.driving,
-                space = ?reloaded.space,
-                touch_gate = ?reloaded.touch_gate,
-                steering = reloaded.steering,
-                "GyroAim reloaded settings from GyroAim.ini"
-            );
+            if let Some(reloaded) = config::reload_from_disk() {
+                tracing::info!(
+                    enabled = reloaded.enabled,
+                    activation = ?reloaded.activation,
+                    driving = ?reloaded.driving,
+                    space = ?reloaded.space,
+                    touch_gate = ?reloaded.touch_gate,
+                    steering = reloaded.steering,
+                    "GyroAim reloaded settings from GyroAim.ini"
+                );
+            }
             repaint();
         } else {
             set_open(!is_open());
@@ -409,9 +432,39 @@ fn tick() {
     }
 
     // Pick up a queued notice.
-    if let Some(text) = NOTICE.lock().unwrap_or_else(PoisonError::into_inner).take() {
-        with_ui(|ui| ui.notice = Some((text, None)));
+    let queued_notice = NOTICE.lock().unwrap_or_else(PoisonError::into_inner).take();
+    let mut notice_changed = queued_notice.is_some();
+    if let Some(text) = queued_notice {
+        with_ui(|ui| {
+            ui.notice = Some((text, None));
+            ui.notice_paused = None;
+        });
     }
+    let showing_response_notice = with_ui(|ui| {
+        let Some((_, since)) = ui.response_notice else { return false };
+        if now.saturating_duration_since(since) < RESPONSE_NOTICE_FOR {
+            return true;
+        }
+        ui.response_notice = None;
+        false
+    }).unwrap_or(false);
+    let showing_notice = game.is_some() && with_ui(|ui| {
+        let Some((notice, shown)) = &mut ui.notice else { return false };
+        if notice.update && showing_response_notice {
+            ui.notice_paused.get_or_insert(now);
+            return false;
+        }
+        if let Some(paused) = ui.notice_paused.take() && let Some(since) = shown {
+            *since += now.saturating_duration_since(paused);
+        }
+        let since = shown.get_or_insert(now);
+        if now.saturating_duration_since(*since) < NOTICE_FOR {
+            return true;
+        }
+        ui.notice = None;
+        notice_changed = true;
+        false
+    }).unwrap_or(false);
 
     let mode = if game.is_none() {
         Mode::Hidden
@@ -423,22 +476,15 @@ fn tick() {
         } else {
             Mode::Menu
         }
+    } else if showing_notice {
+        Mode::Notice
+    } else if showing_response_notice {
+        Mode::ResponseNotice
     } else {
-        with_ui(|ui| match &mut ui.notice {
-            Some((_, shown)) => {
-                let since = *shown.get_or_insert(now);
-                if now.saturating_duration_since(since) < NOTICE_FOR {
-                    Mode::Notice
-                } else {
-                    ui.notice = None;
-                    Mode::Hidden
-                }
-            }
-            None => Mode::Hidden,
-        })
-        .unwrap_or(Mode::Hidden)
+        Mode::Hidden
     };
-    apply_mode(mode, game);
+    let shortcut_active = cfg!(feature = "vise") && game.is_some() && settings.response_hotkey().is_some();
+    apply_mode(mode, game, shortcut_active);
 
     // Keep the hook / pad status line live.
     let status_due = mode.is_menu()
@@ -452,11 +498,17 @@ fn tick() {
         .unwrap_or(false);
     if status_due {
         panel::refresh_pages();
+    }
+    let settings_changed = mode == Mode::Menu && with_ui(|ui| {
+        let revision = config::revision();
+        std::mem::replace(&mut ui.settings_revision, revision) != revision
+    }).unwrap_or(false);
+    if status_due || settings_changed || notice_changed {
         repaint();
     }
 }
 
-fn apply_mode(mode: Mode, game: Option<HWND>) {
+fn apply_mode(mode: Mode, game: Option<HWND>, shortcut_active: bool) {
     with_ui(|ui| {
         if let Some(g) = game {
             ui.game = g;
@@ -465,12 +517,18 @@ fn apply_mode(mode: Mode, game: Option<HWND>) {
             (Mode::Hidden, _) | (_, None) => None,
             (mode, Some(client)) => Some((client, mode)),
         };
+        let next_mode = target.map_or(Mode::Hidden, |(_, m)| m);
+        if !next_mode.is_menu() {
+            HELD_KEY.store(0, Ordering::Release);
+        }
+        #[cfg(feature = "vise")]
+        let shortcut_active = shortcut_active || RESPONSE_KEY_HELD.load(Ordering::Acquire) != 0;
+        update_kbd_hook(ui, next_mode.is_menu() || shortcut_active);
         if target.map(|(r, m)| (rect_key(r), m)) == ui.placed.map(|(r, m)| (rect_key(r), m)) {
             return;
         }
         ui.placed = target;
-        ui.mode = target.map_or(Mode::Hidden, |(_, m)| m);
-        update_kbd_hook(ui);
+        ui.mode = next_mode;
         let Some((client, mode)) = target else {
             unsafe { ShowWindow(ui.hwnd, SW_HIDE) };
             return;
@@ -482,6 +540,12 @@ fn apply_mode(mode: Mode, game: Option<HWND>) {
             Mode::Notice => {
                 let (w, h) = (s(NOTICE_W), s(NOTICE_H));
                 (w, h, client.left + (client.right - client.left - w) / 2, client.top + s(NOTICE_TOP))
+            }
+            Mode::ResponseNotice => {
+                let (w, h) = (s(RESPONSE_NOTICE_W), s(RESPONSE_NOTICE_H));
+                let x = (client.right - s(RESPONSE_NOTICE_INSET) - w).max(client.left);
+                let y = client.top + (game_h * 43 / 100 - h / 2).max(0);
+                (w, h, x, y)
             }
             _ => {
                 let w = s(mode.widths().0);
@@ -527,9 +591,8 @@ fn game_client_rect(game: HWND) -> Option<RECT> {
     }
 }
 
-/// Keeps the low-level keyboard hook installed exactly while the menu shows.
-fn update_kbd_hook(ui: &mut Ui) {
-    let want = ui.mode.is_menu();
+/// Keeps the keyboard hook active while the menu or the focused game's shortcut needs it.
+fn update_kbd_hook(ui: &mut Ui, want: bool) {
     unsafe {
         if want && ui.hook.is_null() {
             // The hook is gone before the key that closed the menu is let go.
@@ -547,16 +610,84 @@ const NAV_KEYS: [u16; 10] = [VK_UP, VK_DOWN, VK_LEFT, VK_RIGHT, VK_RETURN, VK_SP
 /// The navigation key held down right now, to tell a press from its auto-repeat.
 static HELD_KEY: AtomicU32 = AtomicU32::new(0);
 
+#[cfg(feature = "vise")]
+static RESPONSE_KEY_HELD: AtomicU32 = AtomicU32::new(0);
+
+#[cfg(feature = "vise")]
+fn toggle_vehicle_response() {
+    let before = config::current();
+    let after = config::update_and_save(before, config::Settings {
+        adaptive_vehicle_response: !before.adaptive_vehicle_response,
+        ..before
+    });
+    let enabled = after.adaptive_vehicle_response;
+    tracing::info!(enabled, overlay_open = is_open(), "GyroAim automatic vehicle response toggled");
+    with_ui(|ui| ui.response_notice = Some((response_status(after), Instant::now())));
+    post(WM_APP_REFRESH, 0);
+    repaint();
+}
+
+#[cfg(feature = "vise")]
+fn response_status(settings: config::Settings) -> &'static str {
+    if !settings.adaptive_vehicle_response {
+        "Off"
+    } else if settings.vehicle_response_strength == 0.0 {
+        "On · 0% strength · Inactive"
+    } else {
+        "On"
+    }
+}
+
+#[cfg(all(test, feature = "vise"))]
+#[test]
+fn response_notice_distinguishes_zero_strength_from_off() {
+    let mut settings = config::Settings::default();
+    assert_eq!(response_status(settings), "On");
+    settings.vehicle_response_strength = 0.0;
+    assert_eq!(response_status(settings), "On · 0% strength · Inactive");
+    settings.adaptive_vehicle_response = false;
+    assert_eq!(response_status(settings), "Off");
+}
+
+#[cfg(feature = "vise")]
+fn response_key_event(ours: HWND, vk: u32, down: bool) -> bool {
+    let held = RESPONSE_KEY_HELD.load(Ordering::Acquire);
+    if held == vk {
+        if !down {
+            RESPONSE_KEY_HELD.store(0, Ordering::Release);
+        }
+        return true;
+    }
+    if !down || held != 0 || !matches!(vk, 0x23 | 0x24 | 0x70..=0x7B)
+        || config::current().response_hotkey() != Some(vk)
+        || game_foreground(ours).is_none() || panel::in_pages()
+        || [VK_SHIFT, VK_CONTROL, VK_MENU, VK_LWIN, VK_RWIN].into_iter().map(u32::from).any(key_down)
+    {
+        return false;
+    }
+    RESPONSE_KEY_HELD.store(vk, Ordering::Release);
+    post(WM_APP_RESPONSE_TOGGLE, vk as usize);
+    true
+}
+
 unsafe extern "system" fn kbd_hook(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     unsafe {
-        if code == HC_ACTION as i32 && is_open() && lparam != 0 {
+        if code == HC_ACTION as i32 && lparam != 0 {
             let info = &*(lparam as *const KBDLLHOOKSTRUCT);
             let vk = info.vkCode as u16;
             let ours = MENU_HWND.load(Ordering::Acquire) as HWND;
+            let down = matches!(wparam as u32, WM_KEYDOWN | WM_SYSKEYDOWN);
+            #[cfg(feature = "vise")]
+            if response_key_event(ours, info.vkCode, down) {
+                return 1;
+            }
+            if !is_open() {
+                return CallNextHookEx(std::ptr::null_mut(), code, wparam, lparam);
+            }
             if binding_picker_open() && vk != VK_ESCAPE && game_foreground(ours).is_some()
                 && panel::picker_capturing_keyboard()
             {
-                if matches!(wparam as u32, WM_KEYDOWN | WM_SYSKEYDOWN) {
+                if down {
                     if HELD_KEY.swap(info.vkCode, Ordering::AcqRel) != info.vkCode
                         && let Some(key) = remap::bindings::key_from_event(info.scanCode as u16, info.flags & LLKHF_EXTENDED != 0, info.vkCode)
                     {
@@ -569,7 +700,7 @@ unsafe extern "system" fn kbd_hook(code: i32, wparam: WPARAM, lparam: LPARAM) ->
             }
             let nav = NAV_KEYS.contains(&vk) || (binding_picker_open() && matches!(vk, VK_PRIOR | VK_NEXT));
             if nav && game_foreground(ours).is_some() {
-                if matches!(wparam as u32, WM_KEYDOWN | WM_SYSKEYDOWN) {
+                if down {
                     let repeat = HELD_KEY.swap(info.vkCode, Ordering::AcqRel) == info.vkCode;
                     // Holding an arrow repeats; holding Enter must not press through several pages.
                     if !repeat || matches!(vk, VK_UP | VK_DOWN | VK_LEFT | VK_RIGHT) {
@@ -685,7 +816,7 @@ impl Painter {
                 wide.as_ptr(),
                 wide.len() as i32,
                 &mut rc,
-                align | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
+                align | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX,
             );
         }
     }
@@ -695,7 +826,7 @@ impl Painter {
         let wide = to_wide(s);
         unsafe {
             SetTextColor(self.hdc, color);
-            DrawTextW(self.hdc, wide.as_ptr(), wide.len() as i32, &mut rc, DT_LEFT | DT_WORDBREAK);
+            DrawTextW(self.hdc, wide.as_ptr(), wide.len() as i32, &mut rc, DT_LEFT | DT_WORDBREAK | DT_NOPREFIX);
         }
     }
 
@@ -708,7 +839,7 @@ fn view() -> panel::View {
     panel::view(|| format!("Hook: {}   ·   Pad: {}", crate::hook::status_label(), crate::hid::connected_summary()))
 }
 
-unsafe fn paint_menu(p: &Painter, rc: RECT, mode: Mode) {
+unsafe fn paint_menu(p: &Painter, rc: RECT, mode: Mode, notice: Option<&Notice>) {
     unsafe {
         let settings = config::current();
         let s = |v| p.s(v);
@@ -739,10 +870,11 @@ unsafe fn paint_menu(p: &Painter, rc: RECT, mode: Mode) {
         // Status line.
         let status = RECT { top: s(HEADER_H), bottom: s(HEADER_H + STATUS_H), ..rc };
         p.fill(status, RGB_ROW_ALT);
+        let notice = notice.filter(|n| !n.update && !view.remap);
         p.text(
-            &view.status,
+            notice.map_or(view.status.as_str(), |n| n.text.as_str()),
             RECT { left: s(PAD_X), right: rc.right - s(PAD_X), ..status },
-            if view.warn { RGB_WARN } else { RGB_DIM },
+            if notice.is_some() { RGB_ACCENT } else if view.warn { RGB_WARN } else { RGB_DIM },
             DT_LEFT,
         );
 
@@ -767,6 +899,13 @@ unsafe fn paint_menu(p: &Painter, rc: RECT, mode: Mode) {
             let top = list_top + p.s(line as i32 * ROW_H);
             let bottom = list_top + p.s((line as i32 + 1) * ROW_H);
             let row = RECT { left: 0, top, right: rc.right, bottom };
+            if item.kind == Kind::Heading {
+                p.fill(row, RGB_HEADER);
+                SelectObject(p.hdc, small);
+                p.text(&item.label, RECT { left: s(PAD_X), right: rc.right - s(PAD_X), ..row }, RGB_ACCENT, DT_LEFT);
+                SelectObject(p.hdc, body);
+                continue;
+            }
             let selected = i == view.sel;
             if selected {
                 p.fill(row, RGB_SEL);
@@ -869,6 +1008,22 @@ unsafe fn paint_notice(p: &Painter, rc: RECT, notice: Option<&Notice>) {
     }
 }
 
+unsafe fn paint_response_notice(p: &Painter, rc: RECT, status: &str) {
+    unsafe {
+        p.fill(rc, RGB_HEADER);
+        let inner = RECT { left: p.s(12), right: rc.right - p.s(12), ..rc };
+        let title = p.font(13, 400);
+        let body = p.font(14, 600);
+        let old = SelectObject(p.hdc, title);
+        p.text("Automatic Vehicle Response", RECT { top: p.s(6), bottom: p.s(23), ..inner }, RGB_DIM, DT_LEFT);
+        SelectObject(p.hdc, body);
+        p.text(status, RECT { top: p.s(23), bottom: p.s(42), ..inner }, RGB_TEXT, DT_LEFT);
+        SelectObject(p.hdc, old);
+        DeleteObject(body);
+        DeleteObject(title);
+    }
+}
+
 unsafe fn paint(hwnd: HWND) {
     unsafe {
         let mut ps: PAINTSTRUCT = std::mem::zeroed();
@@ -881,12 +1036,14 @@ unsafe fn paint(hwnd: HWND) {
         let old_bmp = SelectObject(hdc, bmp);
         SetBkMode(hdc, TRANSPARENT as i32);
 
-        let (mode, scale, notice) =
-            with_ui(|ui| (ui.mode, ui.scale, ui.notice.as_ref().map(|n| n.0.clone()))).unwrap_or((Mode::Hidden, 1.0, None));
+        let (mode, scale, notice, response_status) = with_ui(|ui| {
+            (ui.mode, ui.scale, ui.notice.as_ref().map(|n| n.0.clone()), ui.response_notice.map(|notice| notice.0))
+        }).unwrap_or((Mode::Hidden, 1.0, None, None));
         let p = Painter { hdc, scale };
         match mode {
-            Mode::Menu | Mode::Remap | Mode::Picker(_) => paint_menu(&p, rc, mode),
+            Mode::Menu | Mode::Remap | Mode::Picker(_) => paint_menu(&p, rc, mode, notice.as_ref()),
             Mode::Notice => paint_notice(&p, rc, notice.as_ref()),
+            Mode::ResponseNotice => paint_response_notice(&p, rc, response_status.unwrap_or_default()),
             Mode::Hidden => p.fill(rc, RGB_BG),
         }
         let border = CreateSolidBrush(RGB_BORDER);
@@ -925,6 +1082,7 @@ fn on_click(x: i32, y: i32) {
     let Some(kind) = view.rows.get(idx).map(|r| r.kind) else {
         return;
     };
+    if kind == Kind::Heading { return; }
     panel::select(idx);
     let (width, value_w) = mode.widths();
     if kind != Kind::Value {
@@ -966,6 +1124,23 @@ unsafe extern "system" fn wnd_proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam:
                 PICKER_KEYBOARD.store(true, Ordering::Release);
                 panel::capture_picker_key(wparam);
                 repaint();
+            }
+            0
+        }
+        #[cfg(feature = "vise")]
+        WM_APP_RESPONSE_TOGGLE => {
+            if config::current().response_hotkey() == Some(wparam as u32) && game_foreground(hwnd).is_some() && !panel::in_pages() {
+                toggle_vehicle_response();
+            }
+            0
+        }
+        #[cfg(feature = "vise")]
+        WM_APP_RESPONSE_PAD => {
+            if wparam != 0 && config::current().response_toggle_pad as usize == wparam
+                && game_foreground(hwnd).is_some() && crate::steering::is_live()
+                && !is_open() && !binding_picker_open()
+            {
+                toggle_vehicle_response();
             }
             0
         }

@@ -12,7 +12,8 @@ use windows_sys::core::w;
 
 use crate::config::{self, Settings};
 use crate::menu;
-use crate::settings_ui::{TABS, Value, row_help};
+use crate::settings_ui::{OFF_ON, TABS, Value, row_help};
+use crate::steering::VehicleMode;
 use crate::steering_capture;
 
 use super::steering_guide;
@@ -112,11 +113,15 @@ impl Route {
     }
 }
 
+type SteeringModeRow = (Id, fn(Settings) -> i32);
+
 struct Page {
     api: GameUi,
     id: Id,
     rows: Vec<(Id, Value)>,
-    steering_mode_row: Option<Id>,
+    shown_settings: Settings,
+    recorders: Vec<(Id, VehicleMode, bool)>,
+    steering_mode_rows: Vec<SteeringModeRow>,
     requested: Option<Instant>,
     was_open: bool,
     route: Option<Route>,
@@ -131,7 +136,7 @@ pub(super) fn shutdown() {
     *PAGE.lock().unwrap_or_else(|e| e.into_inner()) = None;
     steering_guide::show(None);
 
-    steering_capture::set_recording(false);
+    steering_capture::stop_all();
     menu::close_binding_picker();
 }
 
@@ -256,27 +261,34 @@ pub(crate) fn poll() {
     let before = config::current();
     let mut after = before;
     let mut go_to_remap = false;
-    let mut restore_profile = false;
-    let mut recording = None;
-    let mut save_capture = false;
+    let mut sync_controls = false;
+    let mut restore_profile = Vec::new();
+    let mut recording = Vec::new();
+    let mut saves = Vec::new();
     for (row, value) in &page.rows {
         let Some((integer, float)) = read_row(api, *row) else { continue };
         match value {
             Value::Bool(_, set) => set(&mut after, integer != 0),
-            Value::Float(_, set, min, max, _) if float.is_finite() => set(&mut after, float.clamp(*min, *max)),
-            Value::List(_, set, options) if (0..options.len() as i32).contains(&integer) => set(&mut after, integer),
-            Value::RestoreSteeringProfile => restore_profile = true,
-            Value::RecordSteering if open != 0 => recording = Some(integer != 0),
-            Value::SaveSteeringCapture if open != 0 => save_capture = true,
+            Value::Float(..) => {
+                sync_controls |= value.edit_float(&mut after, float).is_some_and(|accepted| accepted != float);
+            }
+            Value::List(_, set, options) if (0..options.len() as i32).contains(&integer) => {
+                set(&mut after, integer);
+                sync_controls = true;
+            }
+            Value::RestoreSteeringProfile(restore) => restore_profile.push(restore),
+            Value::RecordInputs(mode) if open != 0 => recording.push((*mode, integer != 0)),
+            Value::SaveCapture(mode) if open != 0 => saves.push(*mode),
             Value::OpenRemapping => go_to_remap = true,
             _ => {}
         }
     }
-    if restore_profile {
-        after.reset_steering_profile();
+    for restore in restore_profile {
+        restore(&mut after);
+        sync_controls = true;
     }
-    if open != 0 && (restore_profile || after.steering_profile != before.steering_profile) {
-        page.sync(after);
+    if open != 0 {
+        page.refresh(after, sync_controls);
     }
     if open != 0 && go_to_remap {
         page.picker_active = menu::open_binding_picker();
@@ -289,34 +301,39 @@ pub(crate) fn poll() {
         page.requested = None;
     }
     let mut focused = 0;
-    let show_guide = open != 0 && !page.picker_active
-        && api.focused_row.is_some_and(|get| get(api.ctx, page.id, &mut focused) == OK
-            && page.steering_mode_row == Some(focused));
-    steering_guide::show(show_guide.then_some(after.steering_mode));
+    let guide_mode = if open != 0 && !page.picker_active
+        && api.focused_row.is_some_and(|get| get(api.ctx, page.id, &mut focused) == OK)
+    {
+        page.steering_mode_rows.iter()
+            .find(|(row, _)| *row == focused)
+            .map(|(_, get)| crate::config::SteeringMode::from_index(get(after)))
+    } else {
+        None
+    };
+    steering_guide::show(guide_mode);
     drop(state);
     if after != before {
-        config::update_and_save(after);
+        config::update_and_save(before, after);
         if after.steering_mode != before.steering_mode {
             tracing::info!(mode = ?after.steering_mode, "GyroAim changed the Native steering mode");
         }
         tracing::info!("GyroAim applied changes from the native Settings page");
     }
-    if let Some(enabled) = recording {
-        if steering_capture::set_recording(enabled) {
+    let capture_changed = !recording.is_empty() || !saves.is_empty();
+    for (mode, enabled) in recording {
+        if steering_capture::set_recording(mode, enabled) {
             if enabled {
-                tracing::info!("GyroAim started steering capture");
+                tracing::info!(?mode, "GyroAim started vehicle capture");
             }
         } else {
-            menu::hint("Wait for the current capture to finish saving");
+            menu::hint("Wait for this vehicle capture to finish saving");
         }
     }
-    if save_capture && let Err(message) = steering_capture::save() {
-        menu::hint(message);
+    for mode in saves {
+        if let Err(message) = steering_capture::save(mode) { menu::hint(message); }
     }
-    if recording.is_some() || save_capture {
-        if let Some(page) = PAGE.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
-            page.sync_recorder();
-        }
+    if capture_changed && let Some(page) = PAGE.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
+        page.sync_recorders(true);
     }
 }
 
@@ -334,61 +351,80 @@ impl Page {
         let mut id = 0;
         if create(api.ctx, c"gVIro Aim".as_ptr(), &mut id) != OK { return None }
         let mut page = Self {
-            api, id, rows: Vec::new(), steering_mode_row: None, requested: None, was_open: false, route: None, picker_active: false,
+            api, id, rows: Vec::new(), shown_settings: current, recorders: Vec::new(),
+            steering_mode_rows: Vec::new(), requested: None, was_open: false, route: None, picker_active: false,
         };
         let rows = (|| {
             let mut rows = Vec::new();
-            for (tab_name, section_name, values) in TABS {
+            for (tab_name, sections) in TABS {
                 let mut tab = 0;
                 if add_tab(api.ctx, id, tab_name.as_ptr(), &mut tab) != OK { return None }
-                let mut section = 0;
-                if add_section(api.ctx, tab, section_name.as_ptr(), &mut section) != OK { return None }
-                for (label, value) in *values {
-                    let options: Vec<_> = match value {
-                        Value::List(_, _, choices) => choices.iter().map(|name| name.as_ptr()).collect(),
-                        _ => Vec::new(),
-                    };
-                    // This descriptor contains plain scalars and pointers; the SDK copies strings and choices.
-                    let mut desc: RowDesc = unsafe { std::mem::zeroed() };
-                    desc.size = size_of::<RowDesc>() as u32;
-                    desc.label = label.as_ptr();
-                    desc.help = row_help(label).as_ptr();
-                    match value {
-                        Value::Bool(get, _) => {
-                            desc.int_value = i32::from(get(current));
-                            desc.int_default = i32::from(get(defaults));
-                        }
-                        Value::Float(get, _, min, max, step) => {
-                            desc.kind = 2;
-                            desc.float_value = get(current);
-                            desc.float_default = get(defaults);
-                            (desc.float_min, desc.float_max, desc.float_step) = (*min, *max, *step);
-                        }
-                        Value::List(get, _, _) => {
+                for (section_name, values) in *sections {
+                    let mut section = 0;
+                    if add_section(api.ctx, tab, section_name.as_ptr(), &mut section) != OK { return None }
+                    for (label, value) in *values {
+                        // VISE's switch uses localized game text. A list lets the plugin supply Off and On.
+                        let choices = match value {
+                            Value::List(_, _, choices) => *choices,
+                            Value::Bool(..) | Value::RecordInputs(_) => &OFF_ON,
+                            _ => &[],
+                        };
+                        let options: Vec<_> = choices.iter().map(|name| name.as_ptr()).collect();
+                        // This descriptor contains plain scalars and pointers; the SDK copies strings and choices.
+                        let mut desc: RowDesc = unsafe { std::mem::zeroed() };
+                        desc.size = size_of::<RowDesc>() as u32;
+                        desc.label = label.as_ptr();
+                        desc.help = row_help(section_name, label).as_ptr();
+                        if !options.is_empty() {
                             desc.kind = 3;
-                            desc.int_value = get(current);
-                            desc.int_default = get(defaults);
                             desc.options = options.as_ptr();
                             desc.option_count = options.len() as u32;
                         }
-                        Value::RecordSteering => {
-                            desc.int_value = steering_capture::recording().into();
+                        match value {
+                            Value::Bool(get, _) => {
+                                desc.int_value = i32::from(get(current));
+                                desc.int_default = i32::from(get(defaults));
+                            }
+                            Value::Float(get, _, min, max, step) => {
+                                desc.kind = 2;
+                                desc.float_value = get(current);
+                                desc.float_default = get(defaults);
+                                (desc.float_min, desc.float_max, desc.float_step) = (*min, *max, *step);
+                            }
+                            Value::List(get, _, _) => {
+                                desc.int_value = get(current);
+                                desc.int_default = get(defaults);
+                            }
+                            Value::RecordInputs(mode) => {
+                                desc.int_value = steering_capture::recording(*mode).into();
+                            }
+                            Value::OpenRemapping | Value::RestoreSteeringProfile(_) | Value::SaveCapture(_) => {
+                                desc.kind = 4;
+                            }
                         }
-                        Value::OpenRemapping | Value::RestoreSteeringProfile | Value::SaveSteeringCapture => {
-                            desc.kind = 4;
+                        let mut row = 0;
+                        if add_row(api.ctx, section, &desc, &mut row) != OK { return None }
+                        if let Value::RecordInputs(mode) = *value {
+                            page.recorders.push((row, mode, desc.int_value != 0));
                         }
+                        if *label == c"Steering Mode" && let Value::List(get, _, _) = *value {
+                            page.steering_mode_rows.push((row, get));
+                        }
+                        rows.push((row, *value));
                     }
-                    let mut row = 0;
-                    if add_row(api.ctx, section, &desc, &mut row) != OK { return None }
-                    if *label == c"Steering Mode" {
-                        page.steering_mode_row = Some(row);
-                    }
-                    rows.push((row, *value));
                 }
             }
             Some(rows)
         })();
         if let Some(rows) = rows { Some(Self { rows, ..page }) } else { page.destroy(); None }
+    }
+
+    fn refresh(&mut self, settings: Settings, refresh_controls: bool) {
+        if refresh_controls || settings != self.shown_settings {
+            self.sync(settings);
+        } else {
+            self.sync_recorders(false);
+        }
     }
 
     fn sync(&mut self, settings: Settings) {
@@ -400,14 +436,16 @@ impl Page {
                 _ => {}
             }
         }
-        self.sync_recorder();
+        self.shown_settings = settings;
+        self.sync_recorders(false);
     }
 
-    fn sync_recorder(&self) {
+    fn sync_recorders(&mut self, force: bool) {
         if let Some(set) = self.api.set_int {
-            for &(row, value) in &self.rows {
-                if matches!(value, Value::RecordSteering) {
-                    set(self.api.ctx, row, steering_capture::recording().into());
+            for (row, mode, shown) in &mut self.recorders {
+                let recording = steering_capture::recording(*mode);
+                if (force || recording != *shown) && set(self.api.ctx, *row, recording.into()) == OK {
+                    *shown = recording;
                 }
             }
         }
@@ -415,5 +453,58 @@ impl Page {
 
     fn destroy(self) {
         if let Some(destroy) = self.api.destroy { destroy(self.api.ctx, self.id); }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn open_native_page_refreshes_values_changed_by_the_overlay() {
+        extern "C" fn set_float(ctx: Context, row: Id, value: f32) -> i32 {
+            // SAFETY: this test is the only caller and the recorder lives longer than the page.
+            let writes = unsafe { &mut *(ctx as *mut Vec<(Id, f32)>) };
+            writes.push((row, value));
+            OK
+        }
+
+        let initial = Settings::default();
+        let mut writes: Vec<(Id, f32)> = Vec::new();
+        // All unused ABI fields are plain integers or nullable function pointers.
+        let mut api: GameUi = unsafe { std::mem::zeroed() };
+        api.ctx = (&mut writes as *mut Vec<(Id, f32)>) as Context;
+        api.set_float = Some(set_float);
+        let mut page = Page {
+            api, id: 1, shown_settings: initial, recorders: Vec::new(),
+            rows: vec![(2, Value::Float(
+                |s| s.vehicle_response_strength,
+                |s, strength| s.vehicle_response_strength = strength,
+                0.0, 1.0, 0.05,
+            ))],
+            steering_mode_rows: Vec::new(), requested: Some(Instant::now()),
+            was_open: true, route: None, picker_active: false,
+        };
+
+        page.refresh(initial, false);
+        let edited = Settings { vehicle_response_strength: 0.65, ..initial };
+        page.refresh(edited, false);
+        page.refresh(edited, false);
+        assert_eq!(writes, [(2, 0.65)]);
+
+        let &(_, lock) = crate::settings_ui::tab_rows(1)
+            .find(|(label, _)| *label == c"Steering Lock (degrees)").unwrap();
+        let mut settings = edited;
+        settings.steering_tuning_mut().set_deadzone(15.0);
+        settings.steering_tuning_mut().set_lock(20.0);
+        page.rows = vec![(3, lock)];
+        page.shown_settings = settings;
+
+        let mut rejected = settings;
+        let typed = 19.0;
+        let accepted = lock.edit_float(&mut rejected, typed);
+        assert_eq!(rejected, settings);
+        page.refresh(rejected, accepted.is_some_and(|accepted| accepted != typed));
+        assert_eq!(writes, [(2, 0.65), (3, 20.0)]);
     }
 }

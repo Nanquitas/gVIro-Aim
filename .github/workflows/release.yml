@@ -87,10 +87,17 @@ jobs:
           $dll = 'target\dist\windows\standalone\GyroAim.dll'
           $asi = 'target\dist\windows\vise\GyroAim.asi'
 
+          function Copy-PluginDocs([string] $Destination) {
+            Copy-Item -LiteralPath 'README.md', 'VEHICLE_RESPONSE.md', 'screenshots' -Destination $Destination -Recurse
+            $linuxDocs = New-Item -ItemType Directory -Force -Path (Join-Path $Destination 'pengvin')
+            Copy-Item -LiteralPath 'pengvin/README.md' -Destination $linuxDocs.FullName
+          }
+
           $stage = Join-Path $env:RUNNER_TEMP 'GyroAim-stage'
           if (Test-Path $stage) { Remove-Item -Recurse -Force -Path $stage }
           New-Item -ItemType Directory -Force -Path $stage | Out-Null
-          Copy-Item $dll, 'GyroAim.ini.example', 'GyroRemap.ini.example', 'README.md', 'LICENSE' -Destination $stage
+          Copy-Item $dll, 'GyroAim.ini.example', 'GyroRemap.ini.example', 'LICENSE' -Destination $stage
+          Copy-PluginDocs $stage
 
           $zip = "GyroAim-$env:TAG-win64.zip"
           Compress-Archive -Path "$stage\*" -DestinationPath $zip -Force
@@ -98,7 +105,8 @@ jobs:
           $viseStage = Join-Path $env:RUNNER_TEMP 'GyroAim-VISE-stage'
           if (Test-Path $viseStage) { Remove-Item -Recurse -Force -Path $viseStage }
           New-Item -ItemType Directory -Force -Path $viseStage | Out-Null
-          Copy-Item $asi, 'GyroAim.ini.example', 'GyroRemap.ini.example', 'README.md', 'LICENSE' -Destination $viseStage
+          Copy-Item $asi, 'GyroAim.ini.example', 'GyroRemap.ini.example', 'LICENSE' -Destination $viseStage
+          Copy-PluginDocs $viseStage
 
           $viseZip = "GyroAim-VISE-$env:TAG-win64.zip"
           Compress-Archive -Path "$viseStage\*" -DestinationPath $viseZip -Force
