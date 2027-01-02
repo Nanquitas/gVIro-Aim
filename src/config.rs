@@ -91,6 +91,40 @@ impl ActivationMode {
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum FreezeMode {
+    #[default]
+    SniperRifles,
+    ScopedWeapons,
+    AllWeapons,
+}
+
+impl FreezeMode {
+    pub const fn from_index(index: u32) -> Self {
+        match index {
+            1 => Self::ScopedWeapons,
+            2 => Self::AllWeapons,
+            _ => Self::SniperRifles,
+        }
+    }
+
+    fn parse(value: &str) -> Self {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "scoped_weapons" => Self::ScopedWeapons,
+            "all_weapons" => Self::AllWeapons,
+            _ => Self::SniperRifles,
+        }
+    }
+
+    const fn as_str(self) -> &'static str {
+        match self {
+            Self::SniperRifles => "sniper_rifles",
+            Self::ScopedWeapons => "scoped_weapons",
+            Self::AllWeapons => "all_weapons",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum GyroSpace {
     #[default]
     Player,
@@ -614,6 +648,16 @@ pub struct Settings {
     pub space: GyroSpace,
     pub driving: DrivingMode,
     pub driver_aim_priority: bool,
+    /// Freeze and precision are independent bits so old freeze-only profiles keep their behavior.
+    pub sniper_r2_freeze: bool,
+    pub r2_precision: bool,
+    pub r2_precision_gain: f32,
+    pub r2_freeze_fallback: f32,
+    pub r2_require_l2: bool,
+    pub r2_use_fallback: bool,
+    pub r2_precision_threshold: f32,
+    pub r2_freeze_mode: FreezeMode,
+    pub sniper_r2_threshold: f32,
     pub aim_profile: AimProfile,
     pub sniper_profile: AimProfile,
     /// General and sniper overrides. Untouched slots use the original INI axis
@@ -1232,6 +1276,15 @@ impl Default for Settings {
             space: GyroSpace::Player,
             driving: DrivingMode::R3Toggle,
             driver_aim_priority: false,
+            sniper_r2_freeze: true,
+            r2_precision: true,
+            r2_precision_gain: 15.0,
+            r2_freeze_fallback: 35.0,
+            r2_require_l2: true,
+            r2_use_fallback: false,
+            r2_precision_threshold: 3.0,
+            r2_freeze_mode: FreezeMode::default(),
+            sniper_r2_threshold: 3.0,
             aim_profile: AimProfile::Balanced,
             sniper_profile: AimProfile::Precision,
             aim_tunings: [[None; 4]; 2],
@@ -1333,6 +1386,15 @@ impl Settings {
         keep_file_value!(
             enabled, gain_x, gain_y, sniper_gain_x, sniper_gain_y, smoothing_ms, tightening_dps,
             driver_aim_priority,
+            sniper_r2_freeze,
+            r2_precision,
+            r2_precision_gain,
+            r2_freeze_fallback,
+            r2_require_l2,
+            r2_use_fallback,
+            r2_precision_threshold,
+            r2_freeze_mode,
+            sniper_r2_threshold,
             aim_profile,
             sniper_profile,
             deadzone_dps, accel_max,
@@ -1394,6 +1456,15 @@ impl Settings {
             ("accel_min_dps", format!("{:?}", self.accel_min_dps)),
             ("accel_max_dps", format!("{:?}", self.accel_max_dps)),
             ("driver_aim_priority", self.driver_aim_priority.to_string()),
+            ("sniper_r2_freeze", self.sniper_r2_freeze.to_string()),
+            ("r2_precision", self.r2_precision.to_string()),
+            ("r2_precision_gain", self.r2_precision_gain.to_string()),
+            ("r2_freeze_fallback", self.r2_freeze_fallback.to_string()),
+            ("r2_require_l2", self.r2_require_l2.to_string()),
+            ("r2_use_fallback", self.r2_use_fallback.to_string()),
+            ("r2_precision_threshold", self.r2_precision_threshold.to_string()),
+            ("r2_freeze_mode", self.r2_freeze_mode.as_str().to_string()),
+            ("sniper_r2_threshold", self.sniper_r2_threshold.to_string()),
             ("aim_profile", self.aim_profile.key().to_string()),
             ("sniper_profile", self.sniper_profile.key().to_string()),
             ("auto_calibrate", self.auto_calibrate.to_string()),
@@ -1496,6 +1567,18 @@ impl Settings {
             .map(|v| DrivingMode::parse(&v))
             .unwrap_or_default();
         let driver_aim_priority = get_bool("driver_aim_priority", "LARP_DS_GYRO_DRIVER_AIM_PRIORITY", false);
+        // A new installation gets both flags from DEFAULT_INI. Old files
+        // may have neither flag or only the original freeze switch.
+        let r2_precision = get_bool("r2_precision", "LARP_DS_GYRO_R2_PRECISION", false);
+        let r2_precision_gain = get_f32("r2_precision_gain", "LARP_DS_GYRO_R2_PRECISION_GAIN", 15.0, 1.0, 100.0);
+        let r2_freeze_fallback = get_f32("r2_freeze_fallback", "LARP_DS_GYRO_R2_FREEZE_FALLBACK", 35.0, 1.0, 100.0);
+        let r2_require_l2 = get_bool("r2_require_l2", "LARP_DS_GYRO_R2_REQUIRE_L2", true);
+        let r2_use_fallback = get_bool("r2_use_fallback", "LARP_DS_GYRO_R2_USE_FALLBACK", false);
+        let r2_precision_threshold = get_f32("r2_precision_threshold", "LARP_DS_GYRO_R2_PRECISION_THRESHOLD", 3.0, 0.0, 100.0);
+        let r2_freeze_mode = get("r2_freeze_mode", "LARP_DS_GYRO_R2_FREEZE_MODE")
+            .map(|s| FreezeMode::parse(&s)).unwrap_or_default();
+        let sniper_r2_freeze = get_bool("sniper_r2_freeze", "LARP_DS_GYRO_SNIPER_R2_FREEZE", false);
+        let sniper_r2_threshold = get_f32("sniper_r2_threshold", "LARP_DS_GYRO_SNIPER_R2_THRESHOLD", 3.0, 0.0, 100.0);
         let aim_profile = get("aim_profile", "LARP_DS_GYRO_AIM_PROFILE").map_or_else(AimProfile::default, |value| AimProfile::parse(&value));
         let sniper_profile = get("sniper_profile", "LARP_DS_GYRO_SNIPER_PROFILE").map_or_else(AimProfile::default, |value| AimProfile::parse(&value));
         let auto_calibrate = get_bool("auto_calibrate", "LARP_DS_GYRO_AUTOCAL", true);
@@ -1574,6 +1657,15 @@ impl Settings {
             space,
             driving,
             driver_aim_priority,
+            sniper_r2_freeze,
+            r2_precision,
+            r2_precision_gain,
+            r2_freeze_fallback,
+            r2_require_l2,
+            r2_use_fallback,
+            r2_precision_threshold,
+            r2_freeze_mode,
+            sniper_r2_threshold,
             aim_profile,
             sniper_profile,
             aim_tunings: AIM_KEYS.map(|keys| keys.map(|key| map.get(key).and_then(|v| AimTuning::parse(v)))),
@@ -1609,6 +1701,30 @@ impl Settings {
             native_menu,
             check_updates,
         }
+    }
+
+    pub(crate) fn r2_assist(&self) -> bool {
+        self.sniper_r2_freeze || self.r2_precision
+    }
+
+    pub(crate) fn r2_start_pct(&self) -> f32 {
+        if self.r2_precision { self.r2_precision_threshold } else { self.sniper_r2_threshold }
+    }
+
+    /// Keep a usable precision range even with a high start threshold.
+    pub(crate) fn r2_second_stage(&self) -> f32 {
+        self.r2_freeze_fallback.max(self.r2_precision_threshold + 1.0).min(100.0)
+    }
+
+    /// Keep a small gap between freezing and resuming precision. When the
+    /// thresholds are close, preserve at least half the precision range.
+    pub(crate) fn r2_resume_pct(&self, stop: f32) -> f32 {
+        (stop - 2.0).max((stop + self.r2_precision_threshold.min(stop)) * 0.5)
+    }
+
+    /// Release below the press threshold to avoid chatter near the trigger stop.
+    pub(crate) fn trigger_release_pct(press: f32) -> f32 {
+        (press * 0.5).max(press - 2.0)
     }
 
     fn aim_slots(&self) -> impl Iterator<Item = (&'static str, Option<AimTuning>)> + '_ {
@@ -1667,7 +1783,7 @@ mod host_config {
 
     use crate::pengvin::abi::{self, Config, ConfigId, Utf8};
 
-    use super::{ActivationMode, AimProfile, DrivingMode, GyroSpace, Settings, TouchGate, update_and_save};
+    use super::{ActivationMode, AimProfile, DrivingMode, FreezeMode, GyroSpace, Settings, TouchGate, update_and_save};
 
     // PengVIn persists these indices. Keep Always On at 3 regardless of the overlay order.
     const ACTIVATION_OPTIONS: [Utf8; 5] = [
@@ -1676,6 +1792,11 @@ mod host_config {
         Utf8::new("L2 or Weapon"),
         Utf8::new("Always On"),
         Utf8::new("L2 and Weapon"),
+    ];
+    const FREEZE_OPTIONS: [Utf8; 3] = [
+        Utf8::new("Sniper Rifles"),
+        Utf8::new("Scoped Weapons"),
+        Utf8::new("All Weapons"),
     ];
     const DRIVING_OPTIONS: [Utf8; 3] = [
         Utf8::new("R3 Toggle"),
@@ -1712,6 +1833,15 @@ mod host_config {
         pub accel_min_dps: Option<ConfigId>,
         pub accel_max_dps: Option<ConfigId>,
         pub driver_aim_priority: Option<ConfigId>,
+        pub sniper_r2_freeze: Option<ConfigId>,
+        pub r2_precision: Option<ConfigId>,
+        pub r2_precision_gain: Option<ConfigId>,
+        pub r2_freeze_fallback: Option<ConfigId>,
+        pub r2_require_l2: Option<ConfigId>,
+        pub r2_use_fallback: Option<ConfigId>,
+        pub r2_precision_threshold: Option<ConfigId>,
+        pub r2_freeze_mode: Option<ConfigId>,
+        pub sniper_r2_threshold: Option<ConfigId>,
         pub aim_profile: Option<ConfigId>,
         pub sniper_profile: Option<ConfigId>,
         pub auto_calibrate: Option<ConfigId>,
@@ -1884,6 +2014,33 @@ mod host_config {
     }
     unsafe extern "C" fn on_driver_aim_priority(_: usize, _: ConfigId, v: bool) {
         guard(|| mutate_and_persist(|s| s.driver_aim_priority = v));
+    }
+    unsafe extern "C" fn on_sniper_r2_freeze(_: usize, _: ConfigId, v: bool) {
+        guard(|| mutate_and_persist(|s| s.sniper_r2_freeze = v));
+    }
+    unsafe extern "C" fn on_r2_precision(_: usize, _: ConfigId, v: bool) {
+        guard(|| mutate_and_persist(|s| s.r2_precision = v));
+    }
+    unsafe extern "C" fn on_r2_precision_gain(_: usize, _: ConfigId, v: i64) {
+        guard(|| mutate_and_persist(|s| s.r2_precision_gain = v.clamp(1, 100) as f32));
+    }
+    unsafe extern "C" fn on_r2_freeze_fallback(_: usize, _: ConfigId, v: i64) {
+        guard(|| mutate_and_persist(|s| s.r2_freeze_fallback = v.clamp(1, 100) as f32));
+    }
+    unsafe extern "C" fn on_r2_require_l2(_: usize, _: ConfigId, v: bool) {
+        guard(|| mutate_and_persist(|s| s.r2_require_l2 = v));
+    }
+    unsafe extern "C" fn on_r2_use_fallback(_: usize, _: ConfigId, v: bool) {
+        guard(|| mutate_and_persist(|s| s.r2_use_fallback = v));
+    }
+    unsafe extern "C" fn on_r2_precision_threshold(_: usize, _: ConfigId, v: i64) {
+        guard(|| mutate_and_persist(|s| s.r2_precision_threshold = v.clamp(0, 100) as f32));
+    }
+    unsafe extern "C" fn on_r2_freeze_mode(_: usize, _: ConfigId, v: u32) {
+        guard(|| mutate_and_persist(|s| s.r2_freeze_mode = FreezeMode::from_index(v)));
+    }
+    unsafe extern "C" fn on_sniper_r2_threshold(_: usize, _: ConfigId, v: i64) {
+        guard(|| mutate_and_persist(|s| s.sniper_r2_threshold = v.clamp(0, 100) as f32));
     }
     unsafe extern "C" fn on_aim_profile(_: usize, _: ConfigId, v: u32) {
         guard(|| mutate_and_persist(|s| s.aim_profile = AimProfile::from_index(v as i32)));
@@ -2129,6 +2286,64 @@ mod host_config {
                 Some(on_driver_aim_priority),
                 0,
             ),
+            sniper_r2_freeze: cfg.register_bool(
+                "sniper_r2_freeze",
+                "Freeze on R2",
+                "Pause camera gyro when R2 Assist applies. The trigger and stick still work.",
+                d.sniper_r2_freeze,
+                Some(on_sniper_r2_freeze),
+                0,
+            ),
+            r2_precision: cfg.register_bool(
+                "r2_precision", "R2 Precision",
+                "Reduce gyro speed during a light pull. Combine with Freeze on R2 for a second stage.",
+                d.r2_precision, Some(on_r2_precision), 0,
+            ),
+            r2_precision_gain: cfg.register_int(
+                "r2_precision_gain", "Precision Speed (%)",
+                "Fraction of slow movement gain in precision mode. Fast turns are limited.",
+                d.r2_precision_gain.round() as i64, 1, 100, 1, Some(on_r2_precision_gain), 0,
+            ),
+            r2_use_fallback: cfg.register_bool(
+                "r2_use_fallback", "Use R2 Fallback",
+                "Use the R2 travel slider instead of trigger resistance for Precision + Freeze.",
+                d.r2_use_fallback, Some(on_r2_use_fallback), 0,
+            ),
+            r2_freeze_fallback: cfg.register_int(
+                "r2_freeze_fallback", "R2 Fallback (%)",
+                "Freeze at this travel when Use R2 Fallback is on or the pad reports no adaptive stop. Ease back to resume precision.",
+                d.r2_freeze_fallback.round() as i64, 1, 100, 1, Some(on_r2_freeze_fallback), 0,
+            ),
+            r2_require_l2: cfg.register_bool(
+                "r2_require_l2", "Require L2",
+                "Hold L2 or LT for R2 Assist. Turn off to use the weapon filter whenever camera gyro is active.",
+                d.r2_require_l2, Some(on_r2_require_l2), 0,
+            ),
+            r2_precision_threshold: cfg.register_int(
+                "r2_precision_threshold", "Precision Start (%)",
+                "Trigger travel that starts precision in either precision mode. Leave room before the adaptive stop.",
+                d.r2_precision_threshold.round() as i64, 0, 100, 1, Some(on_r2_precision_threshold), 0,
+            ),
+            r2_freeze_mode: cfg.register_choice(
+                "r2_freeze_mode",
+                "R2 Weapon Filter",
+                "Choose sniper rifles, the active magnified scope view or all weapons. Binoculars are excluded.",
+                &FREEZE_OPTIONS,
+                d.r2_freeze_mode as u32,
+                Some(on_r2_freeze_mode),
+                0,
+            ),
+            sniper_r2_threshold: cfg.register_int(
+                "sniper_r2_threshold",
+                "Freeze Start (%)",
+                "Trigger travel for Freeze alone. Precision + Freeze uses the stop or fallback instead.",
+                d.sniper_r2_threshold.round() as i64,
+                0,
+                100,
+                1,
+                Some(on_sniper_r2_threshold),
+                0,
+            ),
             aim_profile: cfg.register_choice(
                 "aim_profile",
                 "Aim Profile",
@@ -2275,6 +2490,15 @@ mod host_config {
             || ids.accel_min_dps.is_some_and(|id| cfg.get_float(id) != f64::from(d.accel_min_dps))
             || ids.accel_max_dps.is_some_and(|id| cfg.get_float(id) != f64::from(d.accel_max_dps))
             || ids.driver_aim_priority.is_some_and(|id| cfg.get_bool(id) != d.driver_aim_priority)
+            || ids.sniper_r2_freeze.is_some_and(|id| cfg.get_bool(id) != d.sniper_r2_freeze)
+            || ids.r2_precision.is_some_and(|id| cfg.get_bool(id) != d.r2_precision)
+            || ids.r2_precision_gain.is_some_and(|id| cfg.get_int(id) != d.r2_precision_gain.round() as i64)
+            || ids.r2_freeze_fallback.is_some_and(|id| cfg.get_int(id) != d.r2_freeze_fallback.round() as i64)
+            || ids.r2_require_l2.is_some_and(|id| cfg.get_bool(id) != d.r2_require_l2)
+            || ids.r2_use_fallback.is_some_and(|id| cfg.get_bool(id) != d.r2_use_fallback)
+            || ids.r2_precision_threshold.is_some_and(|id| cfg.get_int(id) != d.r2_precision_threshold.round() as i64)
+            || ids.r2_freeze_mode.is_some_and(|id| cfg.get_choice(id) != d.r2_freeze_mode as u32)
+            || ids.sniper_r2_threshold.is_some_and(|id| cfg.get_int(id) != d.sniper_r2_threshold.round() as i64)
             || ids.aim_profile.is_some_and(|id| cfg.get_choice(id) != d.aim_profile as u32)
             || ids.sniper_profile.is_some_and(|id| cfg.get_choice(id) != d.sniper_profile as u32)
             || ids.auto_calibrate.is_some_and(|id| cfg.get_bool(id) != d.auto_calibrate)
@@ -2341,6 +2565,33 @@ mod host_config {
         s.accel_max_dps = f32_field(ids.accel_max_dps, d.accel_max_dps, 0.0, 300.0);
         if let Some(id) = ids.driver_aim_priority {
             s.driver_aim_priority = cfg.get_bool(id);
+        }
+        if let Some(id) = ids.sniper_r2_freeze {
+            s.sniper_r2_freeze = cfg.get_bool(id);
+        }
+        if let Some(id) = ids.r2_precision {
+            s.r2_precision = cfg.get_bool(id);
+        }
+        if let Some(id) = ids.r2_precision_gain {
+            s.r2_precision_gain = cfg.get_int(id).clamp(1, 100) as f32;
+        }
+        if let Some(id) = ids.r2_freeze_fallback {
+            s.r2_freeze_fallback = cfg.get_int(id).clamp(1, 100) as f32;
+        }
+        if let Some(id) = ids.r2_require_l2 {
+            s.r2_require_l2 = cfg.get_bool(id);
+        }
+        if let Some(id) = ids.r2_use_fallback {
+            s.r2_use_fallback = cfg.get_bool(id);
+        }
+        if let Some(id) = ids.r2_precision_threshold {
+            s.r2_precision_threshold = cfg.get_int(id).clamp(0, 100) as f32;
+        }
+        if let Some(id) = ids.r2_freeze_mode {
+            s.r2_freeze_mode = FreezeMode::from_index(cfg.get_choice(id));
+        }
+        if let Some(id) = ids.sniper_r2_threshold {
+            s.sniper_r2_threshold = cfg.get_int(id).clamp(0, 100) as f32;
         }
         if let Some(id) = ids.aim_profile {
             s.aim_profile = AimProfile::from_index(cfg.get_choice(id) as i32);
@@ -2424,6 +2675,33 @@ mod host_config {
         if let Some(id) = ids.driver_aim_priority {
             cfg.set_bool(id, s.driver_aim_priority);
         }
+        if let Some(id) = ids.sniper_r2_freeze {
+            cfg.set_bool(id, s.sniper_r2_freeze);
+        }
+        if let Some(id) = ids.r2_precision {
+            cfg.set_bool(id, s.r2_precision);
+        }
+        if let Some(id) = ids.r2_precision_gain {
+            cfg.set_int(id, s.r2_precision_gain.round() as i64);
+        }
+        if let Some(id) = ids.r2_freeze_fallback {
+            cfg.set_int(id, s.r2_freeze_fallback.round() as i64);
+        }
+        if let Some(id) = ids.r2_require_l2 {
+            cfg.set_bool(id, s.r2_require_l2);
+        }
+        if let Some(id) = ids.r2_use_fallback {
+            cfg.set_bool(id, s.r2_use_fallback);
+        }
+        if let Some(id) = ids.r2_precision_threshold {
+            cfg.set_int(id, s.r2_precision_threshold.round() as i64);
+        }
+        if let Some(id) = ids.r2_freeze_mode {
+            cfg.set_choice(id, s.r2_freeze_mode as u32);
+        }
+        if let Some(id) = ids.sniper_r2_threshold {
+            cfg.set_int(id, s.sniper_r2_threshold.round() as i64);
+        }
         if let Some(id) = ids.aim_profile {
             cfg.set_choice(id, s.aim_profile as u32);
         }
@@ -2488,6 +2766,15 @@ mod host_config {
             accel_min_dps => (new_aim.start != old_aim.start, set_float, f64::from(new_aim.start)),
             accel_max_dps => (new_aim.end != old_aim.end, set_float, f64::from(new_aim.end)),
             driver_aim_priority => (new.driver_aim_priority != old.driver_aim_priority, set_bool, new.driver_aim_priority),
+            sniper_r2_freeze => (new.sniper_r2_freeze != old.sniper_r2_freeze, set_bool, new.sniper_r2_freeze),
+            r2_precision => (new.r2_precision != old.r2_precision, set_bool, new.r2_precision),
+            r2_precision_gain => (new.r2_precision_gain != old.r2_precision_gain, set_int, new.r2_precision_gain.round() as i64),
+            r2_freeze_fallback => (new.r2_freeze_fallback != old.r2_freeze_fallback, set_int, new.r2_freeze_fallback.round() as i64),
+            r2_require_l2 => (new.r2_require_l2 != old.r2_require_l2, set_bool, new.r2_require_l2),
+            r2_use_fallback => (new.r2_use_fallback != old.r2_use_fallback, set_bool, new.r2_use_fallback),
+            r2_precision_threshold => (new.r2_precision_threshold != old.r2_precision_threshold, set_int, new.r2_precision_threshold.round() as i64),
+            r2_freeze_mode => (new.r2_freeze_mode != old.r2_freeze_mode, set_choice, new.r2_freeze_mode as u32),
+            sniper_r2_threshold => (new.sniper_r2_threshold != old.sniper_r2_threshold, set_int, new.sniper_r2_threshold.round() as i64),
             aim_profile => (new.aim_profile != old.aim_profile, set_choice, new.aim_profile as u32),
             sniper_profile => (new.sniper_profile != old.sniper_profile, set_choice, new.sniper_profile as u32),
             auto_calibrate => (new.auto_calibrate != old.auto_calibrate, set_bool, new.auto_calibrate),
@@ -3011,6 +3298,26 @@ mod tests {
     }
 
     #[test]
+    fn new_files_enable_two_stage_sniper_assist_without_opting_in_existing_files() {
+        for s in [Settings::default(), Settings::parse_with_env(DEFAULT_INI, |_| None)] {
+            assert!(s.r2_precision && s.sniper_r2_freeze && s.r2_require_l2);
+            assert_eq!(s.r2_freeze_mode, FreezeMode::SniperRifles);
+            assert_eq!((s.r2_start_pct(), s.r2_precision_gain), (3.0, 15.0));
+            assert!(!s.r2_use_fallback);
+            assert_eq!((s.r2_second_stage(), s.sniper_r2_threshold), (35.0, 3.0));
+        }
+        for ini in ["[gyro]\nenabled=true", "r2_precision=false\nsniper_r2_freeze=false"] {
+            assert!(!Settings::parse_with_env(ini, |_| None).r2_assist());
+        }
+        let old = Settings::parse_with_env("sniper_r2_freeze=true\nsniper_r2_threshold=7", |_| None);
+        assert!(old.sniper_r2_freeze && !old.r2_precision);
+        assert_eq!(old.r2_start_pct(), 7.0);
+        let custom = Settings::parse_with_env("r2_precision=true\nr2_precision_threshold=12", |_| None);
+        assert!(custom.r2_precision && !custom.sniper_r2_freeze);
+        assert_eq!(custom.r2_start_pct(), 12.0);
+    }
+
+    #[test]
     fn edited_curves_persist_across_all_eight_slots_and_reset_in_isolation() {
         let old = "sensitivity_x=137\nsniper_sensitivity_y=82\naccel=2\ninvert_x=true\nother=keep\n";
         let mut text = old.to_string();
@@ -3094,7 +3401,7 @@ mod tests {
         let ini = "[gyro]\nsensitivity_x = 144\nsniper_sensitivity_x = 53\naccel = 2.2\n";
         let mut s = Settings::parse_with_env(ini, |_| None);
         assert_eq!((s.aim_profile, s.sniper_profile), (AimProfile::Custom, AimProfile::Custom));
-        assert!(!s.driver_aim_priority);
+        assert!(!s.driver_aim_priority && !s.sniper_r2_freeze);
         for rate in [1.0, 10.0, 30.0, 90.0] {
             let expected = 1.0 + 1.2 * ((rate - 5.0_f32) / 70.0).clamp(0.0, 1.0);
             assert!((s.aim_scale(rate, false) - expected).abs() < 1e-5);
@@ -3102,6 +3409,8 @@ mod tests {
         s.aim_profile = AimProfile::Responsive;
         s.sniper_profile = AimProfile::Precision;
         s.driver_aim_priority = true;
+        s.sniper_r2_freeze = true;
+        s.sniper_r2_threshold = 7.0;
         let saved = s.render_ini(ini, |_| None);
         assert_eq!(Settings::parse_with_env(&saved, |_| None), s);
         assert_eq!((s.gain_x, s.sniper_gain_x, s.accel_max), (1.44, 0.53, 2.2));
@@ -3120,9 +3429,10 @@ mod tests {
             }
             assert!(s.aim_scale(0.1, false) < last);
         }
-        let invalid = "aim_profile=unknown";
+        let invalid = "aim_profile=unknown\nsniper_r2_threshold=-1";
         let s = Settings::parse_with_env(invalid, |_| None);
         assert_eq!(s.aim_profile, AimProfile::Custom);
+        assert_eq!(s.sniper_r2_threshold, 0.0);
     }
 
     #[test]

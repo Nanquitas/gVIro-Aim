@@ -22,6 +22,7 @@ mod steering_guide;
 const OK: i32 = 0;
 const ABI_MISMATCH: i32 = 2;
 const UNAVAILABLE: i32 = 7;
+const IS_FIRST_PERSON_AIM_CAM_ACTIVE: u64 = 0xB491_3DED_09CE_CB3A;
 const PLAYER_PED: u64 = 0x6471_F11F_F69D_8A77;
 const VEHICLE_IN_USE: u64 = 0xE5D1_5782_9F6B_52FE;
 const PED_IN_SEAT: u64 = 0x8F49_AC99_44BF_22DD;
@@ -185,6 +186,7 @@ pub unsafe extern "C" fn vise_plugin_init(host: *const Host, info: *mut Info) ->
 pub extern "C" fn vise_plugin_shutdown(_host: *const Host) {
     HOST.store(ptr::null_mut(), Ordering::Release);
     pause::shutdown();
+    gyro::set_scope_view(false);
     DRIVING.store(0, Ordering::Release);
     let now = Instant::now();
     steering::update_context(false, false, true, now);
@@ -212,6 +214,10 @@ fn tick() {
     }
     let settings = config::current();
     let now = Instant::now();
+    gyro::set_scope_view(settings.enabled && settings.r2_assist() && gyro::weapon_drawn()
+        && settings.r2_freeze_mode == config::FreezeMode::ScopedWeapons
+        && !gyro::world_paused() && !menu::is_open()
+        && host.call(IS_FIRST_PERSON_AIM_CAM_ACTIVE, [], 1).is_some_and(|r| r[0] & 0xFF != 0));
     if !vehicle_types(&settings).any(|(_, _, enabled)| enabled) {
         DRIVING.store(0, Ordering::Release);
         steering::update_context(false, false, false, now);

@@ -3,7 +3,7 @@
 
 use std::ffi::CStr;
 
-use crate::config::{ActivationMode, AimProfile, DrivingMode, GyroSpace, RecenterGesture, ResponseTogglePad, Settings, SteeringMode, SteeringProfile, TouchGate};
+use crate::config::{ActivationMode, AimProfile, DrivingMode, FreezeMode, GyroSpace, RecenterGesture, ResponseTogglePad, Settings, SteeringMode, SteeringProfile, TouchGate};
 use crate::steering::VehicleMode;
 
 #[derive(Clone, Copy)]
@@ -190,6 +190,29 @@ pub(crate) static TABS: &[Tab] = &[
             (c"Stabilization (deg/s)", slider!(tightening_dps, 0.0, 20.0, 0.5)),
             (c"Smoothing (ms)", slider!(smoothing_ms, 0.0, 50.0, 2.0)),
         ]),
+        (c"Trigger Assist", &[
+            (c"R2 Assist", Value::List(
+                |s| i32::from(s.sniper_r2_freeze) + 2 * i32::from(s.r2_precision),
+                |s, i| {
+                    s.sniper_r2_freeze = matches!(i, 1 | 3);
+                    s.r2_precision = matches!(i, 2 | 3);
+                },
+                &[c"Off", c"Freeze", c"Precision", c"Precision + Freeze"],
+            )),
+            (c"R2 Weapon Filter", Value::List(
+                |s| s.r2_freeze_mode as i32, |s, i| s.r2_freeze_mode = FreezeMode::from_index(i as u32),
+                &[c"Sniper Rifles", c"Scoped Weapons", c"All Weapons"],
+            )),
+            (c"Require L2", switch!(r2_require_l2)),
+            (c"Freeze Start (%)", slider!(sniper_r2_threshold, 0.0, 100.0, 1.0)),
+            (c"Precision Start (%)", slider!(r2_precision_threshold, 0.0, 100.0, 1.0)),
+            (c"Precision Speed (%)", slider!(r2_precision_gain, 1.0, 100.0, 1.0)),
+            (c"Freeze Trigger", Value::List(
+                |s| i32::from(s.r2_use_fallback), |s, i| s.r2_use_fallback = i == 1,
+                &[c"Adaptive Stop", c"R2 Fallback"],
+            )),
+            (c"R2 Fallback (%)", slider!(r2_freeze_fallback, 1.0, 100.0, 1.0)),
+        ]),
     ]),
     (c"4 Wheels", &[
         (c"Cars & Trucks", &[
@@ -343,6 +366,14 @@ pub(crate) fn row_help(section: &CStr, label: &CStr) -> &'static CStr {
         b"Gyro Aiming" => c"Enable camera gyro when your chosen activation condition is met. Each vehicle type has its own switch for motion steering or flight.",
         b"Horizontal Sensitivity" => c"Sets how far the camera turns left or right for the same controller movement.",
         b"Vertical Sensitivity" => c"Sets how far the camera moves up or down for the same controller movement.",
+        b"R2 Assist" => c"Slow gyro aim, pause it, or use both in sequence. Stick input and firing stay active.",
+        b"R2 Weapon Filter" => c"Apply trigger assist to sniper rifles, magnified sights or all drawn weapons. Binoculars are excluded.",
+        b"Require L2" => c"Hold L2 / LT for R2 Assist. Turn off to allow any weapon matching the filter while camera gyro is active.",
+        b"Freeze Start (%)" => c"Sets when Freeze alone pauses gyro. In Precision + Freeze, use Freeze Trigger instead.",
+        b"Precision Start (%)" => c"Trigger travel that starts precision in both precision modes. Leave room before the adaptive stop.",
+        b"Precision Speed (%)" => c"Share of slow movement gain used for fine corrections. Fast movements are limited.",
+        b"Freeze Trigger" => c"In Precision + Freeze, pause at trigger resistance or select R2 Fallback to choose a fixed point. Ease back to resume precision.",
+        b"R2 Fallback (%)" => c"Choose how far to pull R2 before gyro pauses. Select R2 Fallback in Freeze Trigger to use this even on a DualSense.",
         b"Sniper Horizontal" => c"Left and right sensitivity for sniper aim and binoculars. Both use the general horizontal inversion.",
         b"Sniper Vertical" => c"Up and down sensitivity for sniper aim and binoculars. Both use the general vertical inversion.",
         b"Invert Horizontal" => c"Reverse left and right for general aim, sniper rifles and binoculars. Steering keeps its own inversion.",

@@ -19,6 +19,7 @@ Get the files from the [latest release](https://github.com/SixEyedVixen/gVIro-Ai
 | Quads, motorcycles, bicycles, boats and jet skis | No | Yes |
 | Gyro flight for planes and helicopters | No | Yes |
 | Independent aim profiles and Aim When Armed | Yes | Yes |
+| R2 Assist | Sniper Rifles and All Weapons | All three weapon filters |
 | Automatic Vehicle Response | No | Yes |
 | Settings page in the pause menu | No | Yes |
 
@@ -195,6 +196,7 @@ Keep your existing `GyroAim.ini`. Open **Pause → VISE Plugins → gVIro Aim �
 | Activation → Aim When Armed | Off | Turn it **On** to aim with gyro while driving. Draw a weapon, steer with the stick, then holster to resume gyro steering. |
 | General Aim → Aim Profile | Custom uses your previous sensitivity and acceleration. | Select **Balanced** for finer corrections and faster turns. |
 | Sniper Rifles → Sniper Profile | Custom keeps the previous sniper sensitivity and acceleration. | Select **Precision** for smaller movements through a scope. |
+| Trigger Assist → R2 Assist | Off if both switches are absent. An existing Freeze setting still works on its own. | Select **Precision + Freeze**. For the new defaults, choose **Sniper Rifles**, enable **Require L2**, set **Precision Start** to 3% and **Precision Speed** to 15%, then choose **Adaptive Stop** with **R2 Fallback** at 35%. |
 
 ### Settings scope
 
@@ -239,9 +241,45 @@ In **Aiming**, choose **Aim Profile** or **Sniper Profile**. The six sliders bel
 - **Slow and fast movement gains** multiply both axes. With Sniper Horizontal at 0.80 and Precision's factory curve, horizontal gain goes from 0.44× for small adjustments to 0.80× for fast turns, before zoom correction.
 - **Acceleration Start and End** refer to controller speed. Below Start the slow gain applies, above End the fast gain applies. The transition is linear for Custom and smooth for the three presets. Equal gains give constant sensitivity.
 
-Sniper settings apply while aiming a sniper rifle. Carrying it or aiming another weapon with a scope uses General Aim. Binoculars use the sniper axes with the general curve. **Shared Aim Settings** covers gyro space, inversion, deadzone, stabilization and smoothing.
+Sniper settings apply while aiming a sniper rifle. Carrying it or aiming another weapon with a scope uses General Aim. Binoculars use the sniper axes with the general curve. **Shared Aim Settings** covers gyro space, inversion, deadzone, stabilization and smoothing. Trigger Assist stays independent of profile selection and restoration.
 
 The original sensitivity keys seed the axes of untouched profiles. Custom also starts with the existing `accel`, `accel_min_dps` and `accel_max_dps`. Editing or restoring a profile saves its six values as a separate INI entry, for example `sniper_precision = 1, 1, 0.55, 1, 8, 60`. The order is horizontal and vertical multipliers, slow and fast gains, then start and end speeds. The prefixes are `aim_` and `sniper_` followed by the lowercase profile name.
+
+### Trigger Assist
+
+New installations use **Aiming → Trigger Assist → R2 Assist → Precision + Freeze** for **Sniper Rifles**. Hold L2 / LT and squeeze R2 / RT to 3% to slow the gyro. Keep squeezing to the adaptive stop to pause it. Without trigger feedback, the pause starts at 35%. Ease back to fine aim or release fully for normal speed. The stick, firing and binoculars are unaffected.
+
+Existing files keep their switches. If both are missing, R2 Assist stays off. A file with only `sniper_r2_freeze = true` keeps Freeze alone. The **Precision** sniper profile controls the aiming curve independently of R2 Assist.
+
+| R2 Assist | What happens when you pull R2 or RT |
+| --- | --- |
+| **Off** | Keep your usual aiming profile throughout the pull. |
+| **Freeze** | Pause gyro at **Freeze Start**. Your saved freeze threshold still applies. |
+| **Precision** | Slow down for fine corrections and keep tracking through the shot. |
+| **Precision + Freeze** (default) | Pull lightly for fine aim, then pull farther to freeze. Ease back to return to precision, squeeze again to freeze, or let go to return to normal speed. |
+
+**Require L2** is on by default. Hold L2 / LT to allow trigger assist, even if the game reports vehicle aim. Turn it off to allow R2 / RT whenever the weapon matches **R2 Weapon Filter** and camera gyro is already active. For example, choose **Activation → Weapon Held** and **All Weapons** for fine corrections with a drawn pistol without holding L2. **Hold L2** and **L2 and Weapon** still require L2 on foot. The toggle cannot enable camera gyro during gyro steering or override the touchpad gate.
+
+**Precision Start** defaults to 3% travel in both precision modes. Raise it if resting a finger slows your aim. **Freeze Start** affects Freeze alone and also defaults to 3%. Zero reacts to the first nonzero sample. At a 3% start, release below 1.5% to return to normal speed.
+
+**Precision Speed** starts at 15% of the profile's slow gain. Acceleration is suspended. Even a fast sweep approaches a limit of 1.8 degrees per second at this setting, before scope adjustments. Lower it for smaller corrections or raise it to track moving targets.
+
+In **Precision + Freeze**, choose **Freeze Trigger** to decide when the gyro pauses.
+
+| Freeze Trigger | Behavior |
+| --- | --- |
+| **Adaptive Stop** (default) | Freeze when the DualSense reports resistance. Ease off the stop to resume precision. Without supported feedback the plugin uses **R2 Fallback (%)**. |
+| **R2 Fallback** | Always use the chosen percentage of R2 travel, even on a DualSense. This lets you keep adjusting aim through the first resistance. |
+
+**R2 Fallback (%)** defaults to 35%. To keep aiming past resistance at 25%, try **Freeze Trigger → R2 Fallback** and set the slider to **70%**. The gyro freezes at 70%. Ease below 68% while keeping R2 partly pressed to return to precision. Squeeze to 70% to freeze again. This only changes gyro input. It leaves the trigger effect and the game's firing point alone.
+
+The small gap prevents flicker near the threshold. It is at most two percentage points and shrinks for closely spaced thresholds. The effective fallback stays at least one point above **Precision Start** where possible. At 100% Precision Start there is no fine-aim range. Brief losses of adaptive feedback during recoil are ignored for up to 8 ms before analog travel takes over.
+
+| R2 Weapon Filter | When it applies |
+| --- | --- |
+| **Sniper Rifles** (default) | With a sniper rifle drawn, regardless of optic or zoom. |
+| **Scoped Weapons** | While looking through a magnified scope on any weapon. Shoulder aim, red dots and holographic sights are excluded. This needs the camera signal from VISE or PengVIn. Without it this mode stays inactive. |
+| **All Weapons** | With any weapon drawn, including pistols and weapons with iron sights or red dots. |
 
 ## Configuration (`GyroAim.ini`)
 
@@ -263,6 +301,15 @@ Environment variables `LARP_DS_GYRO_*` override values from `GyroAim.ini` when s
 | `sensitivity_y` | `LARP_DS_GYRO_Y` | `100` | Vertical sensitivity (`1`–`300`%) |
 | `aim_profile` | `LARP_DS_GYRO_AIM_PROFILE` | `balanced` | General aim curve. Choose `custom`, `precision`, `balanced` or `responsive`. |
 | `sniper_profile` | `LARP_DS_GYRO_SNIPER_PROFILE` | `precision` | Independent curve while aiming a sniper rifle. Same choices as `aim_profile`. |
+| `sniper_r2_freeze` | `LARP_DS_GYRO_SNIPER_R2_FREEZE` | `true` | Pause camera gyro on physical R2 / RT travel when the filter and L2 condition match. Stick input, firing and binoculars are unaffected. |
+| `r2_precision` | `LARP_DS_GYRO_R2_PRECISION` | `true` | Enable fine corrections. Set both this and `sniper_r2_freeze` to true for Precision + Freeze. |
+| `r2_require_l2` | `LARP_DS_GYRO_R2_REQUIRE_L2` | `true` | Require L2 / LT for every R2 Assist mode. Set to `false` to follow the weapon filter whenever camera gyro is active. |
+| `r2_precision_threshold` | `LARP_DS_GYRO_R2_PRECISION_THRESHOLD` | `3` | Trigger travel that starts Precision and Precision + Freeze (0–100%). |
+| `r2_precision_gain` | `LARP_DS_GYRO_R2_PRECISION_GAIN` | `15` | Precision speed as a share of slow gain (1–100%). |
+| `r2_use_fallback` | `LARP_DS_GYRO_R2_USE_FALLBACK` | `false` | Select the manual R2 Fallback instead of the controller's adaptive stop for Precision + Freeze. |
+| `r2_freeze_fallback` | `LARP_DS_GYRO_R2_FREEZE_FALLBACK` | `35` | Freeze point as a percentage of travel (1–100%) when R2 Fallback is selected or adaptive feedback is unavailable. |
+| `r2_freeze_mode` | `LARP_DS_GYRO_R2_FREEZE_MODE` | `sniper_rifles` | `sniper_rifles`, `scoped_weapons` (VISE or PengVIn), or `all_weapons` |
+| `sniper_r2_threshold` | `LARP_DS_GYRO_SNIPER_R2_THRESHOLD` | `3` | Trigger travel that starts Freeze alone. Use `0` for the first nonzero sample or raise it if resting your finger pauses aim. Release slightly below the threshold to resume. |
 | `sniper_sensitivity_x` | `LARP_DS_GYRO_SNIPER_X` | `100` | Horizontal sensitivity while aiming a sniper rifle with L2 / LT (`1`–`300`%). If the line is missing, `sensitivity_x` is used |
 | `sniper_sensitivity_y` | `LARP_DS_GYRO_SNIPER_Y` | `100` | The same for vertical. If the line is missing, `sensitivity_y` is used |
 | `invert_x` | `LARP_DS_GYRO_INVERT_X` | `false` | Invert horizontal gyro axis (also for sniper rifles) |

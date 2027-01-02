@@ -335,6 +335,54 @@ mod tests {
     }
 
     #[test]
+    fn trigger_freeze_choices_round_trip_without_changing_the_enable_switch() {
+        use config::FreezeMode;
+        let entries: Vec<_> = settings_ui::tab_sections_rows(0)
+            .filter(|(section, _)| *section == c"Trigger Assist")
+            .map(|(_, &(name, entry))| (name, entry)).collect();
+        assert!(entries.iter().map(|(name, _)| *name).eq([c"R2 Assist", c"R2 Weapon Filter", c"Require L2", c"Freeze Start (%)", c"Precision Start (%)", c"Precision Speed (%)", c"Freeze Trigger", c"R2 Fallback (%)"]));
+        let Value::List(get, set, choices) = entries[1].1 else { panic!("expected freeze modes") };
+        assert_eq!(choices, &[c"Sniper Rifles", c"Scoped Weapons", c"All Weapons"]);
+        let old = "[gyro]\nsniper_r2_freeze = true\nsniper_r2_threshold = 7\n";
+        let mut s = Settings::parse_with_env(old, |_| None);
+        assert_eq!(s.r2_freeze_mode, FreezeMode::SniperRifles);
+        let Value::Bool(required, require) = entries[2].1 else { panic!("expected L2 gate") };
+        assert!(required(s));
+        require(&mut s, false);
+        assert_eq!(entries[4].1.edit_float(&mut s, 12.0), Some(12.0));
+        let Value::List(source, select, options) = entries[6].1 else { panic!("expected freeze trigger") };
+        assert_eq!(options, &[c"Adaptive Stop", c"R2 Fallback"]);
+        assert_eq!(source(s), 0);
+        select(&mut s, 1);
+        assert_eq!(entries[7].1.edit_float(&mut s, 70.0), Some(70.0));
+        let Value::List(read, change, kinds) = entries[0].1 else { panic!("expected assist modes") };
+        assert_eq!(read(s), 1);
+        assert_eq!(kinds.len(), 4);
+        for i in [0, 2, 3, 1] {
+            change(&mut s, i);
+            let saved = Settings::parse_with_env(&s.render_ini(old, |_| None), |_| None);
+            assert_eq!(read(saved), i);
+            assert!(!required(saved));
+            assert_eq!(source(saved), 1);
+            assert_eq!(saved.r2_freeze_fallback, 70.0);
+            assert_eq!(saved.r2_start_pct(), if i >= 2 { 12.0 } else { 7.0 });
+            assert_eq!(saved.r2_precision, i >= 2);
+            assert_eq!(saved.sniper_r2_freeze, matches!(i, 1 | 3));
+        }
+        for (index, key) in ["sniper_rifles", "scoped_weapons", "all_weapons"].iter().enumerate() {
+            set(&mut s, index as i32);
+            assert_eq!(get(s), index as i32);
+            let ini = s.render_ini(old, |_| None);
+            assert!(ini.contains(&format!("r2_freeze_mode = {key}")));
+            let saved = Settings::parse_with_env(&ini, |_| None);
+            assert_eq!(saved.r2_freeze_mode, s.r2_freeze_mode);
+            assert!(saved.sniper_r2_freeze);
+            assert_eq!(saved.sniper_r2_threshold, 7.0);
+        }
+        assert_eq!(Settings::parse_with_env("r2_freeze_mode = unknown", |_| None).r2_freeze_mode, FreezeMode::SniperRifles);
+    }
+
+    #[test]
     fn both_overlays_can_expose_steering_mode_and_touch_gate() {
         let expected = [c"Aiming", c"4 Wheels", c"2 Wheels", c"Marine", c"Aircraft", c"Other", c"Remapping"];
         assert!(TABS.iter().map(|(tab, _)| *tab).eq(expected));

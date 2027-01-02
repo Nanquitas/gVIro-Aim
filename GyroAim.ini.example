@@ -34,6 +34,24 @@ invert_y = false
 sniper_sensitivity_x = 100
 sniper_sensitivity_y = 100
 
+# R2 Assist starts in Precision + Freeze for sniper rifles.
+# With L2 held, a 3% pull slows gyro. Trigger resistance pauses it (35% without feedback).
+# Require L2 / LT by default. Set false to use the weapon filter whenever camera gyro is active.
+# Freeze alone starts at sniper_r2_threshold. Both precision modes start at r2_precision_threshold.
+# In Precision + Freeze, ease off the stop to resume fine aim without releasing R2.
+# Set r2_use_fallback to true to use a fixed R2 position even with adaptive triggers.
+# r2_freeze_mode = sniper_rifles | scoped_weapons (VISE or PengVIn) | all_weapons
+# Threshold is physical R2 / RT travel (0 = first nonzero reading, 100 = full press).
+sniper_r2_freeze = true
+r2_require_l2 = true
+r2_precision = true
+r2_precision_threshold = 3
+r2_precision_gain = 15
+r2_use_fallback = false
+r2_freeze_fallback = 35
+r2_freeze_mode = sniper_rifles
+sniper_r2_threshold = 3
+
 # Each category saves independent edits to custom, precision, balanced and responsive.
 aim_profile = balanced
 sniper_profile = precision

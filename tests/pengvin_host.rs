@@ -645,6 +645,15 @@ fn the_mod_works_from_loading_to_shutdown() {
     assert_eq!(config_val("sensitivity_x"), Some(ConfigVal::Int(175)));
     set_user_config("invert_x", ConfigVal::Bool(true));
     assert!((config::current().gains(false)[0] + 1.75).abs() < 1e-5);
+    set_user_config("r2_require_l2", ConfigVal::Bool(false));
+    assert!(!config::current().r2_require_l2);
+    assert!(!config::current().r2_use_fallback);
+    set_user_config("r2_use_fallback", ConfigVal::Bool(true));
+    assert!(config::current().r2_use_fallback);
+    set_user_config("r2_precision_threshold", ConfigVal::Int(12));
+    assert_eq!(config::current().r2_precision_threshold, 12.0);
+    set_user_config("r2_freeze_mode", ConfigVal::Choice(1));
+    assert_eq!(config::current().r2_freeze_mode, config::FreezeMode::ScopedWeapons);
     set_user_config("sniper_sensitivity_x", ConfigVal::Int(45));
     // Horizontal inversion applies to both categories, even when the profile changes.
     assert!((config::current().gains(true)[0] + 0.45).abs() < 1e-5);

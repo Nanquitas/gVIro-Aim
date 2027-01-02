@@ -12,7 +12,7 @@
 use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::time::{Duration, Instant};
 
-use crate::config::{ActivationMode, DrivingMode, GyroSpace, Settings};
+use crate::config::{ActivationMode, DrivingMode, FreezeMode, GyroSpace, Settings};
 use crate::remap::GameCtx;
 
 pub const RIGHT_STICK_BUTTON: u32 = 1 << 7;
@@ -80,7 +80,7 @@ const TS_SCALE_MAX: f32 = 4.0;
 const AUTO_CAL_MAX_BIAS_DPS: f32 = 15.0;
 
 static DRIVING_SEAT: AtomicBool = AtomicBool::new(false);
-// Publish the weapon type and binocular flag as a single snapshot.
+// Publish a single snapshot so switching to binoculars can never freeze R2.
 const HELD: u8 = 1;
 const RIFLE: u8 = 2;
 const BINOCULARS: u8 = 4;
@@ -88,6 +88,22 @@ static WEAPON: AtomicU8 = AtomicU8::new(0);
 static WEAPON_DETECTION_READY: AtomicBool = AtomicBool::new(false);
 static WORLD_PAUSED: AtomicBool = AtomicBool::new(false);
 static VEHICLE_AIM: AtomicBool = AtomicBool::new(false);
+
+// Camera natives run on the script thread. A stopped host must not leave the
+// input thread treating the last scope view as active indefinitely.
+static SCOPE_START: std::sync::LazyLock<Instant> = std::sync::LazyLock::new(Instant::now);
+static SCOPE_UNTIL_MS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+#[cfg(any(pengvin, feature = "vise"))]
+pub(crate) fn set_scope_view(active: bool) {
+    let until = if active { SCOPE_START.elapsed().as_millis() as u64 + 150 } else { 0 };
+    SCOPE_UNTIL_MS.store(until, Ordering::Relaxed);
+}
+
+fn scope_view() -> bool {
+    let until = SCOPE_UNTIL_MS.load(Ordering::Relaxed);
+    until != 0 && SCOPE_START.elapsed().as_millis() < u128::from(until)
+}
 
 /// The remap layer's game context, packed so readers never see a half-updated mix.
 /// Stays "unknown" until `game.rs` has read the game for the first time.
@@ -100,6 +116,11 @@ pub fn set_driving_seat(driving: bool) {
 pub fn set_weapon(held: bool, sniper: bool, binoculars: bool) {
     let kind = if sniper { RIFLE } else if binoculars { BINOCULARS } else { 0 };
     WEAPON.store(u8::from(held) | kind, Ordering::Release);
+}
+
+#[cfg(all(not(pengvin), feature = "vise"))]
+pub(crate) fn weapon_drawn() -> bool {
+    WEAPON.load(Ordering::Acquire) & (HELD | BINOCULARS) == HELD
 }
 
 pub fn sniper_held() -> bool {
@@ -144,7 +165,13 @@ pub struct SampleContext {
     pub in_driving_seat: bool,
     pub weapon_held: bool,
     pub sniper_held: bool,
+    pub scope_view: bool,
     pub binoculars: bool,
+    /// Physical trigger travel before digital thresholds and remapping.
+    pub r2: f32,
+    /// Some(false) while approaching an adaptive stop, Some(true) at or past it.
+    /// Other pads and input paths without feedback use analog travel instead.
+    pub r2_stop: Option<bool>,
     pub weapon_detection_ready: bool,
     pub paused: bool,
     pub touched: bool,
@@ -161,7 +188,10 @@ impl SampleContext {
             in_driving_seat: DRIVING_SEAT.load(Ordering::Acquire),
             weapon_held: weapon & HELD != 0,
             sniper_held: weapon & RIFLE != 0,
+            scope_view: scope_view(),
             binoculars: weapon & BINOCULARS != 0,
+            r2: 0.0,
+            r2_stop: None,
             weapon_detection_ready: WEAPON_DETECTION_READY.load(Ordering::Acquire),
             paused: WORLD_PAUSED.load(Ordering::Acquire),
             touched,
@@ -638,6 +668,47 @@ impl TimestampHealth {
     }
 }
 
+/// Only the second stage of Precision + Freeze uses the adaptive stop.
+/// Remember its first contact for this pull, never the deepest squeeze.
+#[derive(Default)]
+struct TriggerStop {
+    contact_pct: Option<f32>,
+    missing_since: Option<Instant>,
+}
+
+impl TriggerStop {
+    fn frozen(&mut self, settings: &Settings, ctx: SampleContext, was_frozen: bool, now: Instant) -> bool {
+        let travel = ctx.r2 * 100.0;
+        let feedback = if settings.r2_use_fallback { None } else { ctx.r2_stop };
+        if feedback.is_some() || settings.r2_use_fallback {
+            self.missing_since = None;
+        }
+        let stop = match feedback {
+            Some(true) => *self.contact_pct.get_or_insert(travel),
+            Some(false) => {
+                // The controller positively reports that the finger is before
+                // the resistance point, even when travel exceeds the fallback.
+                self.contact_pct = None;
+                return ctx.r2 >= 1.0;
+            }
+            None => {
+                if !settings.r2_use_fallback && was_frozen && self.contact_pct.is_some() {
+                    // Recoil can briefly replace the adaptive effect. Ignore
+                    // a dropped report, then let analog travel take over.
+                    let since = *self.missing_since.get_or_insert(now);
+                    if now.saturating_duration_since(since) < Duration::from_millis(8) {
+                        return true;
+                    }
+                }
+                *self = Self::default();
+                settings.r2_second_stage()
+            }
+        };
+        let threshold = if was_frozen { settings.r2_resume_pct(stop) } else { stop };
+        travel >= threshold
+    }
+}
+
 pub struct Tracker {
     cal: ImuCalibration,
     settings: Settings,
@@ -653,6 +724,9 @@ pub struct Tracker {
     stillness: StillnessBias,
     driving_toggle_on: bool,
     prev_r3_down: bool,
+    trigger_stop: TriggerStop,
+    trigger_frozen: bool,
+    trigger_precision: bool,
 }
 
 impl Tracker {
@@ -672,6 +746,9 @@ impl Tracker {
             stillness: StillnessBias::default(),
             driving_toggle_on: false,
             prev_r3_down: false,
+            trigger_stop: TriggerStop::default(),
+            trigger_frozen: false,
+            trigger_precision: false,
         }
     }
 
@@ -750,7 +827,7 @@ impl Tracker {
         touched: bool,
         now: Instant,
     ) -> (Option<Motion>, Option<SonyImu>) {
-        let Some((gyro_off, accel_off, tick, ts_kind)) = sony_sensor_layout(pad, data, bluetooth) else {
+        let Some((gyro_off, accel_off, tick, ts_kind, r2)) = sony_sensor_layout(pad, data, bluetooth) else {
             self.reset_timing();
             return (None, None);
         };
@@ -765,7 +842,7 @@ impl Tracker {
             self.cal.accel[1].rate(signed(data, accel_off + 2)),
             self.cal.accel[2].rate(signed(data, accel_off + 4)),
         ];
-        let ctx = SampleContext::from_globals(touched);
+        let ctx = SampleContext { r2, r2_stop: adaptive_stop(pad, data, bluetooth), ..SampleContext::from_globals(touched) };
         let dt_s = dt_step.unwrap_or_default().as_secs_f32();
         let motion = self.process_sample(raw_gyro, Some(raw_accel), dt_step, l2, r3_down, ctx, now);
         let cal_gyro = [
@@ -808,7 +885,7 @@ impl Tracker {
         ctx: SampleContext,
         now: Instant,
     ) -> Option<Motion> {
-        let Some((gyro_off, accel_off, tick, ts_kind)) = sony_sensor_layout(pad, data, bluetooth) else {
+        let Some((gyro_off, accel_off, tick, ts_kind, r2)) = sony_sensor_layout(pad, data, bluetooth) else {
             self.reset_active();
             self.tick_initialized = false;
             self.last_sample = None;
@@ -825,6 +902,7 @@ impl Tracker {
             self.cal.accel[1].rate(signed(data, accel_off + 2)),
             self.cal.accel[2].rate(signed(data, accel_off + 4)),
         ];
+        let ctx = SampleContext { r2, r2_stop: adaptive_stop(pad, data, bluetooth), ..ctx };
         self.process_sample(raw_gyro, Some(raw_accel), dt_step, l2, r3_down, ctx, now)
     }
 
@@ -906,6 +984,9 @@ impl Tracker {
     }
 
     fn reset_active(&mut self) {
+        self.trigger_stop = TriggerStop::default();
+        self.trigger_frozen = false;
+        self.trigger_precision = false;
         self.last_active = None;
         self.filtered = (0.0, 0.0);
     }
@@ -1071,6 +1152,33 @@ impl Tracker {
         let l2_down = self.l2_held(l2, now);
         let aiming = ctx.vehicle_aim || l2_down;
         let sniper = (ctx.sniper_held || ctx.binoculars) && aiming;
+        // The first threshold controls entry into assistance. Releasing
+        // the second stage must restore precision without leaving the first.
+        let engaged = self.settings.r2_assist() && !ctx.binoculars
+            && (!self.settings.r2_require_l2 || l2_down)
+            && match self.settings.r2_freeze_mode {
+                FreezeMode::SniperRifles => ctx.sniper_held,
+                FreezeMode::ScopedWeapons => ctx.weapon_held && ctx.scope_view,
+                FreezeMode::AllWeapons => ctx.weapon_held,
+            }
+            && trigger_pressed(ctx.r2, self.settings.r2_start_pct(), self.trigger_frozen || self.trigger_precision);
+        self.trigger_frozen = if engaged && self.settings.sniper_r2_freeze && self.settings.r2_precision {
+            self.trigger_stop.frozen(&self.settings, ctx, self.trigger_frozen, now)
+        } else {
+            self.trigger_stop = TriggerStop::default();
+            engaged && self.settings.sniper_r2_freeze
+        };
+        let precision = engaged && self.settings.r2_precision && !self.trigger_frozen;
+        if self.trigger_precision != precision {
+            // Never replay the slow filter tail at full speed on release.
+            self.filtered = (0.0, 0.0);
+            self.trigger_precision = precision;
+        }
+        if self.trigger_frozen {
+            self.last_active = Some(now);
+            self.filtered = (0.0, 0.0);
+            return None;
+        }
         let active_dt = self
             .last_active
             .map(|t| now.saturating_duration_since(t))
@@ -1109,7 +1217,16 @@ impl Tracker {
         }
         // Binoculars use the sniper axes but retain the general response curve.
         let [gain_x, gain_y] = self.settings.gains(sniper);
-        let accel = self.settings.aim_scale(x.hypot(y), ctx.sniper_held && aiming);
+        let accel = if self.trigger_precision {
+            // Use the slow end of the selected curve, even for a fast sweep.
+            // Limit the vector as a whole to preserve direction and the X/Y ratio.
+            let fine = self.settings.aim_tuning(sniper).fine;
+            let speed = (x * gain_x).hypot(y * gain_y) * fine;
+            let fraction = self.settings.r2_precision_gain / 100.0;
+            fine * fraction / (1.0 + (speed / 12.0).powi(2)).sqrt()
+        } else {
+            self.settings.aim_scale(x.hypot(y), ctx.sniper_held && aiming)
+        };
         let scale = active_dt.unwrap_or_default().as_secs_f32()
             * (std::f32::consts::PI / 180.0)
             * accel;
@@ -1120,34 +1237,56 @@ impl Tracker {
     }
 }
 
+// Leave up to two percentage points between press and release. Even a
+// zero threshold must release at rest, and 100% must accept a full press.
+fn trigger_pressed(travel: f32, threshold_pct: f32, frozen: bool) -> bool {
+    let release = Settings::trigger_release_pct(threshold_pct);
+    let threshold = if frozen { release } else { threshold_pct };
+    travel > 0.0 && travel >= threshold / 100.0
+}
+
 /// Whether `data` carries a full Sony IMU report (not a short button report).
 #[cfg(pengvin)]
 pub(crate) fn has_sony_sensor_layout(pad: Sony, data: &[u8], bluetooth: bool) -> bool {
     sony_sensor_layout(pad, data, bluetooth).is_some()
 }
 
+// Called only for validated full reports. Bluetooth has an extra header byte.
+// Feedback status describes the trigger motor, not the game's fire event.
+fn adaptive_stop(pad: Sony, report: &[u8], bluetooth: bool) -> Option<bool> {
+    if pad != Sony::DualSense { return None; }
+    let offset = usize::from(bluetooth);
+    let kind = report[48 + offset] & 0x0f;
+    let status = report[42 + offset] >> 4;
+    match (kind, status) {
+        (1 | 2, 0) => Some(false),
+        (1 | 2, 1) | (2, 2) => Some(true),
+        _ => None,
+    }
+}
+
 fn sony_sensor_layout(
     pad: Sony,
     data: &[u8],
     bluetooth: bool,
-) -> Option<(usize, usize, u32, TimestampKind)> {
+) -> Option<(usize, usize, u32, TimestampKind, f32)> {
     let report_id = *data.first()?;
     match (pad, bluetooth, report_id, data.len()) {
         (Sony::DualSense, false, 0x01, 64..) => {
             let tick = u32::from_le_bytes([data[28], data[29], data[30], data[31]]);
-            Some((16, 22, tick, TimestampKind::DualSense3Mhz))
+            Some((16, 22, tick, TimestampKind::DualSense3Mhz, f32::from(data[6]) / 255.0))
         }
         (Sony::DualSense, true, 0x31, 78..) => {
             let tick = u32::from_le_bytes([data[29], data[30], data[31], data[32]]);
-            Some((17, 23, tick, TimestampKind::DualSense3Mhz))
+            Some((17, 23, tick, TimestampKind::DualSense3Mhz, f32::from(data[7]) / 255.0))
         }
         (Sony::DualShock4, false, 0x01, 25..) => {
             let tick = u32::from(u16::from_le_bytes([data[10], data[11]]));
-            Some((13, 19, tick, TimestampKind::Ds4Tick))
+            Some((13, 19, tick, TimestampKind::Ds4Tick, f32::from(data[9]) / 255.0))
         }
         (Sony::DualShock4, true, 0x11, 27..) => {
             let tick = u32::from(u16::from_le_bytes([data[12], data[13]]));
-            Some((15, 21, tick, TimestampKind::Ds4Tick))
+            Some((15, 21, tick, TimestampKind::Ds4Tick, f32::from(data[11]) / 255.0))
         }
         _ => None,
     }
@@ -1179,6 +1318,8 @@ mod tests {
 
     fn raw_settings() -> Settings {
         Settings {
+            sniper_r2_freeze: false,
+            r2_precision: false,
             aim_profile: crate::config::AimProfile::Custom,
             sniper_profile: crate::config::AimProfile::Custom,
             smoothing_ms: 0.0,
@@ -1231,6 +1372,334 @@ mod tests {
         pad.settings.touch_gate = crate::config::TouchGate::Off.cycle(2);
         ctx.touched = true;
         assert!(!pad.update_activation(0.0, false, ctx, now));
+    }
+
+    #[test]
+    fn analog_freeze_uses_physical_travel_on_wired_and_wireless_reports() {
+        for (pad, bt, id, index) in [
+            (Sony::DualSense, false, 1, 6), (Sony::DualSense, true, 0x31, 7),
+            (Sony::DualShock4, false, 1, 9), (Sony::DualShock4, true, 0x11, 11),
+        ] {
+            let mut data = [0; 78];
+            data[0] = id;
+            data[index] = 8;
+            let travel = sony_sensor_layout(pad, &data, bt).unwrap().4;
+            assert!(trigger_pressed(travel, 3.0, false));
+            assert!(!trigger_pressed(travel, 4.0, false));
+        }
+        assert!(trigger_pressed(0.001, 0.0, false));
+        assert!(!trigger_pressed(0.0, 0.0, true));
+        assert!(trigger_pressed(1.0, 100.0, false));
+        assert!(!trigger_pressed(0.02, 3.0, false));
+        assert!(trigger_pressed(0.02, 3.0, true));
+        assert!(!trigger_pressed(0.01, 3.0, true));
+    }
+
+    #[test]
+    fn default_sniper_assist_starts_at_three_percent_then_uses_the_stop_or_fallback() {
+        for feedback in [true, false] {
+            let start = Instant::now();
+            let mut pad = Tracker::new(ImuCalibration::default(), Settings::default());
+            for (i, (travel, fine, frozen)) in [
+                (0.02, false, false), (0.03, true, false), (0.24, true, false),
+                (0.25, !feedback, feedback), (0.35, false, true), (0.20, true, false),
+                (0.0, false, false),
+            ].into_iter().enumerate() {
+                let ms = (i as u64 + 1) * 4;
+                let ctx = SampleContext {
+                    sniper_held: true, weapon_held: true, r2: travel,
+                    r2_stop: feedback.then_some(travel >= 0.25), ..Default::default()
+                };
+                pad.sample_sdl_with_context([0.0; 3], None, ms * 1_000_000, 1.0, false,
+                    ctx, start + Duration::from_millis(ms));
+                assert_eq!((pad.trigger_precision, pad.trigger_frozen), (fine, frozen));
+            }
+        }
+    }
+
+    #[test]
+    fn freeze_alone_only_affects_snipers_in_ads_and_releases_without_a_filter_tail() {
+        let start = Instant::now();
+        let mut pad = Tracker::new(ImuCalibration::default(), Settings {
+            sniper_r2_freeze: true, smoothing_ms: 20.0,
+            activation: ActivationMode::AlwaysOn, ..raw_settings()
+        });
+        let mut ctx = SampleContext { sniper_held: true, ..Default::default() };
+        let mut report = |ms, l2, r2, rate, ctx| {
+            let now = start + Duration::from_millis(ms);
+            pad.sample_sdl_with_context([0.0, rate, 0.0], None, ms * 1_000_000,
+                l2, false, SampleContext { r2, ..ctx }, now).map(|mut m| m.drain(now)[0])
+        };
+        report(4, 1.0, 0.0, 0.0, ctx);
+        assert!(report(8, 1.0, 0.02, 1.0, ctx).unwrap().abs() > 0.0);
+        assert_eq!(report(12, 1.0, 0.03, 1.0, ctx), None);
+        assert_eq!(report(16, 1.0, 0.02, 1.0, ctx), None);
+        assert_eq!(report(20, 1.0, 0.0, 0.0, ctx), Some(0.0));
+        assert!(report(24, 1.0, 0.0, 1.0, ctx).unwrap().abs() > 0.0);
+        assert!(report(28, 0.0, 1.0, 1.0, ctx).is_some());
+        assert_eq!(report(32, 1.0, 1.0, 1.0, ctx), None);
+        ctx.sniper_held = false;
+        assert!(report(36, 1.0, 1.0, 1.0, ctx).is_some());
+        ctx.binoculars = true;
+        assert!(report(40, 1.0, 1.0, 1.0, ctx).is_some());
+    }
+
+    #[test]
+    fn freeze_modes_use_weapon_type_or_the_active_view_and_exclude_binoculars() {
+        let start = Instant::now();
+        for (mode, expected) in [
+            (FreezeMode::SniperRifles, [false, false, true, true]),
+            (FreezeMode::ScopedWeapons, [false, true, false, true]),
+            (FreezeMode::AllWeapons, [true; 4]),
+        ] {
+            let mut pad = Tracker::new(ImuCalibration::default(), Settings {
+                activation: ActivationMode::AlwaysOn, sniper_r2_freeze: true, r2_freeze_mode: mode, ..raw_settings()
+            });
+            let mut step = 0;
+            let mut frozen = |l2, ctx| {
+                step += 1;
+                pad.sample_sdl_with_context([0.0; 3], None, step * 4_000_000, l2, false,
+                    SampleContext { r2: 0.2, ..ctx }, start + Duration::from_millis(step * 4));
+                pad.trigger_frozen
+            };
+            for (i, expect) in expected.into_iter().enumerate() {
+                let ctx = SampleContext { weapon_held: true, sniper_held: i >= 2, scope_view: i % 2 == 1, ..Default::default() };
+                assert_eq!(frozen(1.0, ctx), expect, "{mode:?} {ctx:?}");
+                assert!(!frozen(0.0, ctx));
+            }
+            assert!(!frozen(1.0, SampleContext { binoculars: true, weapon_held: true, scope_view: true, ..Default::default() }));
+            assert!(!frozen(1.0, SampleContext { scope_view: true, ..Default::default() }));
+        }
+    }
+
+    #[test]
+    fn r2_gate_is_independent_of_camera_activation_and_the_weapon_filter() {
+        let start = Instant::now();
+        for (freeze, precision) in [(true, false), (false, true), (true, true)] {
+            for require_l2 in [false, true] {
+                for (mode, sniper, scoped, matches) in [
+                    (FreezeMode::SniperRifles, true, false, true),
+                    (FreezeMode::SniperRifles, false, true, false),
+                    (FreezeMode::ScopedWeapons, true, false, false),
+                    (FreezeMode::ScopedWeapons, false, true, true),
+                    (FreezeMode::AllWeapons, false, false, true),
+                ] {
+                    let settings = Settings {
+                        activation: ActivationMode::AlwaysOn, r2_freeze_mode: mode,
+                        r2_require_l2: require_l2, sniper_r2_freeze: freeze,
+                        r2_precision: precision, ..raw_settings()
+                    };
+                    let mut pad = Tracker::new(ImuCalibration::default(), settings);
+                    let ctx = SampleContext {
+                        weapon_held: true, weapon_detection_ready: true,
+                        sniper_held: sniper, scope_view: scoped, ..Default::default()
+                    };
+                    let mut ms = 0;
+                    let mut check = |l2, r2, ctx, eligible| {
+                        ms += 4;
+                        pad.sample_sdl_with_context([0.0; 3], None, ms * 1_000_000, l2, false,
+                            SampleContext { r2, ..ctx }, start + Duration::from_millis(ms));
+                        let frozen = eligible && freeze && (!precision || r2 >= 0.35);
+                        assert_eq!(pad.trigger_frozen, frozen);
+                        assert_eq!(pad.trigger_precision, eligible && precision && !frozen);
+                    };
+                    check(0.0, 0.2, ctx, matches && !require_l2);
+                    check(1.0, 0.2, ctx, matches);
+                    check(1.0, 0.7, ctx, matches);
+                    check(0.0, 0.7, SampleContext { vehicle_aim: true, ..ctx }, matches && !require_l2);
+                    check(0.0, 0.7, SampleContext { binoculars: true, ..ctx }, false);
+                    check(0.0, 0.7, SampleContext { steering_live: true, in_driving_seat: true, ..ctx }, false);
+                    check(0.0, 0.7, SampleContext { paused: true, ..ctx }, false);
+                    check(0.0, 0.7, SampleContext::default(), false);
+                    let mut l2_only = Tracker::new(ImuCalibration::default(), Settings {
+                        activation: ActivationMode::L2Hold, ..settings
+                    });
+                    l2_only.sample_sdl_with_context([0.0; 3], None, 4_000_000, 0.0, false,
+                        SampleContext { r2: 0.7, ..ctx }, start);
+                    assert!(!l2_only.trigger_frozen && !l2_only.trigger_precision);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn both_precision_modes_ignore_resting_pressure_and_release_with_hysteresis() {
+        let start = Instant::now();
+        for freeze in [false, true] {
+            let mut pad = Tracker::new(ImuCalibration::default(), Settings {
+                activation: ActivationMode::AlwaysOn, sniper_r2_freeze: freeze, r2_precision: true,
+                sniper_r2_threshold: 5.0, r2_precision_threshold: 10.0, ..raw_settings()
+            });
+            for (i, (r2, expected)) in [
+                (0.05, false), (0.099, false), (0.10, true), (0.24, true),
+                (0.09, true), (0.079, false), (0.09, false),
+            ].into_iter().enumerate() {
+                let ms = (i as u64 + 1) * 4;
+                let ctx = SampleContext { r2, sniper_held: true, ..Default::default() };
+                pad.sample_sdl_with_context([0.0; 3], None, ms * 1_000_000, 1.0, false,
+                    ctx, start + Duration::from_millis(ms));
+                assert_eq!(pad.trigger_precision, expected);
+                assert!(!pad.trigger_frozen);
+            }
+        }
+    }
+
+    #[test]
+    fn dualsense_stop_has_priority_and_one_missing_report_does_not_reopen_the_gyro() {
+        for bt in [false, true] {
+            for (kind, status) in [(1, 1), (2, 1), (2, 2)] {
+                let mut pad = Tracker::new(ImuCalibration::default(), Settings {
+                    r2_precision: true, sniper_r2_freeze: true, ..raw_settings()
+                });
+                let start = Instant::now();
+                let mut sample = |ms: u32, travel: u8, kind: u8, status: u8| {
+                    let offset = usize::from(bt);
+                    let mut data = [0; 78];
+                    data[offset..64 + offset].copy_from_slice(&dualsense_usb(0, -160));
+                    if bt { data[0] = 0x31; }
+                    data[6 + offset] = travel;
+                    data[28 + offset..32 + offset].copy_from_slice(&(ms * 3000).to_le_bytes());
+                    data[42 + offset] = status << 4;
+                    data[48 + offset] = 0x20 | kind;
+                    let ctx = SampleContext { sniper_held: true, ..Default::default() };
+                    let now = start + Duration::from_millis(ms.into());
+                    pad.sample_sony_with_context(Sony::DualSense, &data, bt, 1.0, false, ctx, now)
+                        .map(|mut m| m.drain(now)[0].to_degrees().abs())
+                };
+                sample(1, 0, kind, 0);
+                let regular = sample(2, 0, kind, 0).unwrap();
+                let slow = sample(3, 32, kind, 0).unwrap();
+                assert!(slow > 0.0 && slow <= regular * 0.15);
+                assert!(sample(4, 100, kind, 0).is_some()); // past fallback but still before the stop
+                assert_eq!(sample(5, 105, kind, status), None);
+                assert_eq!(sample(6, 70, 0, 0), None); // effect removed by recoil
+                assert!(sample(7, 0, 0, 0).unwrap() > slow);
+                assert_eq!(sample(8, 64, kind, status), None); // resistance near 25% travel
+                assert_eq!(sample(9, 48, kind, 0), Some(slow)); // partial release
+                assert_eq!(sample(10, 64, kind, status), None);
+                sample(11, 0, 0, 0);
+                assert_eq!(sample(12, 255, kind, 0), None); // fast pull
+            }
+        }
+    }
+
+    #[test]
+    fn partial_release_restores_precision_and_a_second_pull_can_freeze_again() {
+        for (manual, stop) in [(true, Some(true)), (true, Some(false)), (false, None)] {
+            let settings = Settings {
+                r2_precision: true, sniper_r2_freeze: true, r2_use_fallback: manual,
+                r2_precision_threshold: 1.0, r2_freeze_fallback: 70.0, ..raw_settings()
+            };
+            let mut pad = Tracker::new(ImuCalibration::default(), settings);
+            let start = Instant::now();
+            let mut ms = 0;
+            let mut sample = |travel| {
+                ms += 4;
+                let now = start + Duration::from_millis(ms);
+                let ctx = SampleContext { r2: travel, r2_stop: stop, sniper_held: true, ..Default::default() };
+                pad.sample_sdl_with_context([0.0, 0.1, 0.0], None, ms * 1_000_000, 1.0, false, ctx, now)
+                    .map(|mut motion| motion.drain(now)[0].abs())
+            };
+            sample(0.0);
+            let normal = sample(0.0).unwrap();
+            let slow = sample(0.25).unwrap();
+            assert!(slow > 0.0 && slow <= normal * 0.15);
+            assert_eq!(sample(0.69), Some(slow));
+            assert_eq!(sample(0.70), None);
+            assert_eq!(sample(0.69), None);
+            assert_eq!(sample(0.67), Some(slow));
+            assert_eq!(sample(0.69), Some(slow));
+            assert_eq!(sample(1.0), None);
+            assert_eq!(sample(0.50), Some(slow));
+            assert_eq!(sample(0.0), Some(normal));
+        }
+    }
+
+    #[test]
+    fn adaptive_stop_recovers_on_release_with_live_sticky_or_missing_feedback() {
+        let settings = Settings {
+            r2_precision: true, sniper_r2_freeze: true, r2_precision_threshold: 1.0, ..raw_settings()
+        };
+        let mut pad = Tracker::new(ImuCalibration::default(), settings);
+        let start = Instant::now();
+        let mut sample = |ms, r2, feedback| {
+            let ctx = SampleContext { r2, r2_stop: feedback, sniper_held: true, ..Default::default() };
+            pad.sample_sdl_with_context([0.0; 3], None, ms * 1_000_000, 1.0, false, ctx,
+                start + Duration::from_millis(ms));
+            (pad.trigger_precision, pad.trigger_frozen)
+        };
+        let fine = (true, false);
+        let locked = (false, true);
+        assert_eq!(sample(1, 0.15, Some(false)), fine);
+        assert_eq!(sample(2, 0.25, Some(true)), locked);
+        assert_eq!(sample(3, 0.24, Some(true)), locked);
+        assert_eq!(sample(4, 0.22, Some(true)), fine);
+        assert_eq!(sample(5, 0.24, Some(true)), fine);
+        assert_eq!(sample(6, 0.25, Some(true)), locked);
+        assert_eq!(sample(7, 0.18, Some(false)), fine);
+        assert_eq!(sample(8, 0.27, Some(true)), locked);
+        assert_eq!(sample(9, 0.20, None), locked);
+        assert_eq!(sample(17, 0.20, None), fine);
+        assert_eq!(sample(18, 0.36, None), locked);
+        assert_eq!(sample(19, 0.20, None), fine);
+        assert_eq!(sample(20, 0.0, None), (false, false));
+        assert_eq!(sample(21, 0.40, Some(false)), fine);
+        assert_eq!(sample(22, 0.50, Some(true)), locked);
+        assert_eq!(sample(23, 0.45, Some(false)), fine);
+    }
+
+    #[test]
+    fn precision_caps_fast_sweeps_and_respects_the_weapon_filter_and_release() {
+        let start = Instant::now();
+        for freeze in [false, true] {
+            let mut pad = Tracker::new(ImuCalibration::default(), Settings {
+                r2_precision: true, sniper_r2_freeze: freeze, sniper_gain_x: 2.0,
+                smoothing_ms: 10.0, r2_freeze_mode: FreezeMode::ScopedWeapons, ..raw_settings()
+            });
+            let mut sample = |ms, r2, rate, scoped, binoculars| {
+                let now = start + Duration::from_millis(ms);
+                let ctx = SampleContext { r2, weapon_held: true, sniper_held: true, scope_view: scoped, binoculars, ..Default::default() };
+                pad.sample_sdl_with_context([rate, rate, 0.0], None, ms * 1_000_000, 1.0, false, ctx, now)
+                    .map(|mut m| { let [x, y] = m.drain(now); x.hypot(y).to_degrees() / 0.004 })
+            };
+            sample(4, 0.0, 0.0, true, false);
+            let fast = sample(8, 0.30, 8.0, true, false).unwrap();
+            assert!(fast > 1.7 && fast <= 1.801);
+            assert_eq!(sample(12, 0.35, 8.0, true, false).is_none(), freeze);
+            assert_eq!(sample(16, 1.0, 8.0, true, false).is_none(), freeze);
+            assert_eq!(sample(20, 0.0, 0.0, true, false), Some(0.0));
+            assert!(sample(24, 1.0, 8.0, false, false).unwrap() > 2.0);
+            assert!(sample(28, 1.0, 8.0, true, true).unwrap() > 2.0);
+        }
+    }
+
+    #[test]
+    fn trigger_pull_replay_drops_pending_motion_even_at_low_frame_rates() {
+        for interval in [8, 16, 50] {
+            let replay = |enabled| {
+                let mut pad = Tracker::new(ImuCalibration::default(), Settings {
+                    sniper_r2_freeze: enabled, ..raw_settings()
+                });
+                let ctx = SampleContext { sniper_held: true, ..Default::default() };
+                let start = Instant::now();
+                let mut pending = None;
+                let mut drift = 0.0;
+                for ms in 0_u32..=200 {
+                    let now = start + Duration::from_millis(ms.into());
+                    let mut data = dualsense_usb(0, if (30..70).contains(&ms) { -160 } else { 0 });
+                    data[6] = if ms < 100 { (ms * 2) as u8 } else { 0 };
+                    data[28..32].copy_from_slice(&(ms * 3000).to_le_bytes());
+                    let motion = pad.sample_sony_with_context(Sony::DualSense, &data, false, 1.0, false, ctx, now);
+                    Motion::record(&mut pending, motion);
+                    if ms % interval == 0 && let Some(motion) = &mut pending {
+                        drift += motion.drain(now)[0].to_degrees().abs();
+                    }
+                }
+                drift
+            };
+            assert!((replay(false) - 0.4).abs() < 1e-4);
+            assert_eq!(replay(true), 0.0);
+        }
     }
 
     #[test]

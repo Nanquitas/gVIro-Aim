@@ -431,7 +431,7 @@ impl Device {
     /// Reads everything that has arrived. Raw HID wins while it streams; the
     /// kernel's evdev nodes are drained (discarded) then, and only fed after raw
     /// has been silent past the grace window.
-    fn pump(&mut self, aim: (f32, bool), now: Instant) {
+    fn pump(&mut self, aim: (f32, bool, f32), now: Instant) {
         self.pump_raw(aim, now);
         if self.raw_streaming(now) {
             self.drain_evdev();
@@ -467,7 +467,7 @@ impl Device {
         });
     }
 
-    fn pump_motion(&mut self, aim: (f32, bool), now: Instant) {
+    fn pump_motion(&mut self, aim: (f32, bool, f32), now: Instant) {
         let Some((fd, mut node)) = self.motion.take() else {
             return;
         };
@@ -520,7 +520,7 @@ impl Device {
         self.motion = Some((fd, node));
     }
 
-    fn sample(&mut self, imu: Imu, (l2, r3): (f32, bool), now: Instant) {
+    fn sample(&mut self, imu: Imu, (l2, r3, r2): (f32, bool, f32), now: Instant) {
         // Without a touch sensor to feel, "only while touching" would switch aiming off for good.
         let touched = !self.feels_touch || self.steam_touched || self.frame.points.iter().any(Option::is_some);
         let motion = self.tracker.sample_sdl_with_context(
@@ -529,7 +529,7 @@ impl Device {
             imu.sensor_ns,
             l2,
             r3,
-            SampleContext::from_globals(touched),
+            SampleContext { r2, ..SampleContext::from_globals(touched) },
             now,
         );
         let steady = self.tracker.without_drift(imu.gyro_dps);
@@ -547,7 +547,7 @@ impl Device {
     }
 
     /// Returns `true` when this device produced at least one accepted motion report.
-    fn pump_raw(&mut self, aim: (f32, bool), now: Instant) -> bool {
+    fn pump_raw(&mut self, aim: (f32, bool, f32), now: Instant) -> bool {
         let Some((fd, mut raw)) = self.raw.take() else {
             return false;
         };
@@ -650,7 +650,7 @@ impl Device {
     }
 
     /// Returns `true` when this report fed motion into the tracker.
-    fn sony_report(&mut self, kind: Sony, bluetooth: bool, report: &[u8], (l2, r3): (f32, bool), now: Instant) -> bool {
+    fn sony_report(&mut self, kind: Sony, bluetooth: bool, report: &[u8], (l2, r3, _): (f32, bool, f32), now: Instant) -> bool {
         let (touch, clicked) = touchpad::parse_report(kind, report, bluetooth);
         if let Some(frame) = touch.as_slice().last() {
             self.touched(*frame, if kind == Sony::DualSense { 1080.0 } else { 943.0 }, clicked);
@@ -921,7 +921,7 @@ impl Loop {
         self.apply_settings();
         let now = Instant::now();
         let held = pad::read();
-        let aim = held.map_or((0.0, false), |h| h.aim(gyro::game_ctx()));
+        let aim = held.map_or((0.0, false, 0.0), |h| h.aim(gyro::game_ctx()));
         self.check_steam_host_fds(now);
         for d in &mut self.devices {
             d.pump(aim, now);
@@ -1100,7 +1100,7 @@ mod tests {
         // fed into the shared tracker (which would double-integrate motion).
         std::fs::write(&path, evdev_bytes(1000, 90 * 1024)).unwrap();
         d.motion = Some((Fd::open(&path, Access::Read).unwrap(), motion_node()));
-        d.pump((0.0, false), now);
+        d.pump((0.0, false, 0.0), now);
         assert!(!d.tracker.timing_initialized(), "evdev must be discarded");
         assert_eq!(d.motion_source, MotionSource::Raw);
         let mut buf = [0u8; evdev::EVENT_SIZE * 4];
@@ -1111,7 +1111,7 @@ mod tests {
         d.gone = false;
         d.last_raw_motion = Some(now - QUIET - Duration::from_millis(1));
         d.motion = Some((Fd::open(&path, Access::Read).unwrap(), motion_node()));
-        d.pump((0.0, false), now);
+        d.pump((0.0, false, 0.0), now);
         assert!(d.tracker.timing_initialized(), "evdev fallback must feed motion");
         assert_eq!(d.motion_source, MotionSource::Evdev);
         std::fs::remove_file(&path).unwrap();
@@ -1260,7 +1260,7 @@ mod tests {
             report[38..40].copy_from_slice(&16384i16.to_le_bytes()); // 1 g on Z: a non-zero IMU sample
             report[40..42].copy_from_slice(&100i16.to_le_bytes());
             std::fs::OpenOptions::new().append(true).open(&path).unwrap().write_all(&report).unwrap();
-            d.pump_raw((0.0, false), at);
+            d.pump_raw((0.0, false, 0.0), at);
         };
         let asked = |d: &Device| match &d.raw.as_ref().unwrap().1 {
             Raw::Steam { asked, .. } => *asked,

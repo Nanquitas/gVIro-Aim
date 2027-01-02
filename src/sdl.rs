@@ -235,7 +235,9 @@ pub fn start() {
                     let l2 = (l2.max(0) as f32 / 32767.0).clamp(0.0, 1.0);
                     let r3 = unsafe { (api.get_button)(pad.handle, SDL_GAMEPAD_BUTTON_RIGHT_STICK) };
                     let r3 = remap::sdl_button(SDL_GAMEPAD_BUTTON_RIGHT_STICK, r3, ctx);
-                    let motion = pad.tracker.sample_sdl_ts(gyro_rad, accel, 0, l2, r3, now);
+                    let r2 = f32::from(triggers[1].max(0)) / 32767.0;
+                    let ctx = crate::gyro::SampleContext { r2, ..crate::gyro::SampleContext::from_globals(true) };
+                    let motion = pad.tracker.sample_sdl_with_context(gyro_rad, accel, 0, l2, r3, ctx, now);
                     Motion::record(&mut SDL_MOTION.lock().unwrap_or_else(PoisonError::into_inner), motion);
                 }
                 let mut switched = 0u32;

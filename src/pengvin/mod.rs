@@ -307,6 +307,20 @@ fn ask_game(n: Natives) -> Ride {
     }
 }
 
+fn scope_view(n: Natives) -> bool {
+    const AIM_THROUGH_SCOPE: u64 = 0xB491_3DED_09CE_CB3A;
+    let (Some(on_thread), Some(exists), Some(invoke)) = (n.on_script_thread, n.exists, n.invoke) else {
+        return false;
+    };
+    let mut result = 0u64;
+    // SAFETY: this camera query takes no arguments and returns a single cell.
+    unsafe {
+        on_thread() && exists(AIM_THROUGH_SCOPE)
+            && invoke(AIM_THROUGH_SCOPE, [0u64].as_ptr(), 0, &mut result, 1)
+            && result & 0xff != 0
+    }
+}
+
 fn sample_vehicle() {
     let Some(natives) = with_host(|h| h.natives) else {
         return;
@@ -350,7 +364,12 @@ unsafe extern "C" fn tick(_user: usize, _frame: u32, _dt: f64, player_ready: boo
         if player_ready && !STARTED.swap(true, Ordering::AcqRel) {
             start_threads();
         }
-        if player_ready && window_focused() {
+        let focused = player_ready && window_focused();
+        let settings = config::current();
+        gyro::set_scope_view(focused && settings.enabled && settings.r2_assist()
+            && settings.r2_freeze_mode == config::FreezeMode::ScopedWeapons
+            && !menu::is_open() && with_host(|h| h.natives).is_some_and(scope_view));
+        if focused {
             sample_vehicle();
         }
     });

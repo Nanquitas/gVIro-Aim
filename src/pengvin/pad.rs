@@ -96,11 +96,11 @@ impl Held {
         BUTTONS.iter().filter(|b| self.pad.buttons & b.0 != 0).fold(0, |all, b| all | b.3)
     }
 
-    /// `(L2, R3)` as the game sees them, remaps included.
-    pub fn aim(&self, ctx: GameCtx) -> (f32, bool) {
+    /// Remapped L2 and R3 for activation, plus the physical R2 travel for scoped aim.
+    pub fn aim(&self, ctx: GameCtx) -> (f32, bool, f32) {
         let l2 = remap::sdl_axis(4, axis(self.pad.left_trigger), ctx);
         let r3 = remap::sdl_button(8, self.pad.buttons & abi::PAD_RS != 0, ctx);
-        (f32::from(l2.max(0)) / f32::from(i16::MAX), r3)
+        (f32::from(l2.max(0)) / f32::from(i16::MAX), r3, self.pad.right_trigger)
     }
 }
 
