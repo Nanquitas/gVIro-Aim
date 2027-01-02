@@ -126,8 +126,11 @@ fn apply_gyro(block: u64) {
             let z = (block as *const u8).add(at).cast::<f32>().read_unaligned();
             if z.is_finite() && (0.02..=2.0).contains(&z) { z } else { 1.0 }
         };
-        let dh = -gx * zoom(0x30);
-        let dp = gy * zoom(0x34);
+        let zoom = [zoom(0x30), zoom(0x34)];
+        #[cfg(feature = "vise")]
+        let zoom = crate::scope::matched_zoom(zoom, engine_ms);
+        let dh = -gx * zoom[0];
+        let dp = gy * zoom[1];
         let heading = (block as *mut u8).cast::<f32>();
         let pitch = (block as *mut u8).add(0x04).cast::<f32>();
         let (h, p) = (heading.read_unaligned(), pitch.read_unaligned());

@@ -59,6 +59,19 @@ sniper_profile = precision
 # Example for the factory sniper Precision curve:
 # sniper_precision = 1, 1, 0.55, 1, 8, 60
 
+# VISE only. Automatic Zoom Compensation slows gyro as you zoom in (0-100%).
+scope_matching = 100
+# VISE only. Manual multipliers after zoom compensation (0.50-1.50). 1 keeps the current gain.
+aim_shoulder = 1
+aim_close_shoulder = 1
+aim_sight = 1
+aim_scope = 1
+# One gain per whole number on the scope's zoom scale. Intermediate gains blend linearly.
+# Aftermath at 3x, 4x, 5x, 6x, 7x, 8x and 9x.
+zoom_3_9_levels = 1, 1, 1, 1, 1, 1, 1
+# Convert at 4x, 5x, 6x, 7x, 8x, 9x, 10x, 11x and 12x.
+zoom_4_12_levels = 1, 1, 1, 1, 1, 1, 1, 1, 1
+
 # On-foot & passenger activation: l2_hold | weapon | l2_or_weapon | l2_and_weapon | always
 # l2_and_weapon requires a detected weapon and L2 / LT held at the same time.
 activation = l2_hold

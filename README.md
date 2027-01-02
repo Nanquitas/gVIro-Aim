@@ -20,6 +20,7 @@ Get the files from the [latest release](https://github.com/SixEyedVixen/gVIro-Ai
 | Gyro flight for planes and helicopters | No | Yes |
 | Independent aim profiles and Aim When Armed | Yes | Yes |
 | R2 Assist | Sniper Rifles and All Weapons | All three weapon filters |
+| Automatic Zoom Compensation, aim multipliers and variable zoom curves | No | Yes |
 | Automatic Vehicle Response | No | Yes |
 | Settings page in the pause menu | No | Yes |
 
@@ -197,6 +198,7 @@ Keep your existing `GyroAim.ini`. Open **Pause → VISE Plugins → gVIro Aim �
 | General Aim → Aim Profile | Custom uses your previous sensitivity and acceleration. | Select **Balanced** for finer corrections and faster turns. |
 | Sniper Rifles → Sniper Profile | Custom keeps the previous sniper sensitivity and acceleration. | Select **Precision** for smaller movements through a scope. |
 | Trigger Assist → R2 Assist | Off if both switches are absent. An existing Freeze setting still works on its own. | Select **Precision + Freeze**. For the new defaults, choose **Sniper Rifles**, enable **Require L2**, set **Precision Start** to 3% and **Precision Speed** to 15%, then choose **Adaptive Stop** with **R2 Fallback** at 35%. |
+| Aim Multipliers → Automatic Zoom Compensation (%) | 0% | On VISE, set it to **100%** to slow gyro aim as you zoom in. Leave view and zoom multipliers at **1.00** to try compensation by itself. |
 
 ### Settings scope
 
@@ -241,9 +243,45 @@ In **Aiming**, choose **Aim Profile** or **Sniper Profile**. The six sliders bel
 - **Slow and fast movement gains** multiply both axes. With Sniper Horizontal at 0.80 and Precision's factory curve, horizontal gain goes from 0.44× for small adjustments to 0.80× for fast turns, before zoom correction.
 - **Acceleration Start and End** refer to controller speed. Below Start the slow gain applies, above End the fast gain applies. The transition is linear for Custom and smooth for the three presets. Equal gains give constant sensitivity.
 
-Sniper settings apply while aiming a sniper rifle. Carrying it or aiming another weapon with a scope uses General Aim. Binoculars use the sniper axes with the general curve. **Shared Aim Settings** covers gyro space, inversion, deadzone, stabilization and smoothing. Trigger Assist stays independent of profile selection and restoration.
+Sniper settings apply while aiming a sniper rifle. Carrying it or aiming another weapon with a scope uses General Aim. Binoculars use the sniper axes with the general curve. **Shared Aim Settings** covers gyro space, inversion, deadzone, stabilization and smoothing. Trigger Assist, Automatic Zoom Compensation and all view and zoom multipliers also stay independent of profile selection and restoration.
 
 The original sensitivity keys seed the axes of untouched profiles. Custom also starts with the existing `accel`, `accel_min_dps` and `accel_max_dps`. Editing or restoring a profile saves its six values as a separate INI entry, for example `sniper_precision = 1, 1, 0.55, 1, 8, 60`. The order is horizontal and vertical multipliers, slow and fast gains, then start and end speeds. The prefixes are `aim_` and `sniper_` followed by the lowercase profile name.
+
+### Automatic Zoom Compensation and manual multipliers (VISE)
+
+Zoom can make the same small hand movement carry your aim past a distant target. **Automatic Zoom Compensation (%)** slows the camera as you zoom in. Raise it for small corrections, or lower it if you cannot keep up with a moving target. Zoom and stick input stay unchanged.
+
+**Aim Multipliers → Automatic Zoom Compensation (%)** starts at 100% in new profiles on VISE. An existing INI keeps its value, or 0% if the setting is absent. At 100%, small motions near the center cover about the same distance on screen as they do with a 43.5° pistol sight picture. At 0% the game keeps its usual zoom response. Try 75% if you need more speed to follow a moving target.
+
+The plugin reads the rendered field of view while aiming, including intermediate zoom levels. This also covers red dots that leave the game's first-person flag off. For instance, a change from 43.5° to 18.18° calls for roughly 40% of the original rotation at full compensation. The calculation uses the ratio of the half-angle tangents, capped at 1. It keeps any stronger reduction already applied by the game. Missing or stale camera data leaves the normal response intact.
+
+#### Adjust sensitivity by view (VISE)
+
+Under **Aiming → Aim Multipliers**, each control scales both axes after Automatic Zoom Compensation. Use 1.00 to keep the current response, 0.80 to slow it by 20%, or 1.20 to speed it up by 20%. The multipliers also work with Automatic Zoom Compensation at 0%.
+
+| Control | When it applies |
+| --- | --- |
+| Shoulder Aim | Normal third-person aiming |
+| Zoomed Shoulder Aim | Closer third-person aiming while the camera stays behind the player |
+| Red Dot & Holographic | Looking through a micro sight, red dot or holographic sight |
+| Magnified Scope | Looking through a fixed or variable scope |
+
+The plugin uses the scope camera flag and camera distance to distinguish sights from shoulder aim. It estimates shoulder zoom from the change in field of view after drawing the weapon. Entering aim already zoomed or switching views during the draw animation can prevent it from learning the normal shoulder angle until you zoom out.
+
+#### Tune variable scopes (VISE)
+
+In **Aiming**, the VISE pause menu and Windows overlay use the zoom scale printed on each optic. Each slider adjusts **aim speed** at that mark. A value of 1.00 keeps the usual speed and 0.80 slows it by 20%.
+
+| Variable optic | Zoom settings |
+| --- | --- |
+| Aftermath 3-9x | 3×, 4×, 5×, 6×, 7×, 8×, 9× |
+| Convert 4-12x | 4×, 5×, 6×, 7×, 8×, 9×, 10×, 11×, 12× |
+
+Zoom is continuous. With **Multiplier at 5x** set to 1.00 and **Multiplier at 6x** set to 0.80 in the same section, the multiplier at **5.5×** is 0.90. A base of 0.90 and a slider at 0.80 give 0.72× after Automatic Zoom Compensation.
+
+The labels use the nominal range of the mounted scope. VISE provides the rendered field of view. The plugin maps the observed image size between minimum and maximum zoom onto that range, then interpolates between adjacent sliders. The same image keeps the same gain even if the zoom control has travel left. Fixed optics are unaffected.
+
+Earlier travel and relative zoom curves are resampled in memory. Editing a curve saves the new values under `zoom_3_9_levels` or `zoom_4_12_levels`. The original lines remain available. Each new key takes precedence for its own optic.
 
 ### Trigger Assist
 
@@ -301,6 +339,7 @@ Environment variables `LARP_DS_GYRO_*` override values from `GyroAim.ini` when s
 | `sensitivity_y` | `LARP_DS_GYRO_Y` | `100` | Vertical sensitivity (`1`–`300`%) |
 | `aim_profile` | `LARP_DS_GYRO_AIM_PROFILE` | `balanced` | General aim curve. Choose `custom`, `precision`, `balanced` or `responsive`. |
 | `sniper_profile` | `LARP_DS_GYRO_SNIPER_PROFILE` | `precision` | Independent curve while aiming a sniper rifle. Same choices as `aim_profile`. |
+| `scope_matching` | `LARP_DS_GYRO_SCOPE_MATCHING` | `100` | Automatic Zoom Compensation on VISE (0–100%). Existing files without this key keep 0%. |
 | `sniper_r2_freeze` | `LARP_DS_GYRO_SNIPER_R2_FREEZE` | `true` | Pause camera gyro on physical R2 / RT travel when the filter and L2 condition match. Stick input, firing and binoculars are unaffected. |
 | `r2_precision` | `LARP_DS_GYRO_R2_PRECISION` | `true` | Enable fine corrections. Set both this and `sniper_r2_freeze` to true for Precision + Freeze. |
 | `r2_require_l2` | `LARP_DS_GYRO_R2_REQUIRE_L2` | `true` | Require L2 / LT for every R2 Assist mode. Set to `false` to follow the weapon filter whenever camera gyro is active. |

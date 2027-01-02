@@ -18,6 +18,8 @@ pub mod input;
 pub mod panel;
 pub mod remap;
 mod settings_ui;
+#[cfg(all(not(pengvin), feature = "vise"))]
+mod scope;
 pub mod steering;
 pub mod touchpad;
 pub mod trackpad_haptics;

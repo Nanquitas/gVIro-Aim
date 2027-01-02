@@ -422,6 +422,7 @@ mod tests {
             c"Sniper Profile", c"Sniper Horizontal", c"Sniper Vertical", c"Slow Movement Gain",
             c"Fast Movement Gain", c"Acceleration Start (deg/s)", c"Acceleration End (deg/s)", c"Restore Selected Profile",
         ]);
+        assert!(settings_ui::requires_vise(c"Aiming", c"Aim Multipliers", "Automatic Zoom Compensation (%)"));
     }
 
     #[test]
@@ -450,6 +451,33 @@ mod tests {
             restore(&mut s);
             assert_eq!(read(s), original);
             assert_eq!(s.aim_tuning(!sniper), other);
+        }
+    }
+
+    #[test]
+    fn each_zoom_slider_edits_just_its_own_point_and_range() {
+        let sections = TABS[0].1;
+        for (range, (section, rows)) in sections[sections.len() - 2..].iter().enumerate() {
+            let levels: &[f32] = if range == 0 { &config::AFTERMATH_LEVELS } else { &config::CONVERT_LEVELS };
+            assert_eq!(rows.len(), levels.len());
+            for (i, &(label, entry)) in rows.iter().enumerate() {
+                let mut s = Settings::default();
+                let mut expected = s;
+                let power = if range == 0 { 3 + i } else { 4 + i };
+                let suffix = if i == 0 { " (Min)" } else if i + 1 == rows.len() { " (Max)" } else { "" };
+                assert_eq!(text(label), format!("Multiplier at {power}x{suffix}"));
+                assert!(!text(label).contains('%'));
+                assert!(settings_ui::requires_vise(c"Aiming", section, text(label)));
+                let Value::Float(get, _, 0.5, 1.5, 0.05) = entry else { panic!() };
+                assert_eq!(entry.edit_float(&mut s, 0.75), Some(0.75));
+                assert_eq!(get(s), 0.75);
+                if range == 0 {
+                    expected.aim_multipliers.zoom_3_9[i] = 0.75;
+                } else {
+                    expected.aim_multipliers.zoom_4_12[i] = 0.75;
+                }
+                assert_eq!(s, expected);
+            }
         }
     }
 

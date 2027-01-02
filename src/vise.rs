@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! Vehicle context through VISE's script tick, independent of XInput.
+//! Camera and vehicle context through VISE's script tick, independent of XInput.
 
 use std::ffi::c_void;
 use std::mem::size_of;
@@ -22,7 +22,14 @@ mod steering_guide;
 const OK: i32 = 0;
 const ABI_MISMATCH: i32 = 2;
 const UNAVAILABLE: i32 = 7;
+const IS_AIM_CAM_ACTIVE: u64 = 0x46F6_1F88_9670_BA90;
+const GET_FINAL_RENDERED_CAM_FOV: u64 = 0xE1AF_7095_FB50_8868;
 const IS_FIRST_PERSON_AIM_CAM_ACTIVE: u64 = 0xB491_3DED_09CE_CB3A;
+const GET_FINAL_RENDERED_CAM_COORD: u64 = 0x13D4_BE90_ACAD_1FDA;
+const GET_ENTITY_COORDS: u64 = 0x6C66_0BB2_5792_A0F9;
+const SELECTED_WEAPON: u64 = 0xA8FE_D254_7BDA_3A0F;
+const WEAPON_ENTITY: u64 = 0x650F_4A03_C4C6_F56C;
+const HAS_WEAPON_MOD: u64 = 0x0BBE_7D0D_8098_1DB3;
 const PLAYER_PED: u64 = 0x6471_F11F_F69D_8A77;
 const VEHICLE_IN_USE: u64 = 0xE5D1_5782_9F6B_52FE;
 const PED_IN_SEAT: u64 = 0x8F49_AC99_44BF_22DD;
@@ -52,6 +59,7 @@ const PHONE_ACTIVE: u64 = 0x7030_AF24_5D52_AA90;
 static HOST: AtomicPtr<Host> = AtomicPtr::new(ptr::null_mut());
 static DRIVING: AtomicU8 = AtomicU8::new(0);
 static FIRST_TICK: AtomicBool = AtomicBool::new(true);
+static SHOULDER: LazyLock<Mutex<crate::scope::Shoulder>> = LazyLock::new(Mutex::default);
 static ADAPTATION: LazyLock<Mutex<Adaptation>> = LazyLock::new(Mutex::default);
 
 #[repr(C)]
@@ -186,7 +194,7 @@ pub unsafe extern "C" fn vise_plugin_init(host: *const Host, info: *mut Info) ->
 pub extern "C" fn vise_plugin_shutdown(_host: *const Host) {
     HOST.store(ptr::null_mut(), Ordering::Release);
     pause::shutdown();
-    gyro::set_scope_view(false);
+    clear_aim();
     DRIVING.store(0, Ordering::Release);
     let now = Instant::now();
     steering::update_context(false, false, true, now);
@@ -196,6 +204,69 @@ pub extern "C" fn vise_plugin_shutdown(_host: *const Host) {
 
 extern "C" fn script_tick(_user: *mut c_void, _seconds: f64) {
     let _ = std::panic::catch_unwind(tick);
+}
+
+fn clear_aim() {
+    gyro::set_scope_view(false);
+    crate::scope::clear();
+    SHOULDER.lock().unwrap_or_else(PoisonError::into_inner).reset();
+}
+
+// Component IDs vary between weapon models. These are identification only,
+// with one shared response curve per zoom range. No per-weapon tuning.
+fn variable_parts(weapon: u32) -> Option<(u32, Option<u32>)> {
+    Some(match weapon {
+        0xF6F0_83A9 => (0x1129_278F, Some(0x5173_53FC)), // FF-50
+        0x2F82_4957 => (0xDC1E_3E4B, Some(0xFA93_3EE2)), // FF-SR
+        0x13A8_DC79 => (0xC9A2_2553, Some(0x77B7_FB86)), // Laird 350
+        0x3DB0_3763 | 0xC4E9_D4ED => (0xDFB3_D1E8, Some(0x022E_369B)), // SM-69, SMS-01
+        0xE685_E32F => (0x04FB_457E, None), // Mediator
+        0xACBF_3E81 | 0xCF33_9C0D => (0xF37E_5781, None), // M306, M306 TMR
+        0x7708_0F3E => (0x7AF8_1535, None), // W-14
+        0x5694_B416 => (0x5334_5927, None), // W-22
+        0x796A_1F2A => (0xF542_FFDD, None), // Morgan
+        _ => return None,
+    })
+}
+
+fn variable_gain(host: &Host, player: [u64; 2], gains: &config::AimMultipliers, fov: f32) -> Option<f32> {
+    let weapon = host.call(SELECTED_WEAPON, player, 1)?[0] as u32;
+    let (short, long) = variable_parts(weapon)?;
+    let obj = host.call(WEAPON_ENTITY, [player[0], player[1], 0], 2)?;
+    if obj[0] == 0 && obj[1] == 0 { return None; }
+    let mounted = |id: u32| Some(host.call(HAS_WEAPON_MOD, [obj[0], obj[1], u64::from(id)], 1)?[0] & 0xFF != 0);
+    // The 3x fixed and 3-9x variable have identical FOV at minimum zoom.
+    if mounted(short)? {
+        Some(crate::scope::aftermath_gain(gains, fov))
+    } else if mounted(long?)? {
+        Some(crate::scope::convert_gain(gains, fov))
+    } else {
+        None
+    }
+}
+
+fn aim_gain(host: &Host, gains: &config::AimMultipliers, fov: f32, ms: u32, scoped: bool) -> Option<f32> {
+    let player = host.call(PLAYER_PED, [], 2)?;
+    let player = [player[0], player[1]];
+    if player == [0, 0] { return None; }
+    if scoped {
+        let zoom = if gains.zoom_3_9.iter().chain(&gains.zoom_4_12).all(|&x| x == 1.0) {
+            1.0
+        } else {
+            variable_gain(host, player, gains, fov).unwrap_or(1.0)
+        };
+        return Some(gains.scope * zoom);
+    }
+    // Red dots leave the first-person flag off. In Native the camera is
+    // 6-9 cm from the player through a sight and over 1 m away at the shoulder.
+    let [cx, cy, _] = vector(host.call(GET_FINAL_RENDERED_CAM_COORD, [], 2)?)?;
+    let [px, py, _] = vector(host.call(GET_ENTITY_COORDS, [player[0], player[1], 1], 2)?)?;
+    if (cx - px).hypot(cy - py) < 0.55 {
+        return Some(gains.sight);
+    }
+    if gains.shoulder == gains.close_shoulder { return Some(gains.shoulder); }
+    let weapon = host.call(SELECTED_WEAPON, player, 1)?[0] as u32;
+    Some(SHOULDER.lock().unwrap_or_else(PoisonError::into_inner).gain(weapon, ms, fov, gains))
 }
 
 fn tick() {
@@ -214,10 +285,31 @@ fn tick() {
     }
     let settings = config::current();
     let now = Instant::now();
-    gyro::set_scope_view(settings.enabled && settings.r2_assist() && gyro::weapon_drawn()
-        && settings.r2_freeze_mode == config::FreezeMode::ScopedWeapons
+    let manual = settings.aim_multipliers != config::AimMultipliers::default();
+    let assist_by_view = settings.r2_assist() && settings.r2_freeze_mode == config::FreezeMode::ScopedWeapons;
+    if settings.enabled && (settings.scope_matching > 0.0 || manual || assist_by_view) && gyro::weapon_drawn()
         && !gyro::world_paused() && !menu::is_open()
-        && host.call(IS_FIRST_PERSON_AIM_CAM_ACTIVE, [], 1).is_some_and(|r| r[0] & 0xFF != 0));
+        && host.call(IS_AIM_CAM_ACTIVE, [], 1).is_some_and(|r| r[0] & 0xFF != 0)
+    {
+        // The camera flag works even with matching and all manual multipliers disabled.
+        let scoped = if manual || assist_by_view {
+            host.call(IS_FIRST_PERSON_AIM_CAM_ACTIVE, [], 1).map(|r| r[0] & 0xFF != 0)
+        } else { None };
+        gyro::set_scope_view(assist_by_view && scoped == Some(true));
+        if settings.scope_matching > 0.0 || manual {
+            let fov = host.call(GET_FINAL_RENDERED_CAM_FOV, [], 1).map(|r| f32::from_bits(r[0] as u32))
+                .filter(|f| (0.5..180.0).contains(f));
+            let ms = game::engine_time_ms();
+            let gain = if manual {
+                fov.zip(scoped).and_then(|(f, view)| aim_gain(host, &settings.aim_multipliers, f, ms, view)).unwrap_or(1.0)
+            } else { 1.0 };
+            crate::scope::publish(fov, settings.scope_matching, gain, ms);
+        } else {
+            crate::scope::clear();
+        }
+    } else {
+        clear_aim();
+    }
     if !vehicle_types(&settings).any(|(_, _, enabled)| enabled) {
         DRIVING.store(0, Ordering::Release);
         steering::update_context(false, false, false, now);
@@ -476,6 +568,41 @@ impl Host {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn scope_gain_uses_the_mounted_component_and_rendered_fov() {
+        struct Optic {
+            component: u32,
+        }
+        unsafe extern "C" fn invoke(ctx: *mut c_void, hash: u64, call: *mut NativeCall) -> i32 {
+            // SAFETY: this test owns both the simulated optic and the native call.
+            let (optic, call) = unsafe { (&*ctx.cast::<Optic>(), &mut *call) };
+            call.returns[0] = match hash {
+                PLAYER_PED | WEAPON_ENTITY => 1,
+                SELECTED_WEAPON => 0xF6F0_83A9,
+                HAS_WEAPON_MOD => u64::from(call.args[2] == u64::from(optic.component)),
+                _ => return UNAVAILABLE,
+            };
+            OK
+        }
+        let mut gains = config::AimMultipliers { scope: 0.75, ..Default::default() };
+        gains.zoom_3_9[0] = 0.5;
+        gains.zoom_4_12[8] = 1.5;
+        let sample = |component, fov| {
+            let mut optic = Optic { component };
+            let host = Host {
+                size: size_of::<Host>() as u32, major: 1, minor: 2, ctx: ptr::from_mut(&mut optic).cast(),
+                log: None, register_tick: None, unregister_tick: None, query_capability: 0,
+                register_ui: 0, unregister_ui: 0, invoke_native: Some(invoke), invoke_interface: 0,
+                resolve_native_name: 0, is_menu_open: None,
+            };
+            aim_gain(&host, &gains, fov, 0, true)
+        };
+        assert_eq!(sample(0x1129_278F, 18.18055), Some(0.75 * 0.5));
+        assert_eq!(sample(0x5173_53FC, 5.0), Some(0.75 * 1.5));
+        assert_eq!(sample(0x5173_53FC, f32::NAN), Some(0.75));
+        assert_eq!(sample(0, 18.18055), Some(0.75));
+    }
 
     #[test]
     fn helicopter_telemetry_uses_horizontal_speed_and_retains_rejected_attitude() {

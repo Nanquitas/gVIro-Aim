@@ -42,6 +42,18 @@ macro_rules! slider {
         Value::Float(|s| s.$($field).+, |s, value| s.$($field).+ = value, $min, $max, $step)
     };
 }
+const ZOOM_SECTIONS: [&CStr; 2] = [c"3-9x Variable Zoom", c"4-12x Variable Zoom"];
+
+// Bind each slider directly to its saved point, independently of menu focus.
+macro_rules! zoom_rows {
+    ($curve:ident, $($index:literal => $label:literal),+ $(,)?) => {
+        &[$(($label, Value::Float(
+            |s| s.aim_multipliers.$curve[$index],
+            |s, value| s.aim_multipliers.$curve[$index] = value,
+            0.5, 1.5, 0.05,
+        )),)+]
+    };
+}
 macro_rules! aim_slider {
     ($sniper:literal, $field:ident, $min:literal, $max:literal, $step:literal) => {
         Value::Float(|s| s.aim_tuning($sniper).$field, |s, v| s.aim_tuning_mut($sniper).$field = v, $min, $max, $step)
@@ -213,6 +225,23 @@ pub(crate) static TABS: &[Tab] = &[
             )),
             (c"R2 Fallback (%)", slider!(r2_freeze_fallback, 1.0, 100.0, 1.0)),
         ]),
+        (c"Aim Multipliers", &[
+            (c"Automatic Zoom Compensation (%)", slider!(scope_matching, 0.0, 100.0, 5.0)),
+            (c"Shoulder Aim", slider!(aim_multipliers.shoulder, 0.5, 1.5, 0.05)),
+            (c"Zoomed Shoulder Aim", slider!(aim_multipliers.close_shoulder, 0.5, 1.5, 0.05)),
+            (c"Red Dot & Holographic", slider!(aim_multipliers.sight, 0.5, 1.5, 0.05)),
+            (c"Magnified Scope", slider!(aim_multipliers.scope, 0.5, 1.5, 0.05)),
+        ]),
+        (ZOOM_SECTIONS[0], zoom_rows!(zoom_3_9,
+            0 => c"Multiplier at 3x (Min)", 1 => c"Multiplier at 4x", 2 => c"Multiplier at 5x",
+            3 => c"Multiplier at 6x", 4 => c"Multiplier at 7x", 5 => c"Multiplier at 8x",
+            6 => c"Multiplier at 9x (Max)",
+        )),
+        (ZOOM_SECTIONS[1], zoom_rows!(zoom_4_12,
+            0 => c"Multiplier at 4x (Min)", 1 => c"Multiplier at 5x", 2 => c"Multiplier at 6x",
+            3 => c"Multiplier at 7x", 4 => c"Multiplier at 8x", 5 => c"Multiplier at 9x",
+            6 => c"Multiplier at 10x", 7 => c"Multiplier at 11x", 8 => c"Multiplier at 12x (Max)",
+        )),
     ]),
     (c"4 Wheels", &[
         (c"Cars & Trucks", &[
@@ -317,12 +346,16 @@ pub(crate) fn tab_lines(tab: usize) -> impl Iterator<Item = (&'static CStr, &'st
 
 pub(crate) fn requires_vise(tab: &CStr, section: &CStr, label: &str) -> bool {
     [c"2 Wheels", c"Marine", c"Aircraft"].contains(&tab) || section == c"Quads"
+        || section == c"Aim Multipliers" || ZOOM_SECTIONS.contains(&section)
         || matches!(label, "High-Speed Center Softening (%)" | "Automatic Vehicle Response" | "Response Strength (%)" | "Response Toggle Key" | "Response Controller Shortcut")
 }
 
 pub(crate) fn row_help(section: &CStr, label: &CStr) -> &'static CStr {
     if label == c"Restore Selected Profile" && [c"General Aim", c"Sniper Rifles"].contains(&section) {
         return c"Restore the two axis sensitivities, slow and fast gains and both speed thresholds for this profile alone. Shared settings stay unchanged.";
+    }
+    if ZOOM_SECTIONS.contains(&section) {
+        return c"Use the marked zoom range of this optic. Aim speed blends between neighboring sliders. At 1.00 only Magnified Scope and Automatic Zoom Compensation apply.";
     }
     if label == c"Gyro Steering" {
         if [c"Quads", c"Bicycles"].contains(&section) {
@@ -391,6 +424,11 @@ pub(crate) fn row_help(section: &CStr, label: &CStr) -> &'static CStr {
         b"Acceleration End (deg/s)" => c"Controller speed where sensitivity reaches the fast gain. Raise this for a longer transition or lower it for quicker turns.",
         b"Aim Profile" => c"Select six saved settings for general aim. Precision favors fine adjustments and Responsive speeds up turns. All four profiles are editable.",
         b"Sniper Profile" => c"Select six saved settings used while aiming a sniper rifle. Other scoped weapons use General Aim. Restore Selected Profile resets this sniper profile only.",
+        b"Automatic Zoom Compensation (%)" => c"Zoom makes small hand movements look bigger. Raise this to slow gyro as you zoom in and avoid overshooting. Lower it to follow moving targets faster.",
+        b"Shoulder Aim" => c"Normal over-the-shoulder aim. Raise it for quicker turns before zooming. A value of 1.00 keeps the current response.",
+        b"Zoomed Shoulder Aim" => c"Closer third-person aim while the camera stays behind your character. Lower it for smaller corrections. Looking through a sight uses a separate setting.",
+        b"Red Dot & Holographic" => c"Applies when looking through a micro sight, red dot or holographic sight. A value of 1.00 keeps the current response.",
+        b"Magnified Scope" => c"Base multiplier for fixed and variable scopes. Set 0.80 for 20% slower aim. Use the sliders below to fine-tune each zoom range.",
         b"Auto Calibrate" => c"Learn sensor drift while the controller is still and camera gyro is idle. On DualSense and DualShock 4, the correction applies to aiming, steering and flight.",
         b"Hold L1 + R1 / LB + RB to Pause Gyro" => c"Temporarily suspend aiming, steering and flight gyro while you hold both shoulder buttons.",
         b"Keyboard Menu Shortcut" => c"Enable the configured menu key (F4 by default), including its Shift reload shortcut.",

@@ -629,6 +629,91 @@ const QUAD_KEYS: LateralKeys = lateral_keys!("quad");
 const BICYCLE_KEYS: LateralKeys = lateral_keys!("bicycle");
 const WATERCRAFT_KEYS: LateralKeys = lateral_keys!("watercraft");
 
+// Map each whole number on the optic to its position between the two
+// measured image sizes. The engine can keep reporting zoom input after
+// the image has stopped growing.
+const fn zoom_levels<const N: usize>(max_size: f32) -> [f32; N] {
+    let mut levels = [1.0; N];
+    let mut i = 1;
+    while i < N - 1 {
+        levels[i] = 1.0 + (max_size - 1.0) * (i as f32 / (N - 1) as f32);
+        i += 1;
+    }
+    levels[N - 1] = max_size;
+    levels
+}
+
+pub(crate) const AFTERMATH_LEVELS: [f32; 7] = zoom_levels(2.133_332); // 3x through 9x
+pub(crate) const CONVERT_LEVELS: [f32; 9] = zoom_levels(2.338_892); // 4x through 12x
+
+pub(crate) fn interpolate_zoom<const N: usize>(points: &[f32; N], levels: &[f32; N], size: f32) -> f32 {
+    let right = levels.partition_point(|&level| level < size);
+    if right == 0 { return points[0]; }
+    if right == N { return points[N - 1]; }
+    let left = right - 1;
+    let mix = (size - levels[left]) / (levels[right] - levels[left]);
+    points[left] + (points[right] - points[left]) * mix
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct AimMultipliers {
+    pub shoulder: f32,
+    pub close_shoulder: f32,
+    pub sight: f32,
+    pub scope: f32,
+    pub zoom_3_9: [f32; AFTERMATH_LEVELS.len()],
+    pub zoom_4_12: [f32; CONVERT_LEVELS.len()],
+}
+
+impl Default for AimMultipliers {
+    fn default() -> Self {
+        Self {
+            shoulder: 1.0, close_shoulder: 1.0, sight: 1.0, scope: 1.0,
+            zoom_3_9: [1.0; AFTERMATH_LEVELS.len()], zoom_4_12: [1.0; CONVERT_LEVELS.len()],
+        }
+    }
+}
+
+fn parse_zoom_curve<const N: usize>(raw: Option<&String>) -> [f32; N] {
+    let mut points = [1.0; N];
+    if let Some(raw) = raw {
+        for (point, s) in points.iter_mut().zip(raw.split(',')) {
+            if let Ok(value) = s.trim().parse::<f32>() && value.is_finite() {
+                *point = value.clamp(0.5, 1.5);
+            }
+        }
+    }
+    points
+}
+
+/// Prefer the whole-number curve. Import earlier settings in memory and
+/// keep the original keys on disk, even after the first edit.
+fn read_zoom<const N: usize, const M: usize>(
+    map: &HashMap<String, String>, key: &str, levels: &[f32; N], previous: [f32; M], slope: f32,
+) -> [f32; N] {
+    if let Some(raw) = map.get(&format!("{key}_levels")) {
+        return parse_zoom_curve(Some(raw));
+    }
+    if let Some(raw) = map.get(&format!("{key}_magnification")) {
+        let old = parse_zoom_curve(Some(raw));
+        return levels.map(|size| interpolate_zoom(&old, &previous, size));
+    }
+    // Original travel curves have eleven points. Use the user's full-zoom
+    // value for the entire plateau at the end of the camera's optical range.
+    let travel = map.get(key);
+    let old = parse_zoom_curve::<11>(travel);
+    std::array::from_fn(|i| {
+        if i == N - 1 { return old[10]; }
+        let x = ((levels[i] - 1.0) * 10.0 / slope).clamp(0.0, 10.0);
+        let left = (x as usize).min(9);
+        old[left] + (old[left + 1] - old[left]) * (x - left as f32)
+    })
+}
+
+fn format_zoom_curve(points: &[f32]) -> String {
+    points.iter().map(|x| x.to_string()).collect::<Vec<_>>().join(", ")
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Settings {
     pub enabled: bool,
@@ -658,6 +743,8 @@ pub struct Settings {
     pub r2_precision_threshold: f32,
     pub r2_freeze_mode: FreezeMode,
     pub sniper_r2_threshold: f32,
+    pub scope_matching: f32,
+    pub aim_multipliers: AimMultipliers,
     pub aim_profile: AimProfile,
     pub sniper_profile: AimProfile,
     /// General and sniper overrides. Untouched slots use the original INI axis
@@ -1285,6 +1372,8 @@ impl Default for Settings {
             r2_precision_threshold: 3.0,
             r2_freeze_mode: FreezeMode::default(),
             sniper_r2_threshold: 3.0,
+            scope_matching: 100.0,
+            aim_multipliers: AimMultipliers::default(),
             aim_profile: AimProfile::Balanced,
             sniper_profile: AimProfile::Precision,
             aim_tunings: [[None; 4]; 2],
@@ -1395,6 +1484,7 @@ impl Settings {
             r2_precision_threshold,
             r2_freeze_mode,
             sniper_r2_threshold,
+            scope_matching,
             aim_profile,
             sniper_profile,
             deadzone_dps, accel_max,
@@ -1465,6 +1555,13 @@ impl Settings {
             ("r2_precision_threshold", self.r2_precision_threshold.to_string()),
             ("r2_freeze_mode", self.r2_freeze_mode.as_str().to_string()),
             ("sniper_r2_threshold", self.sniper_r2_threshold.to_string()),
+            ("scope_matching", self.scope_matching.to_string()),
+            ("aim_shoulder", self.aim_multipliers.shoulder.to_string()),
+            ("aim_close_shoulder", self.aim_multipliers.close_shoulder.to_string()),
+            ("aim_sight", self.aim_multipliers.sight.to_string()),
+            ("aim_scope", self.aim_multipliers.scope.to_string()),
+            ("zoom_3_9_levels", format_zoom_curve(&self.aim_multipliers.zoom_3_9)),
+            ("zoom_4_12_levels", format_zoom_curve(&self.aim_multipliers.zoom_4_12)),
             ("aim_profile", self.aim_profile.key().to_string()),
             ("sniper_profile", self.sniper_profile.key().to_string()),
             ("auto_calibrate", self.auto_calibrate.to_string()),
@@ -1578,6 +1675,21 @@ impl Settings {
         let r2_freeze_mode = get("r2_freeze_mode", "LARP_DS_GYRO_R2_FREEZE_MODE")
             .map(|s| FreezeMode::parse(&s)).unwrap_or_default();
         let sniper_r2_freeze = get_bool("sniper_r2_freeze", "LARP_DS_GYRO_SNIPER_R2_FREEZE", false);
+        let aim_multipliers = AimMultipliers {
+            shoulder: get_f32("aim_shoulder", "", 1.0, 0.5, 1.5),
+            close_shoulder: get_f32("aim_close_shoulder", "", 1.0, 0.5, 1.5),
+            sight: get_f32("aim_sight", "", 1.0, 0.5, 1.5),
+            scope: get_f32("aim_scope", "", 1.0, 0.5, 1.5),
+            zoom_3_9: read_zoom(
+                &map, "zoom_3_9", &AFTERMATH_LEVELS,
+                [1.0, 1.25, 1.5, 1.75, 2.0, AFTERMATH_LEVELS[6]], 1.916_67,
+            ),
+            zoom_4_12: read_zoom(
+                &map, "zoom_4_12", &CONVERT_LEVELS,
+                [1.0, 1.25, 1.5, 1.75, 2.0, 2.25, CONVERT_LEVELS[8]], 1.924_46,
+            ),
+        };
+        let scope_matching = get_f32("scope_matching", "LARP_DS_GYRO_SCOPE_MATCHING", 0.0, 0.0, 100.0);
         let sniper_r2_threshold = get_f32("sniper_r2_threshold", "LARP_DS_GYRO_SNIPER_R2_THRESHOLD", 3.0, 0.0, 100.0);
         let aim_profile = get("aim_profile", "LARP_DS_GYRO_AIM_PROFILE").map_or_else(AimProfile::default, |value| AimProfile::parse(&value));
         let sniper_profile = get("sniper_profile", "LARP_DS_GYRO_SNIPER_PROFILE").map_or_else(AimProfile::default, |value| AimProfile::parse(&value));
@@ -1666,6 +1778,8 @@ impl Settings {
             r2_precision_threshold,
             r2_freeze_mode,
             sniper_r2_threshold,
+            scope_matching,
+            aim_multipliers,
             aim_profile,
             sniper_profile,
             aim_tunings: AIM_KEYS.map(|keys| keys.map(|key| map.get(key).and_then(|v| AimTuning::parse(v)))),
@@ -3287,6 +3401,8 @@ mod tests {
             assert_eq!(s.sniper_profile, AimProfile::Precision);
             assert_eq!(s.aim_tuning(false), AimProfile::Balanced.factory());
             assert_eq!(s.aim_tuning(true), AimProfile::Precision.factory());
+            assert_eq!(s.scope_matching, 100.0);
+            assert_eq!(s.aim_multipliers, AimMultipliers::default());
         }
         let old = "sniper_profile=balanced\nsniper_sensitivity_x=65\naccel=1.8\n";
         let s = Settings::parse_with_env(old, |_| None);
@@ -3401,6 +3517,7 @@ mod tests {
         let ini = "[gyro]\nsensitivity_x = 144\nsniper_sensitivity_x = 53\naccel = 2.2\n";
         let mut s = Settings::parse_with_env(ini, |_| None);
         assert_eq!((s.aim_profile, s.sniper_profile), (AimProfile::Custom, AimProfile::Custom));
+        assert_eq!(s.scope_matching, 0.0);
         assert!(!s.driver_aim_priority && !s.sniper_r2_freeze);
         for rate in [1.0, 10.0, 30.0, 90.0] {
             let expected = 1.0 + 1.2 * ((rate - 5.0_f32) / 70.0).clamp(0.0, 1.0);
@@ -3411,9 +3528,75 @@ mod tests {
         s.driver_aim_priority = true;
         s.sniper_r2_freeze = true;
         s.sniper_r2_threshold = 7.0;
+        s.scope_matching = 85.0;
         let saved = s.render_ini(ini, |_| None);
         assert_eq!(Settings::parse_with_env(&saved, |_| None), s);
         assert_eq!((s.gain_x, s.sniper_gain_x, s.accel_max), (1.44, 0.53, 2.2));
+    }
+
+    #[test]
+    fn magnification_curves_only_save_edited_keys() {
+        let old = "[gyro]\ncustom_thing = 7\nscope_matching = 65\nzoom_edit_index = 7\n";
+        // An older editing cursor has no bearing on the saved curves.
+        assert_eq!(Settings::parse_with_env(old, |_| None),
+            Settings::parse_with_env("[gyro]\nscope_matching = 65\n", |_| None));
+        let before = Settings::parse_with_env(old, |_| None);
+        let mut edited = before;
+        edited.aim_multipliers.sight = 0.9;
+        edited.aim_multipliers.zoom_3_9[4] = 0.65;
+        edited.aim_multipliers.zoom_4_12[5] = 1.15;
+        let mut delta = IniEdits::default();
+        delta.record(before, edited);
+        let saved = delta.apply(old);
+        assert!(saved.contains("custom_thing = 7") && !saved.contains("aim_shoulder"));
+        assert!(saved.contains("zoom_edit_index = 7"));
+        assert_eq!(Settings::parse_with_env(&saved, |_| None), edited);
+        assert_eq!(Settings::parse_with_env(DEFAULT_INI, |_| None).scope_matching, 100.0);
+
+        let bad = "zoom_3_9_levels=nan, 0, , 2, 1.2\naim_sight=inf";
+        let s = Settings::parse_with_env(bad, |_| None);
+        assert_eq!(&s.aim_multipliers.zoom_3_9[..6], &[1.0, 0.5, 1.0, 1.5, 1.2, 1.0]);
+        assert_eq!(s.aim_multipliers.sight, 1.0);
+    }
+
+    #[test]
+    fn old_travel_curves_are_sampled_in_memory_and_survive_new_slider_edits() {
+        let old = "[gyro]\nzoom_3_9 = 0.6,0.7,0.8,0.9,1,1.1,1.2,1.3,1.4,1.5,0.8\nzoom_4_12 = 1.5,1.4,1.3,1.2,1.1,1,0.9,0.8,0.7,0.6,0.5\n";
+        let initial = Settings::parse_with_env(old, |_| None);
+        let m = initial.aim_multipliers;
+        assert_eq!((m.zoom_3_9[0], m.zoom_3_9[6]), (0.6, 0.8));
+        assert_eq!((m.zoom_4_12[0], m.zoom_4_12[8]), (1.5, 0.5));
+        assert!((m.zoom_3_9[1] - 0.69855).abs() < 0.0001);
+        assert!((m.zoom_4_12[5] - 1.06517).abs() < 0.0001);
+        let mut edited = initial;
+        edited.aim_multipliers.zoom_3_9[2] = 0.75;
+        let mut delta = IniEdits::default();
+        delta.record(initial, edited);
+        let saved = delta.apply(old);
+        for line in old.lines() { assert!(saved.contains(line)); }
+        assert!(saved.contains("zoom_3_9_levels"));
+        assert!(!saved.contains("zoom_4_12_levels"));
+        assert_eq!(Settings::parse_with_env(&saved, |_| None), edited);
+    }
+
+    #[test]
+    fn relative_zoom_edits_take_priority_over_travel_and_survive_a_round_trip() {
+        let old = "[gyro]\nzoom_3_9 = 1,1,1,1,1,1,1,1,1,1,1\nzoom_3_9_magnification = 0.5,0.75,1,1.25,1.5,0.7\nzoom_4_12_magnification = 1.5,1.25,1,0.75,0.5,0.5,1.2\n";
+        let initial = Settings::parse_with_env(old, |_| None);
+        let m = initial.aim_multipliers;
+        assert_eq!((m.zoom_3_9[0], m.zoom_3_9[6]), (0.5, 0.7));
+        assert_eq!((m.zoom_4_12[0], m.zoom_4_12[8]), (1.5, 1.2));
+        assert!((m.zoom_3_9[3] - 1.066666).abs() < 0.00001);
+        assert!((m.zoom_4_12[4] - 0.830554).abs() < 0.00001);
+        let mut edited = initial;
+        edited.aim_multipliers.zoom_4_12[8] = 0.9;
+        let mut delta = IniEdits::default();
+        delta.record(initial, edited);
+        let saved = delta.apply(old);
+        for line in old.lines() { assert!(saved.contains(line)); }
+        assert!(saved.contains("zoom_4_12_levels"));
+        assert!(!saved.contains("zoom_3_9_levels"));
+        assert_eq!(Settings::parse_with_env(&saved, |_| None), edited);
     }
 
     #[test]
@@ -3429,10 +3612,10 @@ mod tests {
             }
             assert!(s.aim_scale(0.1, false) < last);
         }
-        let invalid = "aim_profile=unknown\nsniper_r2_threshold=-1";
+        let invalid = "aim_profile=unknown\nsniper_r2_threshold=-1\nscope_matching=NaN";
         let s = Settings::parse_with_env(invalid, |_| None);
         assert_eq!(s.aim_profile, AimProfile::Custom);
-        assert_eq!(s.sniper_r2_threshold, 0.0);
+        assert_eq!((s.scope_matching, s.sniper_r2_threshold), (0.0, 0.0));
     }
 
     #[test]
